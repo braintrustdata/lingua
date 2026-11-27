@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use dashmap::DashMap;
 use reqwest::{Client, Url};
@@ -22,12 +22,14 @@ impl DatabricksCredentials {
         serde_json::from_str(payload).context("failed to parse Databricks OAuth credentials JSON")
     }
 
-    fn cache_key(&self, api_base: &str) -> String {
+    fn cache_key(&self, api_base: &str) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(self.client_id.as_bytes());
         hasher.update(b"|");
+        hasher.update(self.client_secret.as_bytes());
+        hasher.update(b"|");
         hasher.update(api_base.as_bytes());
-        format!("{:x}", hasher.finalize())
+        hasher.finalize().into()
     }
 }
 
@@ -40,7 +42,7 @@ struct CachedToken {
 
 #[derive(Debug, Default)]
 pub struct DatabricksTokenManager {
-    cache: DashMap<String, CachedToken>,
+    cache: DashMap<[u8; 32], CachedToken>,
 }
 
 impl DatabricksTokenManager {
@@ -60,12 +62,12 @@ impl DatabricksTokenManager {
         let token_host = token_host(&token_url);
         let token_future = async {
             let key = credentials.cache_key(api_base);
-            if let Some(entry) = self.cache.get(&key) {
-                if entry.expires_at > Instant::now() + TOKEN_BUFFER {
-                    #[cfg(feature = "tracing")]
-                    tracing::Span::current().record("cache.hit", true);
-                    return Ok((entry.value.clone(), entry.token_type.clone()));
-                }
+            if let Some(entry) = self.cache.get(&key)
+                && entry.expires_at > Instant::now() + TOKEN_BUFFER
+            {
+                #[cfg(feature = "tracing")]
+                tracing::Span::current().record("cache.hit", true);
+                return Ok((entry.value.clone(), entry.token_type.clone()));
             }
 
             #[cfg(feature = "tracing")]
@@ -349,5 +351,49 @@ mod tests {
         }
 
         assert!(server.received_requests().await.unwrap().len() > 1);
+    }
+
+    #[tokio::test]
+    async fn different_client_secret_does_not_reuse_cached_token() {
+        // Guards against cross-org reuse: credentials that differ only in client_secret must not share a cached token.
+        let server = MockServer::start().await;
+        for (secret, token) in [("secret-a", "token-a"), ("secret-b", "token-b")] {
+            let expected_auth = format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(format!("client:{secret}"))
+            );
+            Mock::given(method("POST"))
+                .and(path("/oidc/v1/token"))
+                .and(header("Authorization", expected_auth.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let credentials = |secret: &str| DatabricksCredentials {
+            client_id: "client".into(),
+            client_secret: secret.into(),
+        };
+
+        let manager = DatabricksTokenManager::new();
+        let client = Client::builder().build().unwrap();
+        let api_base = server.uri();
+
+        let (first, _) = manager
+            .get_token(&client, &credentials("secret-a"), &api_base)
+            .await
+            .expect("first token fetched");
+        assert_eq!(first, "token-a");
+
+        let (second, _) = manager
+            .get_token(&client, &credentials("secret-b"), &api_base)
+            .await
+            .expect("second token fetched");
+        assert_eq!(second, "token-b");
     }
 }

@@ -11,7 +11,7 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 use crate::processing::adapters::{
-    insert_opt_bool, insert_opt_f64, insert_opt_i64, ProviderAdapter,
+    ProviderAdapter, insert_opt_bool, insert_opt_f64, insert_opt_i64,
 };
 use crate::processing::transform::TransformError;
 use crate::providers::anthropic::capabilities;
@@ -22,7 +22,7 @@ use crate::providers::anthropic::convert::{
 use crate::providers::anthropic::detect::is_anthropic_request;
 use crate::providers::anthropic::generated::{
     ContentBlock, CreateMessageParams, EffortLevel, Message as AnthropicMessage, OutputConfig,
-    ServiceTierEnum, ServiceTierServiceTier, Thinking, ThinkingType, Tool, ToolChoice,
+    ServiceTierEnum, ServiceTierServiceTier, Speed, Thinking, ThinkingType, Tool, ToolChoice,
     ToolChoiceType, Usage,
 };
 use crate::providers::anthropic::params::{AnthropicExtrasView, AnthropicMessagesView};
@@ -37,10 +37,10 @@ use crate::universal::request::{
 };
 use crate::universal::tools::{UniversalTool, UniversalToolType};
 use crate::universal::{
-    FinishReason, ServedServiceTier, TokenBudget, UniversalParams, UniversalReasoningDelta,
-    UniversalReasoningSignature, UniversalRequest, UniversalResponse, UniversalStreamChoice,
-    UniversalStreamChunk, UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta,
-    UniversalUsage, PLACEHOLDER_ID, PLACEHOLDER_MODEL,
+    FinishReason, PLACEHOLDER_ID, PLACEHOLDER_MODEL, ServedInfo, ServedServiceTier, ServedSpeed,
+    TokenBudget, UniversalParams, UniversalReasoningDelta, UniversalReasoningSignature,
+    UniversalRequest, UniversalResponse, UniversalStreamChoice, UniversalStreamChunk,
+    UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta, UniversalUsage,
 };
 use serde::Deserialize;
 
@@ -90,6 +90,32 @@ fn served_service_tier_from_anthropic(service_tier: ServiceTierServiceTier) -> S
         ServiceTierServiceTier::Batch => ServedServiceTier::Batch,
         ServiceTierServiceTier::Priority => ServedServiceTier::Priority,
         ServiceTierServiceTier::Standard => ServedServiceTier::Standard,
+    }
+}
+
+fn served_speed_from_anthropic(speed: Speed) -> ServedSpeed {
+    match speed {
+        Speed::Fast => ServedSpeed::Fast,
+        Speed::Standard => ServedSpeed::Standard,
+    }
+}
+
+fn anthropic_speed(speed: ServedSpeed) -> Speed {
+    match speed {
+        ServedSpeed::Fast => Speed::Fast,
+        ServedSpeed::Standard => Speed::Standard,
+    }
+}
+
+/// How Anthropic reports serving a response, from its `usage`.
+fn served_info_from_usage(usage: Option<Usage>) -> ServedInfo {
+    let Some(usage) = usage else {
+        return ServedInfo::default();
+    };
+    ServedInfo {
+        service_tier: usage.service_tier.map(served_service_tier_from_anthropic),
+        speed: usage.speed.map(served_speed_from_anthropic),
+        inference_geo: usage.inference_geo,
     }
 }
 
@@ -605,13 +631,13 @@ impl ProviderAdapter for AnthropicAdapter {
         insert_opt_i64(&mut obj, "top_k", req.params.top_k);
 
         // Anthropic uses stop_sequences instead of stop
-        if let Some(ref stop) = req.params.stop {
-            if !stop.is_empty() {
-                obj.insert(
-                    "stop_sequences".into(),
-                    Value::Array(stop.iter().map(|s| Value::String(s.clone())).collect()),
-                );
-            }
+        if let Some(ref stop) = req.params.stop
+            && !stop.is_empty()
+        {
+            obj.insert(
+                "stop_sequences".into(),
+                Value::Array(stop.iter().map(|s| Value::String(s.clone())).collect()),
+            );
         }
 
         let use_json_object_shim =
@@ -705,10 +731,8 @@ impl ProviderAdapter for AnthropicAdapter {
             // reconstruct when there is no raw output_config.
             if let Some(raw_output_config) = raw_output_config {
                 let mut output_config = raw_output_config.clone();
-                if forced_tool_choice {
-                    if let Some(obj) = output_config.as_object_mut() {
-                        obj.remove("effort");
-                    }
+                if forced_tool_choice && let Some(obj) = output_config.as_object_mut() {
+                    obj.remove("effort");
                 }
                 if let Some(format) = format {
                     let format_value = serde_json::to_value(&format)
@@ -751,21 +775,20 @@ impl ProviderAdapter for AnthropicAdapter {
 
         // Add thinking for legacy reasoning (non-Opus models)
         if use_adaptive_thinking {
-            if let Some(thinking) = thinking_val {
-                if !(forced_tool_choice && is_enabled_thinking(&thinking)) {
-                    obj.insert("thinking".into(), thinking);
-                }
+            if let Some(thinking) = thinking_val
+                && !(forced_tool_choice && is_enabled_thinking(&thinking))
+            {
+                obj.insert("thinking".into(), thinking);
             }
         } else if let Some(raw_thinking) = raw_thinking {
             if !(forced_tool_choice && is_enabled_thinking(raw_thinking)) {
                 obj.insert("thinking".into(), raw_thinking.clone());
             }
-        } else if raw_output_config.is_none() {
-            if let Some(thinking) = thinking_val {
-                if !(forced_tool_choice && is_enabled_thinking(&thinking)) {
-                    obj.insert("thinking".into(), thinking);
-                }
-            }
+        } else if raw_output_config.is_none()
+            && let Some(thinking) = thinking_val
+            && !(forced_tool_choice && is_enabled_thinking(&thinking))
+        {
+            obj.insert("thinking".into(), thinking);
         }
 
         // Add metadata from canonical params
@@ -860,16 +883,15 @@ impl ProviderAdapter for AnthropicAdapter {
         };
 
         #[derive(Deserialize)]
-        struct AnthropicResponseServiceTierView {
+        struct AnthropicResponseUsageView {
             usage: Option<Usage>,
         }
 
-        let served_service_tier =
-            serde_json::from_value::<AnthropicResponseServiceTierView>(payload.clone())
+        let served = served_info_from_usage(
+            serde_json::from_value::<AnthropicResponseUsageView>(payload.clone())
                 .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?
-                .usage
-                .and_then(|usage| usage.service_tier)
-                .map(served_service_tier_from_anthropic);
+                .usage,
+        );
 
         let usage = UniversalUsage::extract_from_response(&payload, self.format());
 
@@ -882,7 +904,9 @@ impl ProviderAdapter for AnthropicAdapter {
                 .map(String::from),
             messages,
             usage,
-            served_service_tier,
+            served_service_tier: served.service_tier,
+            served_speed: served.speed,
+            inference_geo: served.inference_geo,
             finish_reason: finish_reason.clone(),
             finish_reasons: finish_reason.into_iter().collect(),
         })
@@ -928,11 +952,19 @@ impl ProviderAdapter for AnthropicAdapter {
                     serde_json::from_value(usage.to_provider_value(self.format()))
                         .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
                 usage.service_tier = service_tier;
+                usage.speed = resp.served_speed.map(anthropic_speed);
+                usage.inference_geo = resp.inference_geo.clone();
                 Some(usage)
             }
             (None, Some(_)) => {
                 return Err(TransformError::FromUniversalFailed(
                     "Anthropic responses cannot encode a service tier without usage".to_string(),
+                ));
+            }
+            (None, None) if resp.served_speed.is_some() || resp.inference_geo.is_some() => {
+                return Err(TransformError::FromUniversalFailed(
+                    "Anthropic responses cannot encode an inference speed or geo without usage"
+                        .to_string(),
                 ));
             }
             (None, None) => None,
@@ -1152,12 +1184,12 @@ impl ProviderAdapter for AnthropicAdapter {
                 struct MessageStartView {
                     message: Option<AnthropicMessage>,
                 }
-                let served_service_tier =
+                let served = served_info_from_usage(
                     serde_json::from_value::<MessageStartView>(payload.clone())
                         .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?
                         .message
-                        .and_then(|message| message.usage.service_tier)
-                        .map(served_service_tier_from_anthropic);
+                        .map(|message| message.usage),
+                );
                 let tool_call_delta = message_start_tool_use_part(&payload)
                     .map(|part| {
                         let arguments = part
@@ -1201,7 +1233,9 @@ impl ProviderAdapter for AnthropicAdapter {
                         None,
                         usage,
                     )
-                    .with_served_service_tier(served_service_tier),
+                    .with_served_service_tier(served.service_tier)
+                    .with_served_speed(served.speed)
+                    .with_inference_geo(served.inference_geo),
                 ))
             }
 
@@ -1366,12 +1400,20 @@ impl ProviderAdapter for AnthropicAdapter {
                             ServedServiceTier::Standard => Some(ServiceTierServiceTier::Standard),
                             _ => None,
                         });
-                if let (Some(usage), Some(service_tier)) =
-                    (usage_value.as_object_mut(), service_tier)
-                {
-                    let service_tier = serde_json::to_value(service_tier)
-                        .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
-                    usage.insert("service_tier".into(), service_tier);
+                if let Some(usage) = usage_value.as_object_mut() {
+                    if let Some(service_tier) = service_tier {
+                        let service_tier = serde_json::to_value(service_tier)
+                            .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
+                        usage.insert("service_tier".into(), service_tier);
+                    }
+                    if let Some(speed) = chunk.served_speed.map(anthropic_speed) {
+                        let speed = serde_json::to_value(speed)
+                            .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
+                        usage.insert("speed".into(), speed);
+                    }
+                    if let Some(inference_geo) = &chunk.inference_geo {
+                        usage.insert("inference_geo".into(), Value::String(inference_geo.clone()));
+                    }
                 }
                 obj.insert("usage".into(), usage_value);
             }
@@ -1387,18 +1429,17 @@ impl ProviderAdapter for AnthropicAdapter {
 
             // Check if this chunk also carries reasoning content — emit
             // content_block_start + content_block_delta for thinking alongside message_start
-            if let Some(choice) = chunk.choices.first() {
-                if let Some(delta_view) = choice.delta_view() {
-                    if !delta_view.reasoning.is_empty() {
-                        let thinking = delta_view
-                            .reasoning
-                            .iter()
-                            .filter_map(|r| r.content.as_deref())
-                            .collect::<String>();
-                        if !thinking.is_empty() {
-                            return Ok(message_start);
-                        }
-                    }
+            if let Some(choice) = chunk.choices.first()
+                && let Some(delta_view) = choice.delta_view()
+                && !delta_view.reasoning.is_empty()
+            {
+                let thinking = delta_view
+                    .reasoning
+                    .iter()
+                    .filter_map(|r| r.content.as_deref())
+                    .collect::<String>();
+                if !thinking.is_empty() {
+                    return Ok(message_start);
                 }
             }
 
@@ -1910,6 +1951,8 @@ mod tests {
             messages: Vec::new(),
             usage: None,
             served_service_tier: Some(ServedServiceTier::Standard),
+            served_speed: None,
+            inference_geo: None,
             finish_reason: None,
             finish_reasons: Vec::new(),
         };
@@ -1923,6 +1966,106 @@ mod tests {
         }
     }
 
+    fn anthropic_message_payload_with_serving(speed: &str, inference_geo: &str) -> Value {
+        let mut message = anthropic_message_payload(Some("priority"));
+        message["usage"]["speed"] = json!(speed);
+        message["usage"]["inference_geo"] = json!(inference_geo);
+        message
+    }
+
+    #[test]
+    fn response_roundtrips_served_speed_and_inference_geo() {
+        let adapter = AnthropicAdapter;
+        for (wire, served, anthropic) in [
+            ("fast", ServedSpeed::Fast, Speed::Fast),
+            ("standard", ServedSpeed::Standard, Speed::Standard),
+        ] {
+            let universal = adapter
+                .response_to_universal(anthropic_message_payload_with_serving(wire, "us"))
+                .unwrap();
+            assert_eq!(universal.served_speed, Some(served));
+            assert_eq!(universal.inference_geo.as_deref(), Some("us"));
+            assert_eq!(
+                universal.served_service_tier,
+                Some(ServedServiceTier::Priority),
+                "speed is reported independently of the service tier"
+            );
+
+            let reconstructed: AnthropicUsageView =
+                serde_json::from_value(adapter.response_from_universal(&universal).unwrap())
+                    .unwrap();
+            assert_eq!(reconstructed.usage.speed, Some(anthropic));
+            assert_eq!(reconstructed.usage.inference_geo.as_deref(), Some("us"));
+            assert_eq!(
+                reconstructed.usage.service_tier,
+                Some(ServiceTierServiceTier::Priority)
+            );
+        }
+    }
+
+    #[test]
+    fn response_without_speed_or_geo_has_none() {
+        let adapter = AnthropicAdapter;
+        let universal = adapter
+            .response_to_universal(anthropic_message_payload(None))
+            .unwrap();
+        assert_eq!(universal.served_speed, None);
+        assert_eq!(universal.inference_geo, None);
+
+        let reconstructed: AnthropicUsageView =
+            serde_json::from_value(adapter.response_from_universal(&universal).unwrap()).unwrap();
+        assert_eq!(reconstructed.usage.speed, None);
+        assert_eq!(reconstructed.usage.inference_geo, None);
+    }
+
+    #[test]
+    fn stream_message_start_roundtrips_served_speed_and_inference_geo() {
+        let adapter = AnthropicAdapter;
+        let message_start = json!({
+            "type": "message_start",
+            "message": anthropic_message_payload_with_serving("fast", "not_available"),
+        });
+        let chunk = adapter.stream_to_universal(message_start).unwrap().unwrap();
+        assert_eq!(chunk.served_speed, Some(ServedSpeed::Fast));
+        assert_eq!(chunk.inference_geo.as_deref(), Some("not_available"));
+
+        let reconstructed: AnthropicMessageStartView =
+            serde_json::from_value(adapter.stream_from_universal(&chunk).unwrap()).unwrap();
+        assert_eq!(reconstructed.message.usage.speed, Some(Speed::Fast));
+        assert_eq!(
+            reconstructed.message.usage.inference_geo.as_deref(),
+            Some("not_available")
+        );
+    }
+
+    #[test]
+    fn response_rejects_speed_or_geo_without_usage() {
+        let adapter = AnthropicAdapter;
+        for (served_speed, inference_geo) in [
+            (Some(ServedSpeed::Fast), None),
+            (None, Some("us".to_string())),
+        ] {
+            let response = UniversalResponse {
+                id: None,
+                id_format: None,
+                model: Some("claude-sonnet-4-5-20250929".to_string()),
+                messages: Vec::new(),
+                usage: None,
+                served_service_tier: None,
+                served_speed,
+                inference_geo,
+                finish_reason: None,
+                finish_reasons: Vec::new(),
+            };
+            match adapter.response_from_universal(&response).unwrap_err() {
+                TransformError::FromUniversalFailed(reason) => {
+                    assert!(reason.contains("speed or geo without usage"), "{reason}");
+                }
+                other => panic!("expected unsupported serving metadata mapping, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn response_includes_null_stop_sequence_for_tool_use() {
         let response = UniversalResponse {
@@ -1932,6 +2075,8 @@ mod tests {
             messages: Vec::new(),
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::ToolCalls),
             finish_reasons: vec![FinishReason::ToolCalls],
         };
@@ -1995,9 +2140,11 @@ mod tests {
         );
 
         let error = adapter.stream_from_universal(&chunk).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("multiple reasoning signatures cannot be represented"));
+        assert!(
+            error
+                .to_string()
+                .contains("multiple reasoning signatures cannot be represented")
+        );
     }
 
     #[test]

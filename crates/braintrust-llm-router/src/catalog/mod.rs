@@ -3,9 +3,9 @@ mod resolver;
 pub mod spec;
 
 pub use fallback::OverlayModelCatalog;
-pub(crate) use resolver::is_gemini_api_model;
 pub use resolver::ModelResolver;
-pub use spec::{ModelFlavor, ModelSpec, PricingRate, TierPricing};
+pub(crate) use resolver::is_gemini_api_model;
+pub use spec::{ModelFlavor, ModelSpec, PricingRate, ProviderMetadata, TierPricing};
 
 use lingua::ProviderFormat;
 
@@ -131,7 +131,7 @@ impl ModelCatalog {
         self.by_format.get(&format).map(Vec::as_slice)
     }
 
-    pub fn child_models<'a>(&'a self, parent: &str) -> impl Iterator<Item = &'a String> + 'a {
+    pub fn child_models<'a>(&'a self, parent: &str) -> impl Iterator<Item = &'a String> + use<'a> {
         self.by_parent
             .get(parent)
             .map(|entries| entries.iter())
@@ -431,6 +431,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                providers: None,
             },
         );
         custom
@@ -506,6 +507,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                providers: None,
             },
         );
 

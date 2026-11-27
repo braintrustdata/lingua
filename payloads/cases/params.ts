@@ -26,6 +26,7 @@ import {
   ANTHROPIC_OPUS_MODEL,
   GOOGLE_MODEL,
   GOOGLE_GEMINI_3_MODEL,
+  GOOGLE_GEMINI_4_MODEL,
   GOOGLE_IMAGE_MODEL,
   GOOGLE_TTS_MODEL,
   BEDROCK_MODEL,
@@ -96,18 +97,30 @@ const openAIMultipleReasoningSignaturesReplayAssistantMessage: ChatCompletionAss
     reasoning_signature: openAIMultipleReasoningSignatures,
   };
 
+const chatCompletionsVertexLabelsRequest = {
+  model: OPENAI_CHAT_COMPLETIONS_MODEL,
+  messages: [{ role: "user", content: "Hello" }],
+  labels: { bt_project: "openai-format", team: "cx" },
+} satisfies OpenAI.Chat.Completions.ChatCompletionCreateParams & {
+  labels: Record<string, string>;
+};
+
+const gemini4ReasoningBudgetRequest = {
+  model: OPENAI_CHAT_COMPLETIONS_MODEL,
+  messages: [{ role: "user", content: "Say ok." }],
+  reasoning_enabled: true,
+  reasoning_budget: 1024,
+} satisfies OpenAI.Chat.Completions.ChatCompletionCreateParams & {
+  reasoning_enabled: boolean;
+  reasoning_budget: number;
+};
+
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
 export const paramsCases: TestCaseCollection = {
   chatCompletionsVertexLabelsParam: {
-    "chat-completions": {
-      model: OPENAI_CHAT_COMPLETIONS_MODEL,
-      messages: [{ role: "user", content: "Hello" }],
-      labels: { bt_project: "openai-format", team: "cx" },
-    } as OpenAI.Chat.Completions.ChatCompletionCreateParams & {
-      labels: Record<string, string>;
-    },
+    "chat-completions": chatCompletionsVertexLabelsRequest,
     responses: null,
     anthropic: null,
     google: null,
@@ -1150,6 +1163,47 @@ export const paramsCases: TestCaseCollection = {
         "If you send a progress message, mark it as commentary. Send the answer as a final answer.",
       reasoning: { effort: "low" },
       max_output_tokens: 100,
+      store: false,
+      stream: true,
+    },
+    anthropic: null,
+    google: null,
+    bedrock: null,
+  },
+
+  // A commentary message followed by a tool call and no final answer: the
+  // model stops to wait for the tool result. Responses -> Chat Completions
+  // streaming must complete the tool-call turn instead of aborting.
+  responsesCommentaryToolCallStreamingParam: {
+    "chat-completions": null,
+    responses: {
+      model: OPENAI_MINI_REASONING_MODEL,
+      input: [
+        {
+          role: "user",
+          content:
+            "Generate a SQL WHERE expression for traces where metadata.session_id contains 'afd' and metrics.latency is greater than 5.",
+        },
+      ],
+      instructions:
+        "You generate SQL filters using the sql_query tool. Before calling the tool, send a brief commentary progress message explaining what you will do. Then call sql_query exactly once. Do not provide a final answer before receiving the tool result. Stop and wait for the tool result.",
+      tools: [
+        {
+          type: "function",
+          name: "sql_query",
+          description: "Submit a SQL filter for validation.",
+          strict: true,
+          parameters: {
+            type: "object",
+            properties: { query: { type: "string" } },
+            required: ["query"],
+            additionalProperties: false,
+          },
+        },
+      ],
+      parallel_tool_calls: false,
+      reasoning: { effort: "low" },
+      max_output_tokens: 300,
       store: false,
       stream: true,
     },
@@ -3327,6 +3381,33 @@ export const paramsCases: TestCaseCollection = {
 
   // === Output Config (structured output) ===
 
+  outputFormatOptionalJsonSchemaParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: ANTHROPIC_MODEL,
+      max_tokens: 1024,
+      messages: [
+        { role: "user", content: "Return JSON with answer set to hello." },
+      ],
+      output_format: {
+        type: "json_schema",
+        schema: {
+          type: "object",
+          properties: {
+            answer: { type: "string" },
+            reasoning: { type: "string" },
+          },
+          required: ["answer"],
+          additionalProperties: false,
+        },
+      },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["responses"],
+  },
+
   outputFormatJsonSchemaParam: {
     "chat-completions": null,
     responses: null,
@@ -3405,6 +3486,71 @@ export const paramsCases: TestCaseCollection = {
   },
 
   // === Google-Specific Parameters ===
+
+  // GATE-123: Gemini 4 rejects thinkingBudget on Vertex and MINIMAL everywhere,
+  // so Chat Completions reasoning params must become a supported thinkingLevel.
+  gemini4ReasoningEffortHighParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [{ role: "user", content: "Say ok." }],
+      reasoning_effort: "high",
+    },
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.HIGH,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
+  gemini4ReasoningEffortMinimalParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [{ role: "user", content: "Say ok." }],
+      reasoning_effort: "minimal",
+    },
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
+  // The playground default (reasoning enabled + budget 1024) saved on a Gemini 4 prompt.
+  gemini4ReasoningBudgetParam: {
+    "chat-completions": gemini4ReasoningBudgetRequest,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
 
   thinkingLevelLowercaseLowParam: {
     "chat-completions": null,

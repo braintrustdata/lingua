@@ -11,27 +11,31 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 
 use crate::auth::AuthConfig;
+use crate::catalog::spec::default_alias_provider_id;
 use crate::catalog::{
-    is_gemini_api_model, load_catalog_from_disk, ModelCatalog, ModelFlavor, ModelResolver,
-    ModelSpec,
+    ModelCatalog, ModelFlavor, ModelResolver, ModelSpec, is_gemini_api_model,
+    load_catalog_from_disk,
 };
 use crate::client::ClientSettings;
 use crate::error::{Error, Result};
 use crate::providers::{
-    enable_streaming_payload, prepare_request_with_remote_media, reject_remote_responses_audio,
-    rewrite_body_model_if_required, typesafe_client_headers, ClientHeaders, Provider,
-    RemoteMediaPolicy,
+    ClientHeaders, Provider, RemoteMediaPolicy, enable_streaming_payload,
+    prepare_request_with_remote_media, reject_remote_responses_audio,
+    rewrite_body_model_if_required, typesafe_client_headers,
 };
 use crate::retry::{RetryPolicy, RetryStrategy};
-use crate::streaming::{transform_provider_stream, RawStreamChunkCapture, ResponseStream};
-use lingua::serde_json::Value;
-use lingua::universal::decision::{DecisionParams, TypeSafeDecisionOptions};
+use crate::streaming::{
+    RawStreamChunkCapture, ResponseStream, ServedInfoCapture, transform_provider_stream,
+};
 use lingua::ProviderFormat;
+use lingua::serde_json::Value;
+use lingua::universal::ServedInfo;
+use lingua::universal::decision::{DecisionParams, TypeSafeDecisionOptions};
 use lingua::{DecisionResponseContext, ParsableResponseInfo, TransformError, TransformResult};
 use serde::Deserialize;
 
 // Re-export for convenience in dependent crates
-pub use lingua::{extract_request_hints, RequestHints};
+pub use lingua::{RequestHints, extract_request_hints};
 use reqwest::Url;
 
 #[derive(Debug, Clone)]
@@ -40,12 +44,25 @@ pub struct CompleteResponseWithRaw {
     pub raw_response: Bytes,
     pub parsable_info: ParsableResponseInfo,
     pub requires_json_response: bool,
+    /// How the provider served the response. Empty when the response was not
+    /// converted (same-format passthrough and decisions).
+    pub served: ServedInfo,
+}
+
+/// Optional observers for a streamed completion.
+#[derive(Clone, Default)]
+pub struct StreamCaptures {
+    /// Called with each raw provider chunk before conversion.
+    pub raw_chunk: Option<RawStreamChunkCapture>,
+    /// Called when a converted provider chunk reports how it was served. Same-format
+    /// passthrough streams are not converted, so this is not called for them.
+    pub served: Option<ServedInfoCapture>,
 }
 
 use crate::providers::{
-    is_openai_compatible, AnthropicProvider, AzureAiGatewayProvider, AzureProvider,
-    BedrockProvider, DatabricksProvider, GoogleProvider, MistralProvider, NaceProvider,
-    OpenAIProvider, TypeSafeProvider, VertexProvider,
+    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
+    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider, VertexProvider,
+    is_openai_compatible,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -688,6 +705,7 @@ impl Router {
                     saw_terminal_finish: false,
                 },
                 requires_json_response,
+                served: ServedInfo::default(),
             });
         }
         let result = lingua::transform_response(response_bytes.clone(), output_format).map_err(
@@ -707,6 +725,7 @@ impl Router {
             raw_response: response_bytes,
             parsable_info: result.parsable_info,
             requires_json_response,
+            served: result.served,
         })
     }
 
@@ -815,6 +834,7 @@ impl Router {
                 saw_terminal_finish: true,
             },
             requires_json_response: false,
+            served: ServedInfo::default(),
         })
     }
 
@@ -872,8 +892,13 @@ impl Router {
         client_headers: &ClientHeaders,
         gateway_request_id: Option<String>,
     ) -> Result<ResponseStream> {
-        self.complete_stream_internal(request, client_headers, gateway_request_id, None)
-            .await
+        self.complete_stream_internal(
+            request,
+            client_headers,
+            gateway_request_id,
+            StreamCaptures::default(),
+        )
+        .await
     }
 
     #[cfg_attr(
@@ -895,9 +920,31 @@ impl Router {
             request,
             client_headers,
             gateway_request_id,
-            Some(raw_chunk_capture),
+            StreamCaptures {
+                raw_chunk: Some(raw_chunk_capture),
+                served: None,
+            },
         )
         .await
+    }
+
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "bt.router.complete_stream",
+            skip(self, request, client_headers, gateway_request_id, captures),
+            fields(llm.model = %request.inner.spec.model)
+        )
+    )]
+    pub async fn complete_stream_with_captures(
+        &self,
+        request: PreparedStreamRequest,
+        client_headers: &ClientHeaders,
+        gateway_request_id: Option<String>,
+        captures: StreamCaptures,
+    ) -> Result<ResponseStream> {
+        self.complete_stream_internal(request, client_headers, gateway_request_id, captures)
+            .await
     }
 
     async fn complete_stream_internal(
@@ -905,8 +952,12 @@ impl Router {
         request: PreparedStreamRequest,
         client_headers: &ClientHeaders,
         gateway_request_id: Option<String>,
-        raw_chunk_capture: Option<RawStreamChunkCapture>,
+        captures: StreamCaptures,
     ) -> Result<ResponseStream> {
+        let StreamCaptures {
+            raw_chunk: raw_chunk_capture,
+            served: served_capture,
+        } = captures;
         let PreparedRequestInner {
             provider,
             auth,
@@ -934,6 +985,7 @@ impl Router {
             output_format,
             gateway_request_id,
             raw_chunk_capture,
+            served_capture,
         ))
     }
 
@@ -989,6 +1041,7 @@ impl Router {
                     supports_streaming: !is_typesafe,
                     extra: Default::default(),
                     available_providers: Vec::new(),
+                    providers: None,
                 });
                 let mut seen = HashSet::new();
                 let aliases = self
@@ -1296,6 +1349,15 @@ impl Router {
         {
             return Err(Error::NoProvider(catalog_format));
         }
+        if spec.is_provider_retired(&alias)
+            || spec.providers.as_ref().is_some_and(|providers| {
+                providers
+                    .keys()
+                    .any(|id| provider.matches_provider_alias(id) && spec.is_provider_retired(id))
+            })
+        {
+            return Err(Error::NoProvider(catalog_format));
+        }
         let provider_formats = provider.provider_formats();
         let format = if passthrough {
             if !provider_formats.contains(&output_format) {
@@ -1488,21 +1550,6 @@ fn replace_transformed_response_model(bytes: Bytes, model: &str) -> Result<Bytes
         .map_err(Error::LinguaJson)
 }
 
-fn default_alias_provider_id(alias: &str) -> Option<&'static str> {
-    match alias {
-        "OPENAI_API_KEY" => Some("openai"),
-        "ANTHROPIC_API_KEY" => Some("anthropic"),
-        "GEMINI_API_KEY" => Some("google"),
-        "MISTRAL_API_KEY" => Some("mistral"),
-        "OPENROUTER_API_KEY" => Some("openrouter"),
-        "AWS_DEFAULT_CREDENTIALS" => Some("bedrock"),
-        "GOOGLE_DEFAULT_CREDENTIALS" => Some("vertex"),
-        "AZURE_DEFAULT_CREDENTIALS" => Some("azure"),
-        "DATABRICKS_DEFAULT_CREDENTIALS" => Some("databricks"),
-        _ => None,
-    }
-}
-
 /// One provider registration: alias, provider, auth, and default formats.
 struct ProviderEntry {
     alias: String,
@@ -1682,7 +1729,7 @@ mod tests {
     use crate::error::Error;
     use crate::streaming::{RawResponseStream, StreamChunk};
     use async_trait::async_trait;
-    use futures::{stream, StreamExt};
+    use futures::{StreamExt, stream};
     use reqwest::header::HeaderMap;
     use std::sync::Mutex;
 
@@ -1845,6 +1892,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -1869,6 +1917,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -2100,8 +2149,8 @@ mod tests {
     async fn native_anthropic_forwards_pi_request_and_upstream_validation_error() {
         use crate::providers::AnthropicConfig;
         use wiremock::{
-            matchers::{body_bytes, method, path},
             Mock, MockServer, ResponseTemplate,
+            matchers::{body_bytes, method, path},
         };
 
         let server = MockServer::start().await;
@@ -2309,16 +2358,18 @@ mod tests {
             }
         }
 
-        assert!(router
-            .create_prepared_request_internal(
-                body,
-                ProviderFormat::ChatCompletions,
-                &route,
-                false,
-                RequestPreparationOptions::default(),
-            )
-            .await
-            .is_err());
+        assert!(
+            router
+                .create_prepared_request_internal(
+                    body,
+                    ProviderFormat::ChatCompletions,
+                    &route,
+                    false,
+                    RequestPreparationOptions::default(),
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2496,8 +2547,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_provider_request_leaves_non_streaming_google_to_chat_completions_without_stream_flag(
-    ) {
+    async fn prepare_provider_request_leaves_non_streaming_google_to_chat_completions_without_stream_flag()
+     {
         let body = Bytes::from_static(
             br#"{"model":"gpt-5-mini","contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#,
         );
@@ -2543,6 +2594,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["vertex".to_string()],
+            providers: None,
         };
 
         let (payload, _, actual_format, _, _) = prepare_provider_request(
@@ -2587,6 +2639,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["google".to_string()],
+            providers: None,
         };
 
         let (payload, detected_format, actual_format, _, lingua_passthrough) =
@@ -2957,9 +3010,11 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error
-            .to_string()
-            .contains("additional CA bundle contains no certificates"));
+        assert!(
+            error
+                .to_string()
+                .contains("additional CA bundle contains no certificates")
+        );
     }
 
     fn google_chat_router(model: &str) -> Router {
@@ -3747,9 +3802,11 @@ mod tests {
             .unwrap();
         assert_eq!(result.response, response);
         assert_eq!(result.raw_response, response);
-        assert!(!result
-            .parsable_info
-            .reusable_for_request(lingua::ResponseRequirement::Any));
+        assert!(
+            !result
+                .parsable_info
+                .reusable_for_request(lingua::ResponseRequirement::Any)
+        );
 
         let (request, _) =
             create_test_stream_request(&router, body, model, ProviderFormat::ChatCompletions)
@@ -4160,6 +4217,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: providers,
+                providers: None,
             };
         let model = "us.anthropic.claude-sonnet-4-6";
         let mut catalog = ModelCatalog::empty();
@@ -4246,6 +4304,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         };
         let model = "amazon.nova-lite-v1:0";
         let mut catalog = ModelCatalog::empty();
@@ -4459,12 +4518,16 @@ mod tests {
 
         assert!(router.catalog().get("base-model").is_some());
         assert!(router.catalog().get("custom-model").is_none());
-        assert!(router
-            .resolve_provider_routes("base-model", ProviderFormat::ChatCompletions, &[])
-            .is_ok());
-        assert!(router
-            .resolve_provider_routes("custom-model", ProviderFormat::ChatCompletions, &[])
-            .is_ok());
+        assert!(
+            router
+                .resolve_provider_routes("base-model", ProviderFormat::ChatCompletions, &[])
+                .is_ok()
+        );
+        assert!(
+            router
+                .resolve_provider_routes("custom-model", ProviderFormat::ChatCompletions, &[])
+                .is_ok()
+        );
     }
 
     #[test]
@@ -5282,6 +5345,49 @@ mod tests {
             vec!["other_gpt".to_string()],
             "resolving providers returns only registered aliases from available_providers"
         );
+    }
+
+    #[test]
+    fn format_fallback_does_not_use_a_retired_provider() {
+        // A custom-named OpenAI provider reached through format fallback is
+        // rejected when the catalog retires OpenAI by flag or by a past date.
+        for openai_metadata in [
+            serde_json::json!({"retired": true}),
+            serde_json::json!({"retirement_date": "2024-01-01"}),
+        ] {
+            let catalog = ModelCatalog::from_json_str(
+                &serde_json::json!({
+                    "model": {
+                        "format": "openai", "flavor": "chat",
+                        "available_providers": ["openai", "azure"],
+                        "providers": {"openai": openai_metadata}
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider(
+                    "custom-openai",
+                    FakeProvider {
+                        name: "openai",
+                        formats: vec![ProviderFormat::ChatCompletions],
+                    },
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions],
+                )
+                .build()
+                .unwrap();
+
+            assert!(
+                matches!(
+                    router.resolve_provider_routes("model", ProviderFormat::ChatCompletions, &[]),
+                    Err(Error::NoProvider(ProviderFormat::ChatCompletions))
+                ),
+                "{openai_metadata}"
+            );
+        }
     }
 
     #[test]
