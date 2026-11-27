@@ -36,6 +36,7 @@ pub use vertex::{VertexConfig, VertexProvider};
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::serde_json::{self, Value};
+use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,6 +46,26 @@ use crate::catalog::ModelSpec;
 use crate::error::{Error, Result};
 use crate::streaming::RawResponseStream;
 use lingua::ProviderFormat;
+
+/// Preserve an optional proxy prefix and avoid appending `/v1` twice.
+fn v1_api_url(endpoint: &Url, path: &str) -> Result<Url> {
+    let mut url = endpoint.clone();
+    let has_version = url
+        .path_segments()
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
+        == Some("v1");
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
+        segments.pop_if_empty();
+        if !has_version {
+            segments.push("v1");
+        }
+        segments.push(path);
+    }
+    Ok(url)
+}
 
 /// Header prefixes blocked from forwarding to upstream LLM providers.
 pub const BLOCKED_HEADER_PREFIXES: &[&str] = &["x-amzn", "x-bt", "sec-", "cf-"];
@@ -331,6 +352,20 @@ impl dyn Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_api_url_preserves_proxy_prefixes_and_appends_version_once() {
+        for (path, expected) in [
+            ("", "/v1/models"),
+            ("/", "/v1/models"),
+            ("/v1", "/v1/models"),
+            ("/proxy", "/proxy/v1/models"),
+            ("/proxy/v1/", "/proxy/v1/models"),
+        ] {
+            let endpoint = Url::parse(&format!("https://example.com{path}")).unwrap();
+            assert_eq!(v1_api_url(&endpoint, "models").unwrap().path(), expected);
+        }
+    }
 
     #[test]
     fn disable_streaming_payload_removes_stream_fields() {

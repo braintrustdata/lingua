@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use braintrust_llm_router::{
-    api_key_auth, serde_json, ClientHeaders, ModelCatalog, NaceConfig, NaceProvider,
-    ProviderFormat, Router,
+    ClientHeaders, ModelCatalog, NaceConfig, NaceProvider, ProviderFormat, Router, api_key_auth,
+    serde_json,
 };
 use bytes::Bytes;
 

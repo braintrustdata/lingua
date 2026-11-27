@@ -6,7 +6,7 @@ use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
 use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
-use crate::providers::ClientHeaders;
+use crate::providers::{ClientHeaders, v1_api_url};
 use crate::streaming::RawResponseStream;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -112,26 +112,6 @@ impl TypeSafeProvider {
         config.danger_zone_long_context = metadata_flag(metadata, "danger_zone_long_context")?;
         Self::new_with_client_settings(config, client_settings.unwrap_or_default())
     }
-
-    /// An API URL under `/v1`, accepting an endpoint configured with or without `/v1`.
-    fn api_url(&self, path: &str) -> Result<Url> {
-        let mut url = self.config.endpoint.clone();
-        let has_version = url
-            .path_segments()
-            .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
-            == Some("v1");
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
-            segments.pop_if_empty();
-            if !has_version {
-                segments.push("v1");
-            }
-            segments.push(path);
-        }
-        Ok(url)
-    }
 }
 
 #[async_trait]
@@ -155,7 +135,7 @@ impl crate::providers::Provider for TypeSafeProvider {
         if format != ProviderFormat::TypeSafe {
             return Err(Error::NoProvider(format));
         }
-        let url = self.api_url("systemone")?;
+        let url = v1_api_url(&self.config.endpoint, "systemone")?;
         let mut headers = client_headers.to_json_headers();
         auth.apply_headers(&mut headers)?;
         for (header, enabled) in [
@@ -223,7 +203,7 @@ impl crate::providers::Provider for TypeSafeProvider {
     }
 
     async fn health_check(&self, auth: &AuthConfig) -> Result<()> {
-        let url = self.api_url("models")?;
+        let url = v1_api_url(&self.config.endpoint, "models")?;
         let mut headers = ClientHeaders::default().to_json_headers();
         auth.apply_headers(&mut headers)?;
         let response = self.client.get(url).headers(headers).send().await?;
@@ -236,41 +216,5 @@ impl crate::providers::Provider for TypeSafeProvider {
             retry_after: None,
             http: None,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn api_url_accepts_origin_or_versioned_endpoint() {
-        for (endpoint, expected) in [
-            (
-                "https://api.typesafe.ai",
-                "https://api.typesafe.ai/v1/systemone",
-            ),
-            (
-                "https://api.typesafe.ai/",
-                "https://api.typesafe.ai/v1/systemone",
-            ),
-            (
-                "https://api.typesafe.ai/v1",
-                "https://api.typesafe.ai/v1/systemone",
-            ),
-            (
-                "https://proxy.example.com/typesafe/v1/",
-                "https://proxy.example.com/typesafe/v1/systemone",
-            ),
-        ] {
-            let provider = TypeSafeProvider::from_config(
-                Some(&Url::parse(endpoint).unwrap()),
-                None,
-                &HashMap::new(),
-                None,
-            )
-            .unwrap();
-            assert_eq!(provider.api_url("systemone").unwrap().as_str(), expected);
-        }
     }
 }

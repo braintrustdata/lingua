@@ -9,9 +9,9 @@ use reqwest_middleware::ClientWithMiddleware;
 
 use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
-use crate::client::{build_middleware_client, ClientSettings};
+use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
-use crate::providers::ClientHeaders;
+use crate::providers::{ClientHeaders, v1_api_url};
 use crate::streaming::RawResponseStream;
 
 const NACE_CLIENT: HeaderValue =
@@ -86,24 +86,8 @@ impl NaceProvider {
         Self::new_with_client_settings(config, client_settings.unwrap_or_default())
     }
 
-    /// Preserve an optional proxy prefix and avoid appending `/v1` twice.
-    fn api_url(&self, path: &str) -> Result<Url> {
-        let mut url = self.config.endpoint.clone();
-        let has_version = url
-            .path_segments()
-            .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
-            == Some("v1");
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
-            segments.pop_if_empty();
-            if !has_version {
-                segments.push("v1");
-            }
-            segments.push(path);
-        }
-        Ok(url)
+    pub(crate) fn supports_model(model: &str) -> bool {
+        model.starts_with("drex-") || model == "nacedm-latest"
     }
 
     async fn response_bytes(response: reqwest::Response) -> Result<Bytes> {
@@ -156,7 +140,7 @@ impl crate::providers::Provider for NaceProvider {
             ProviderFormat::TypeSafe => "systemone",
             _ => return Err(Error::NoProvider(format)),
         };
-        let url = self.api_url(path)?;
+        let url = v1_api_url(&self.config.endpoint, path)?;
         let mut headers = client_headers.to_json_headers();
         auth.apply_headers(&mut headers)?;
         headers.insert("x-nace-client", NACE_CLIENT);
@@ -196,7 +180,7 @@ impl crate::providers::Provider for NaceProvider {
     }
 
     async fn health_check(&self, auth: &AuthConfig) -> Result<()> {
-        let url = self.api_url("models")?;
+        let url = v1_api_url(&self.config.endpoint, "models")?;
         let mut headers = ClientHeaders::default().to_json_headers();
         auth.apply_headers(&mut headers)?;
         headers.insert("x-nace-client", NACE_CLIENT);
@@ -231,29 +215,6 @@ mod tests {
             ("18446744073709551616", None),
         ] {
             assert_eq!(parse_retry_after(value, now), expected, "{value:?}");
-        }
-    }
-
-    #[test]
-    fn api_url_accepts_origin_and_versioned_proxy_endpoint() {
-        for (endpoint, prefix) in [
-            ("https://console.nace.ai", "https://console.nace.ai/v1"),
-            ("https://console.nace.ai/", "https://console.nace.ai/v1"),
-            ("https://console.nace.ai/v1", "https://console.nace.ai/v1"),
-            (
-                "https://proxy.example.com/nace/v1/",
-                "https://proxy.example.com/nace/v1",
-            ),
-        ] {
-            let provider =
-                NaceProvider::from_config(Some(&Url::parse(endpoint).unwrap()), None, None)
-                    .unwrap();
-            for path in ["decisions", "systemone", "models"] {
-                assert_eq!(
-                    provider.api_url(path).unwrap().as_str(),
-                    format!("{prefix}/{path}")
-                );
-            }
         }
     }
 }

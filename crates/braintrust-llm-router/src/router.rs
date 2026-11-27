@@ -61,8 +61,8 @@ pub struct StreamCaptures {
 
 use crate::providers::{
     AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
-    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider, VertexProvider,
-    is_openai_compatible,
+    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider,
+    VertexProvider, is_openai_compatible,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -1044,11 +1044,18 @@ impl Router {
                     providers: None,
                 });
                 let mut seen = HashSet::new();
-                let aliases = self
-                    .formats
-                    .get(&format)
+                let default_alias = self.formats.get(&format).map(String::as_str);
+                let default_alias =
+                    if format == ProviderFormat::Decisions && NaceProvider::supports_model(model) {
+                        default_alias
+                            .filter(|alias| self.alias_matches_provider("nace", alias))
+                            .or(Some("nace"))
+                    } else {
+                        default_alias
+                    };
+                let aliases = default_alias
                     .into_iter()
-                    .chain(fallback_aliases)
+                    .chain(fallback_aliases.iter().map(String::as_str))
                     .filter_map(|alias| self.matching_provider_alias(alias, alias))
                     .filter(|alias| {
                         !is_typesafe
@@ -1103,6 +1110,15 @@ impl Router {
                 return Err(Error::NoProvider(ProviderFormat::Google));
             }
             if let Some(fallback_alias) = self.formats.get(&catalog_format).cloned() {
+                // Drex can use the OpenAI wire format while listing only Nace.
+                if NaceProvider::supports_model(&spec.model)
+                    && !spec.available_providers.is_empty()
+                    && !aliases
+                        .iter()
+                        .any(|alias| self.alias_matches_provider(alias, &fallback_alias))
+                {
+                    return Err(Error::NoProvider(catalog_format));
+                }
                 match self.resolve_provider(
                     output_format,
                     spec.clone(),
@@ -1343,10 +1359,7 @@ impl Router {
         })?;
         // Nace accepts TypeSafe wire requests for Drex, but does not serve Jev
         // (or arbitrary models selected through a format fallback).
-        if provider.id() == "nace"
-            && !spec.model.starts_with("drex-")
-            && spec.model != "nacedm-latest"
-        {
+        if provider.id() == "nace" && !NaceProvider::supports_model(&spec.model) {
             return Err(Error::NoProvider(catalog_format));
         }
         if spec.is_provider_retired(&alias)
@@ -1689,9 +1702,9 @@ impl RouterBuilder {
                 if entry.provider.id() == "google" && format == ProviderFormat::ChatCompletions {
                     continue;
                 }
-                // TypeSafe compatibility for catalogued Drex routes must not
-                // replace the native TypeSafe fallback for uncatalogued Jev.
-                if entry.provider.id() == "nace" && format == ProviderFormat::TypeSafe {
+                // Drex routes select Nace by model. Leave shared format defaults
+                // available to the native OpenAI Decisions and TypeSafe providers.
+                if entry.provider.id() == "nace" {
                     continue;
                 }
                 #[cfg(feature = "tracing")]

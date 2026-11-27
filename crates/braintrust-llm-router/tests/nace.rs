@@ -3,11 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use braintrust_llm_router::{
-    create_provider,
-    serde_json::{self, json, Value},
     AuthConfig, ClientHeaders, ClientSettings, Error, ModelCatalog, ModelSpec, NaceConfig,
     NaceProvider, OpenAIConfig, OpenAIProvider, Provider, ProviderFormat, RetryPolicy, Router,
-    TypeSafeConfig, TypeSafeProvider,
+    TypeSafeConfig, TypeSafeProvider, create_provider,
+    serde_json::{self, Value, json},
 };
 use bytes::Bytes;
 use reqwest::Url;
@@ -18,7 +17,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const MODEL: &str = "drex-max-v1.1";
 const CLIENT: &str = concat!("braintrust/", env!("CARGO_PKG_VERSION"));
 const PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6h+QAAAAASUVORK5CYII=";
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 fn spec() -> ModelSpec {
     serde_json::from_value(json!({
@@ -128,6 +127,61 @@ async fn nace_format_defaults_and_explicit_fallbacks_do_not_claim_other_models()
             assert_eq!(routes.len(), 1);
             assert_eq!(routes[0].provider_alias(), "nace");
             assert_eq!(routes[0].model(), model);
+        }
+    }
+}
+
+#[tokio::test]
+async fn catalogued_drex_requires_a_listed_provider() {
+    let mut catalog = ModelCatalog::empty();
+    catalog.insert(MODEL.into(), spec());
+    let router = Router::builder()
+        .with_catalog(Arc::new(catalog))
+        .add_provider(
+            "openai",
+            OpenAIProvider::new(OpenAIConfig::default()).unwrap(),
+            auth(),
+            vec![],
+        )
+        .build()
+        .unwrap();
+
+    for format in [ProviderFormat::Decisions, ProviderFormat::TypeSafe] {
+        assert!(matches!(
+            router.resolve_provider_routes(MODEL, format, &[]),
+            Err(Error::NoProvider(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn uncatalogued_decisions_select_provider_by_model_in_either_registration_order() {
+    for nace_first in [false, true] {
+        let builder = Router::builder().with_catalog(Arc::new(ModelCatalog::empty()));
+        let nace = NaceProvider::new(NaceConfig::default()).unwrap();
+        let openai = OpenAIProvider::new(OpenAIConfig::default()).unwrap();
+        let router = if nace_first {
+            builder
+                .add_provider("custom-nace", nace, auth(), vec![])
+                .add_provider("openai", openai, auth(), vec![])
+        } else {
+            builder
+                .add_provider("openai", openai, auth(), vec![])
+                .add_provider("custom-nace", nace, auth(), vec![])
+        }
+        .build()
+        .unwrap();
+
+        for (model, expected) in [
+            ("drex-latest", "custom-nace"),
+            ("nacedm-latest", "custom-nace"),
+            ("gpt-unlisted", "openai"),
+        ] {
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::Decisions, &[])
+                .unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].provider_alias(), expected);
         }
     }
 }
@@ -343,9 +397,10 @@ async fn preserves_validation_and_rate_limit_errors() {
         assert_eq!(http.status, status);
         assert_eq!(http.body, response);
         assert!(http.headers.contains(&("retry-after".into(), "7".into())));
-        assert!(http
-            .headers
-            .contains(&("x-request-id".into(), "upstream-request".into())));
+        assert!(
+            http.headers
+                .contains(&("x-request-id".into(), "upstream-request".into()))
+        );
     }
 }
 
@@ -528,15 +583,17 @@ async fn rejects_chat_and_streaming_without_contacting_upstream() {
     let routes = router
         .resolve_provider_routes(MODEL, ProviderFormat::ChatCompletions, &[])
         .unwrap();
-    assert!(router
-        .create_request(
-            body(&json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]})),
-            ProviderFormat::ChatCompletions,
-            &routes[0],
-            false,
-        )
-        .await
-        .is_err());
+    assert!(
+        router
+            .create_request(
+                body(&json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]})),
+                ProviderFormat::ChatCompletions,
+                &routes[0],
+                false,
+            )
+            .await
+            .is_err()
+    );
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
