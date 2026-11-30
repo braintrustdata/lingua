@@ -176,17 +176,24 @@ impl OpenAIProvider {
         Ok(url)
     }
 
+    fn messages_url(&self, model: Option<&str>) -> Result<Url> {
+        let mut url = self.resolve_base(model)?;
+        url.path_segments_mut()
+            .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?
+            .pop_if_empty()
+            .push("messages");
+        if let Some(version) = &self.config.api_version {
+            url.query_pairs_mut().append_pair("api-version", version);
+        }
+        Ok(url)
+    }
+
     fn completion_url(&self, model: &str, format: ProviderFormat) -> Result<Url> {
         match format {
             ProviderFormat::Responses => self.responses_url(Some(model)),
             ProviderFormat::Decisions => self.decisions_url(Some(model)),
             ProviderFormat::Anthropic if self.provider_alias == "meta" => {
-                let mut url = self.resolve_base(Some(model))?;
-                url.path_segments_mut()
-                    .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?
-                    .pop_if_empty()
-                    .push("messages");
-                Ok(url)
+                self.messages_url(Some(model))
             }
             ProviderFormat::ChatCompletions
             | ProviderFormat::Anthropic
@@ -502,6 +509,25 @@ mod tests {
                 format!("https://api.meta.ai/v1/{path}"),
             );
         }
+    }
+
+    // An explicitly configured API version applies to native Messages too.
+    #[test]
+    fn meta_messages_preserves_configured_api_version() {
+        let provider = OpenAIProvider::new(OpenAIConfig {
+            endpoint: Url::parse("https://meta.example/v1/").unwrap(),
+            api_version: Some("test-version".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_provider_alias("meta");
+        assert_eq!(
+            provider
+                .completion_url("muse-wonder-1.0", ProviderFormat::Anthropic)
+                .unwrap()
+                .as_str(),
+            "https://meta.example/v1/messages?api-version=test-version",
+        );
     }
 
     #[test]
