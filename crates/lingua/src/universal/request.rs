@@ -267,6 +267,15 @@ impl UniversalParams {
             .flatten()
     }
 
+    pub(crate) fn validate_reasoning_target(
+        &self,
+        provider: ProviderFormat,
+    ) -> Result<(), TransformError> {
+        self.reasoning
+            .as_ref()
+            .map_or(Ok(()), |reasoning| reasoning.validate_target(provider))
+    }
+
     /// Get reasoning config for a provider.
     ///
     /// This helper reduces boilerplate in adapters by handling the common pattern:

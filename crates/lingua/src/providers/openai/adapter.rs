@@ -448,6 +448,7 @@ impl ProviderAdapter for OpenAIAdapter {
     }
 
     fn request_from_universal(&self, req: &UniversalRequest) -> Result<Value, TransformError> {
+        req.params.validate_reasoning_target(self.format())?;
         let model = req.model.as_ref().ok_or(TransformError::ValidationFailed {
             target: ProviderFormat::ChatCompletions,
             reason: "missing model".to_string(),

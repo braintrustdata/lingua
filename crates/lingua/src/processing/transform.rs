@@ -346,15 +346,6 @@ fn chat_completions_upgrade_model(
 /// We strip it for non-Anthropic targets; Anthropic targets keep it intact.
 const CLAUDE_CODE_BILLING_PREFIX: &str = "x-anthropic-billing-header:";
 
-fn target_format_is_anthropic(format: ProviderFormat) -> bool {
-    matches!(
-        format,
-        ProviderFormat::Anthropic
-            | ProviderFormat::BedrockAnthropic
-            | ProviderFormat::VertexAnthropic
-    )
-}
-
 fn system_content_is_empty(content: &UserContent) -> bool {
     match content {
         UserContent::Array(parts) => parts.is_empty(),
@@ -424,7 +415,7 @@ pub fn normalize_universal_request_for_target(
     request: &mut UniversalRequest,
     target_format: ProviderFormat,
 ) {
-    if !target_format_is_anthropic(target_format) {
+    if !target_format.is_anthropic() {
         strip_claude_code_attribution(request);
     }
 }
@@ -480,20 +471,6 @@ pub fn transform_request(
     }
 
     let mut universal = source_adapter.request_to_universal(payload)?;
-    if !target_format_is_anthropic(target_format)
-        && universal
-            .params
-            .reasoning
-            .as_ref()
-            .is_some_and(|reasoning| {
-                reasoning.canonical == Some(crate::universal::ReasoningCanonical::BetweenTools)
-            })
-    {
-        return Err(TransformError::ValidationFailed {
-            target: target_format,
-            reason: "Target does not support between_tools thinking".to_string(),
-        });
-    }
 
     if let Some(model) = model {
         universal.model = Some(model.to_string());
@@ -1215,9 +1192,38 @@ mod tests {
         assert_eq!(body["thinking"], native["thinking"]);
         assert_eq!(body["output_config"], native["output_config"]);
         assert!(transform(&chat, ProviderFormat::ChatCompletions).is_err());
-        let mut too_high = chat;
-        too_high["reasoning_effort"] = crate::serde_json::json!("xhigh");
-        assert!(transform(&too_high, ProviderFormat::Anthropic).is_err());
+        let universal =
+            request_to_universal(Bytes::from(crate::serde_json::to_vec(&native).unwrap())).unwrap();
+        for target in [
+            ProviderFormat::ChatCompletions,
+            ProviderFormat::Responses,
+            ProviderFormat::Converse,
+            ProviderFormat::Google,
+        ] {
+            if let Some(adapter) = adapter_for_format(target) {
+                assert!(matches!(
+                    adapter.request_from_universal(&universal),
+                    Err(TransformError::ValidationFailed { target: actual, .. }) if actual == target
+                ));
+            }
+        }
+        let mut forced = chat;
+        forced["tools"] = crate::serde_json::json!([{
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }]);
+        forced["tool_choice"] = crate::serde_json::json!("required");
+        assert!(matches!(
+            transform(&forced, ProviderFormat::Anthropic),
+            Err(TransformError::ValidationFailed { reason, .. })
+                if reason.contains("forced tool choice")
+        ));
+        forced["reasoning_effort"] = crate::serde_json::json!("xhigh");
+        assert!(matches!(
+            transform(&forced, ProviderFormat::Anthropic),
+            Err(TransformError::ValidationFailed { reason, .. })
+                if reason.contains("low, medium, or high")
+        ));
     }
 
     #[test]

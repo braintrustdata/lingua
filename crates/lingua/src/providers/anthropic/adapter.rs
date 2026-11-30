@@ -236,12 +236,12 @@ fn reasoning_from_anthropic(
                 EffortLevel::Max => ReasoningEffort::Max,
             });
 
-    if thinking.is_some_and(|thinking| thinking.thinking_type == ThinkingType::BetweenTools) {
+    if let Some(thinking) = thinking
+        && thinking.thinking_type == ThinkingType::BetweenTools
+    {
         return Some(ReasoningConfig {
-            enabled: Some(true),
             effort,
-            canonical: Some(ReasoningCanonical::BetweenTools),
-            ..Default::default()
+            ..thinking.into()
         });
     }
 
@@ -739,17 +739,34 @@ impl ProviderAdapter for AnthropicAdapter {
         // Forced tool_choice is incompatible with active thinking. The thinking guard below
         // drops the `thinking` object in that case; drop `effort` too so the request does not
         // ask for reasoning the guard just disabled. `format` is independent of thinking.
-        let effort_level = if use_effort && !forced_tool_choice {
+        let raw_output_config = anthropic_extras_view.output_config.as_ref();
+        let effort_level = if use_effort && (use_between_tools || !forced_tool_choice) {
             reasoning_effort_level(reasoning_config, Some(max_tokens))
         } else {
             None
         };
-        if use_between_tools && matches!(effort_level, Some(EffortLevel::Xhigh | EffortLevel::Max))
-        {
-            return Err(TransformError::ValidationFailed {
-                target: ProviderFormat::Anthropic,
-                reason: "between_tools thinking supports low, medium, or high effort".to_string(),
-            });
+        if use_between_tools {
+            let raw_effort = raw_output_config
+                .map(OutputConfig::deserialize)
+                .transpose()
+                .map_err(|error| TransformError::FromUniversalFailed(error.to_string()))?
+                .and_then(|config| config.effort);
+            if matches!(effort_level, Some(EffortLevel::Xhigh | EffortLevel::Max))
+                || matches!(raw_effort, Some(EffortLevel::Xhigh | EffortLevel::Max))
+            {
+                return Err(TransformError::ValidationFailed {
+                    target: ProviderFormat::Anthropic,
+                    reason: "between_tools thinking supports low, medium, or high effort"
+                        .to_string(),
+                });
+            }
+            if forced_tool_choice {
+                return Err(TransformError::ValidationFailed {
+                    target: ProviderFormat::Anthropic,
+                    reason: "between_tools thinking does not support forced tool choice"
+                        .to_string(),
+                });
+            }
         }
         let format = if use_json_object_shim {
             None
@@ -760,7 +777,6 @@ impl ProviderAdapter for AnthropicAdapter {
                 .and_then(|rf| rf.try_into().ok())
         };
 
-        let raw_output_config = anthropic_extras_view.output_config.as_ref();
         let raw_thinking = anthropic_extras_view.thinking.as_ref();
 
         if use_adaptive_thinking {

@@ -356,6 +356,7 @@ impl ProviderAdapter for GoogleAdapter {
     }
 
     fn request_from_universal(&self, req: &UniversalRequest) -> Result<Value, TransformError> {
+        req.params.validate_reasoning_target(self.format())?;
         // Extract system messages (Google requires them in systemInstruction, not contents)
         validate_system_messages_have_no_audio(&req.messages)?;
         let mut messages = req.messages.clone();
