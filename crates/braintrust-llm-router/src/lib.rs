@@ -31,9 +31,9 @@ pub use lingua::{ProviderFormat, providers::openai::capabilities::normalize_open
 pub use providers::{
     AnthropicConfig, AnthropicProvider, AzureConfig, AzureProvider, BedrockConfig, BedrockProvider,
     ClientHeaders, DatabricksConfig, DatabricksProvider, GoogleConfig, GoogleProvider,
-    MistralConfig, MistralProvider, OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider,
-    Provider, TypeSafeConfig, TypeSafeProvider, VertexConfig, VertexProvider, is_openai_compatible,
-    openai_compatible_endpoint,
+    MistralConfig, MistralProvider, NaceConfig, NaceProvider, OpenAICompatibleEndpoint,
+    OpenAIConfig, OpenAIProvider, Provider, TypeSafeConfig, TypeSafeProvider, VertexConfig,
+    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 pub use retry::{RetryPolicy, RetryStrategy};
 pub use router::{

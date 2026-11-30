@@ -77,6 +77,7 @@ futures = "0.3"
 
 # HTTP
 http = "1.1"
+httpdate = "1.0"
 
 # Utilities
 rand = { version = "0.10.4", features = ["std"] }

@@ -533,6 +533,7 @@ dependencies = [
  "dotenv",
  "futures",
  "http",
+ "httpdate",
  "jsonwebtoken",
  "lingua",
  "once_cell",
