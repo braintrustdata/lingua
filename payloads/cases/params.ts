@@ -118,7 +118,6 @@ const gemini4ReasoningBudgetRequest = {
 const sonnet55BetweenToolsThinking: NonNullable<
   AnthropicMessageCreateParams["thinking"]
 > = {
-  // @ts-expect-error The pinned Anthropic SDK predates the between_tools API mode.
   type: "between_tools",
 };
 
