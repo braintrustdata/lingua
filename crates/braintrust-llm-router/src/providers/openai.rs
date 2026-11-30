@@ -383,6 +383,7 @@ pub fn is_openai_compatible(kind: &str) -> bool {
             | "databricks"
             | "cohere"
             | "openrouter"
+            | "relace"
     )
 }
 
@@ -440,6 +441,10 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
             url: "https://openrouter.ai/api/v1",
             is_template: false,
         }),
+        "relace" => Some(OpenAICompatibleEndpoint {
+            url: "https://models.relace.ai/v1",
+            is_template: false,
+        }),
         _ => None,
     }
 }
@@ -447,6 +452,24 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relace_uses_models_chat_endpoint() {
+        assert!(is_openai_compatible("relace"));
+        let endpoint = openai_compatible_endpoint("relace").expect("Relace endpoint");
+        assert_eq!(endpoint.url, "https://models.relace.ai/v1");
+        assert!(!endpoint.is_template);
+
+        let provider = OpenAIProvider::new(OpenAIConfig {
+            endpoint: Url::parse(endpoint.url).unwrap(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            provider.chat_url(Some("test-judge")).unwrap().as_str(),
+            "https://models.relace.ai/v1/chat/completions"
+        );
+    }
 
     #[test]
     fn resolves_template_endpoint() {

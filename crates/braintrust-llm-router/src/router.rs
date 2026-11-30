@@ -4919,6 +4919,117 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn relace_chat_routing_preserves_model_slugs_and_scorer_tool_choice() {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // Synthetic model IDs exercise routing without assuming a live model catalog.
+        for (registration, catalog_provider, model) in [
+            ("relace", Some("relace"), "relace-test-judge"),
+            ("my-relace", Some("RELACE_API_KEY"), "relace/Test-Judge.v1"),
+            ("RELACE_API_KEY", Some("relace"), "relace/Test-Judge.v1"),
+            ("relace", None, "relace/Test-Judge.v1"),
+        ] {
+            let server = MockServer::start().await;
+            let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
+            let provider =
+                create_provider("relace", Some(&endpoint), None, None, &HashMap::new(), None)
+                    .expect("Relace provider");
+            assert!(provider.matches_provider_alias("relace"));
+            assert!(!provider.matches_provider_alias("openai"));
+
+            let mut catalog = ModelCatalog::empty();
+            let route_model = if let Some(alias) = catalog_provider {
+                let mut spec = openai_spec(model, ModelFlavor::Chat);
+                spec.available_providers = vec![alias.into()];
+                catalog.insert("test-chat-judge".into(), spec);
+                "test-chat-judge"
+            } else {
+                model
+            };
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider_arc(
+                    registration,
+                    provider,
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions],
+                )
+                .build()
+                .unwrap();
+            let routes = router
+                .resolve_provider_routes(
+                    route_model,
+                    ProviderFormat::ChatCompletions,
+                    &[registration.into()],
+                )
+                .unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].provider_alias(), registration);
+            assert_eq!(routes[0].model(), model);
+
+            // Ordinary chat uses the provider's standard tier without a tier override.
+            // Scorers can require a tool call or force a named scoring function.
+            for tool_choice in [
+                None,
+                Some(serde_json::json!("required")),
+                Some(serde_json::json!({
+                    "type": "function", "function": {"name": "submit_score"}
+                })),
+            ] {
+                let mut body = serde_json::json!({
+                    "model": route_model,
+                    "messages": [{"role": "user", "content": "Grade this answer."}]
+                });
+                if let Some(tool_choice) = tool_choice {
+                    body["tools"] = serde_json::json!([{
+                        "type": "function",
+                        "function": {
+                            "name": "submit_score",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"score": {"type": "number"}},
+                                "required": ["score"]
+                            }
+                        }
+                    }]);
+                    body["tool_choice"] = tool_choice;
+                }
+                let payload = Bytes::from(serde_json::to_vec(&body).unwrap());
+                body["model"] = serde_json::json!(model);
+                Mock::given(method("POST"))
+                    .and(path("/v1/chat/completions"))
+                    .and(header("authorization", "Bearer test"))
+                    .and(body_json(body))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id": "chatcmpl-test",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "1"},
+                            "finish_reason": "stop"
+                        }]
+                    })))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let (request, metadata) = router
+                    .create_request(payload, ProviderFormat::ChatCompletions, &routes[0], false)
+                    .await
+                    .expect("chat judge request");
+                assert_eq!(metadata.provider_format, ProviderFormat::ChatCompletions);
+                assert_eq!(metadata.provider_alias, registration);
+                router
+                    .complete(request, &ClientHeaders::default())
+                    .await
+                    .expect("chat judge response");
+            }
+            server.verify().await;
+        }
+    }
+
     #[test]
     fn failover_routes_match_named_openai_when_equivalents_omit_available_providers() {
         let model = "custom-primary";
