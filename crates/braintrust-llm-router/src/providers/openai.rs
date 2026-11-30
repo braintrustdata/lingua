@@ -176,6 +176,30 @@ impl OpenAIProvider {
         Ok(url)
     }
 
+    fn completion_url(&self, model: &str, format: ProviderFormat) -> Result<Url> {
+        match format {
+            ProviderFormat::Responses => self.responses_url(Some(model)),
+            ProviderFormat::Decisions => self.decisions_url(Some(model)),
+            ProviderFormat::Anthropic if self.provider_alias == "meta" => {
+                let mut url = self.resolve_base(Some(model))?;
+                url.path_segments_mut()
+                    .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?
+                    .pop_if_empty()
+                    .push("messages");
+                Ok(url)
+            }
+            ProviderFormat::ChatCompletions
+            | ProviderFormat::Anthropic
+            | ProviderFormat::Google
+            | ProviderFormat::Mistral
+            | ProviderFormat::Converse
+            | ProviderFormat::TypeSafe
+            | ProviderFormat::BedrockAnthropic
+            | ProviderFormat::VertexAnthropic
+            | ProviderFormat::Unknown => self.chat_url(Some(model)),
+        }
+    }
+
     fn apply_headers(&self, headers: &mut HeaderMap) {
         if let Some(org) = &self.config.organization {
             headers.insert(
@@ -212,6 +236,8 @@ impl crate::providers::Provider for OpenAIProvider {
         let mut formats = vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses];
         if self.provider_alias == "openai" {
             formats.push(ProviderFormat::Decisions);
+        } else if self.provider_alias == "meta" {
+            formats.push(ProviderFormat::Anthropic);
         }
         formats
     }
@@ -224,11 +250,7 @@ impl crate::providers::Provider for OpenAIProvider {
         format: ProviderFormat,
         client_headers: &ClientHeaders,
     ) -> Result<Bytes> {
-        let url = match format {
-            ProviderFormat::Responses => self.responses_url(Some(&spec.model))?,
-            ProviderFormat::Decisions => self.decisions_url(Some(&spec.model))?,
-            _ => self.chat_url(Some(&spec.model))?,
-        };
+        let url = self.completion_url(&spec.model, format)?;
 
         let mut headers = self.build_headers(client_headers);
         auth.apply_headers(&mut headers)?;
@@ -291,10 +313,7 @@ impl crate::providers::Provider for OpenAIProvider {
         }
 
         // Router should have already added stream options to payload
-        let url = match format {
-            ProviderFormat::Responses => self.responses_url(Some(&spec.model))?,
-            _ => self.chat_url(Some(&spec.model))?,
-        };
+        let url = self.completion_url(&spec.model, format)?;
 
         let mut headers = self.build_headers(client_headers);
         auth.apply_headers(&mut headers)?;
@@ -384,6 +403,7 @@ pub fn is_openai_compatible(kind: &str) -> bool {
             | "cohere"
             | "openrouter"
             | "relace"
+            | "meta"
     )
 }
 
@@ -445,6 +465,10 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
             url: "https://models.relace.ai/v1",
             is_template: false,
         }),
+        "meta" => Some(OpenAICompatibleEndpoint {
+            url: "https://api.meta.ai/v1",
+            is_template: false,
+        }),
         _ => None,
     }
 }
@@ -452,6 +476,33 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The published base URL is shared by all three Meta protocols.
+    #[test]
+    fn meta_uses_native_completion_paths() {
+        assert!(is_openai_compatible("meta"));
+        let endpoint = openai_compatible_endpoint("meta").expect("Meta endpoint");
+        assert!(!endpoint.is_template);
+        let provider = OpenAIProvider::new(OpenAIConfig {
+            endpoint: Url::parse(endpoint.url).unwrap(),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_provider_alias("meta");
+        for (format, path) in [
+            (ProviderFormat::ChatCompletions, "chat/completions"),
+            (ProviderFormat::Responses, "responses"),
+            (ProviderFormat::Anthropic, "messages"),
+        ] {
+            assert_eq!(
+                provider
+                    .completion_url("muse-wonder-1.0", format)
+                    .unwrap()
+                    .as_str(),
+                format!("https://api.meta.ai/v1/{path}"),
+            );
+        }
+    }
 
     #[test]
     fn relace_uses_models_chat_endpoint() {
