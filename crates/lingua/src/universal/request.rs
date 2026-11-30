@@ -460,6 +460,8 @@ pub enum ReasoningCanonical {
     GoogleThinkingBudget,
     /// Google `thinkingConfig.includeThoughts` was provided without budget/level.
     GoogleIncludeThoughts,
+    /// Reasoning is scheduled between tool calls, with effort provided independently.
+    BetweenTools,
 }
 
 /// Summary mode for reasoning output.

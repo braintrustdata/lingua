@@ -480,6 +480,20 @@ pub fn transform_request(
     }
 
     let mut universal = source_adapter.request_to_universal(payload)?;
+    if !target_format_is_anthropic(target_format)
+        && universal
+            .params
+            .reasoning
+            .as_ref()
+            .is_some_and(|reasoning| {
+                reasoning.canonical == Some(crate::universal::ReasoningCanonical::BetweenTools)
+            })
+    {
+        return Err(TransformError::ValidationFailed {
+            target: target_format,
+            reason: "Target does not support between_tools thinking".to_string(),
+        });
+    }
 
     if let Some(model) = model {
         universal.model = Some(model.to_string());
@@ -1161,6 +1175,49 @@ mod tests {
         let passthrough = transform_response(anthropic, ProviderFormat::Anthropic).unwrap();
         assert!(passthrough.result.is_passthrough());
         assert!(passthrough.served.is_empty());
+    }
+
+    // Verify native and Playground requests agree on how Sonnet 5.5 skips up-front thinking.
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    #[test]
+    fn sonnet_55_between_tools_requests() {
+        let model = "claude-sonnet-5-5";
+        let native = crate::serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "Hello"}],
+            "thinking": {"type": "between_tools"},
+            "output_config": {"effort": "medium"}
+        });
+        let transform = |value: &Value, target| {
+            transform_request(
+                Bytes::from(crate::serde_json::to_vec(value).unwrap()),
+                target,
+                Some(model),
+            )
+        };
+        assert!(
+            transform(&native, ProviderFormat::Anthropic)
+                .unwrap()
+                .result
+                .is_passthrough()
+        );
+        let chat = crate::serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "stream_options": {"include_usage": true},
+            "messages": [{"role": "user", "content": "Hello"}],
+            "reasoning_mode": "between_tools",
+            "reasoning_effort": "medium"
+        });
+        let result = transform(&chat, ProviderFormat::Anthropic).unwrap();
+        let body: Value = crate::serde_json::from_slice(&result.result.into_bytes()).unwrap();
+        assert_eq!(body["thinking"], native["thinking"]);
+        assert_eq!(body["output_config"], native["output_config"]);
+        assert!(transform(&chat, ProviderFormat::ChatCompletions).is_err());
+        let mut too_high = chat;
+        too_high["reasoning_effort"] = crate::serde_json::json!("xhigh");
+        assert!(transform(&too_high, ProviderFormat::Anthropic).is_err());
     }
 
     #[test]

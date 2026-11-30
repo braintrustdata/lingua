@@ -1098,6 +1098,7 @@ pub enum ThinkingDisplayMode {
 #[ts(export_to = "anthropic/")]
 pub enum ThinkingType {
     Adaptive,
+    BetweenTools,
     Disabled,
     Enabled,
 }

@@ -236,6 +236,15 @@ fn reasoning_from_anthropic(
                 EffortLevel::Max => ReasoningEffort::Max,
             });
 
+    if thinking.is_some_and(|thinking| thinking.thinking_type == ThinkingType::BetweenTools) {
+        return Some(ReasoningConfig {
+            enabled: Some(true),
+            effort,
+            canonical: Some(ReasoningCanonical::BetweenTools),
+            ..Default::default()
+        });
+    }
+
     if let Some(effort) = effort {
         let enabled = thinking
             .map(ReasoningConfig::from)
@@ -567,14 +576,37 @@ impl ProviderAdapter for AnthropicAdapter {
                     .to_string(),
             ));
         }
-        let use_adaptive_thinking = capabilities::supports_adaptive_thinking(model)
-            && reasoning_config.is_some_and(reasoning_is_enabled);
-        let use_effort = capabilities::supports_output_config_effort(model)
-            && reasoning_config.is_some_and(|r| {
-                r.canonical == Some(ReasoningCanonical::Effort) || use_adaptive_thinking
+        let explicit_between_tools = reasoning_config
+            .is_some_and(|config| config.canonical == Some(ReasoningCanonical::BetweenTools));
+        let supports_between_tools = (explicit_between_tools || reasoning_is_disabled)
+            && capabilities::supports_between_tools(model);
+        if explicit_between_tools && !supports_between_tools {
+            return Err(TransformError::ValidationFailed {
+                target: ProviderFormat::Anthropic,
+                reason: format!("{model} does not support between_tools thinking"),
             });
+        }
+        let use_between_tools =
+            explicit_between_tools || (supports_between_tools && reasoning_is_disabled);
+        let use_adaptive_thinking = !use_between_tools
+            && capabilities::supports_adaptive_thinking(model)
+            && reasoning_config.is_some_and(reasoning_is_enabled);
+        let use_effort = use_between_tools
+            || (capabilities::supports_output_config_effort(model)
+                && reasoning_config.is_some_and(|r| {
+                    r.canonical == Some(ReasoningCanonical::Effort) || use_adaptive_thinking
+                }));
 
-        let thinking_val = if use_adaptive_thinking {
+        let thinking_val = if use_between_tools {
+            Some(
+                serde_json::to_value(Thinking {
+                    budget_tokens: None,
+                    display: None,
+                    thinking_type: ThinkingType::BetweenTools,
+                })
+                .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
+            )
+        } else if use_adaptive_thinking {
             // Same-provider Anthropic round-trips carry the original `thinking` in extras.
             // Preserve its `display` so an explicit "summarized" opt-in survives; models
             // that default `display` to "omitted" would otherwise return empty thinking.
@@ -712,6 +744,13 @@ impl ProviderAdapter for AnthropicAdapter {
         } else {
             None
         };
+        if use_between_tools && matches!(effort_level, Some(EffortLevel::Xhigh | EffortLevel::Max))
+        {
+            return Err(TransformError::ValidationFailed {
+                target: ProviderFormat::Anthropic,
+                reason: "between_tools thinking supports low, medium, or high effort".to_string(),
+            });
+        }
         let format = if use_json_object_shim {
             None
         } else {
@@ -774,7 +813,11 @@ impl ProviderAdapter for AnthropicAdapter {
         }
 
         // Add thinking for legacy reasoning (non-Opus models)
-        if use_adaptive_thinking {
+        if use_between_tools {
+            if let Some(thinking) = thinking_val {
+                obj.insert("thinking".into(), thinking);
+            }
+        } else if use_adaptive_thinking {
             if let Some(thinking) = thinking_val
                 && !(forced_tool_choice && is_enabled_thinking(&thinking))
             {

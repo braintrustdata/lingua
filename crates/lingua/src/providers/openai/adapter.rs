@@ -242,7 +242,14 @@ impl ProviderAdapter for OpenAIAdapter {
     }
 
     fn detect_passthrough_request(&self, payload: &Value) -> bool {
+        #[derive(serde::Deserialize)]
+        struct ReasoningModeView {
+            reasoning_mode: Option<super::params::ChatReasoningMode>,
+        }
+
         try_parse_openai(payload).is_ok()
+            && ReasoningModeView::deserialize(payload)
+                .is_ok_and(|view| view.reasoning_mode.is_none())
     }
 
     fn request_requires_json_response(&self, payload: &Value) -> Result<bool, TransformError> {
@@ -299,12 +306,20 @@ impl ProviderAdapter for OpenAIAdapter {
 
         // Build ReasoningConfig from all reasoning-related fields
         // Priority: reasoning_enabled: false takes precedence, then reasoning_budget, then reasoning_effort
-        let reasoning = build_reasoning_config(
-            typed_params.reasoning_enabled,
-            typed_params.reasoning_budget,
-            typed_params.reasoning_effort,
-            max_tokens,
-        );
+        let reasoning = match typed_params.reasoning_mode {
+            Some(super::params::ChatReasoningMode::BetweenTools) => Some(ReasoningConfig {
+                enabled: Some(true),
+                effort: typed_params.reasoning_effort.map(Into::into),
+                canonical: Some(crate::universal::ReasoningCanonical::BetweenTools),
+                ..Default::default()
+            }),
+            None => build_reasoning_config(
+                typed_params.reasoning_enabled,
+                typed_params.reasoning_budget,
+                typed_params.reasoning_effort,
+                max_tokens,
+            ),
+        };
 
         // Build canonical params from typed fields
         let canonical_metadata = typed_params.metadata.clone().or_else(|| {
