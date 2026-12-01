@@ -62,7 +62,7 @@ pub struct StreamCaptures {
 use crate::providers::{
     AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
     GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider,
-    VertexProvider, is_openai_compatible,
+    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -164,16 +164,25 @@ pub fn create_provider(
             metadata,
             client_settings,
         )?)),
-        kind if is_openai_compatible(kind) => Ok(Arc::new(
-            OpenAIProvider::from_config(
-                endpoint,
-                endpoint_template,
-                timeout,
-                metadata,
-                client_settings,
-            )?
-            .with_provider_alias(kind.to_ascii_lowercase()),
-        )),
+        kind if is_openai_compatible(kind) => {
+            let default_endpoint =
+                if kind == "meta" && endpoint.is_none() && endpoint_template.is_none() {
+                    openai_compatible_endpoint(kind)
+                        .map(|endpoint| Url::parse(endpoint.url).expect("valid Meta default URL"))
+                } else {
+                    None
+                };
+            Ok(Arc::new(
+                OpenAIProvider::from_config(
+                    endpoint.or(default_endpoint.as_ref()),
+                    endpoint_template,
+                    timeout,
+                    metadata,
+                    client_settings,
+                )?
+                .with_provider_alias(kind.to_ascii_lowercase()),
+            ))
+        }
         other => Err(Error::InvalidRequest(format!(
             "unsupported provider kind: {other}"
         ))),
@@ -4948,6 +4957,95 @@ mod tests {
             .expect("routes"),
             vec!["my-openrouter".to_string()]
         );
+    }
+
+    // A cataloged Meta chat model serves callers on each protocol's native path
+    // with a single Bearer credential, including streamed Messages.
+    #[tokio::test]
+    async fn meta_routes_each_protocol_with_bearer_auth() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+        let provider =
+            create_provider("meta", Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let model = "muse-wonder-1.0";
+        let mut catalog = ModelCatalog::empty();
+        let mut spec = openai_spec(model, ModelFlavor::Chat);
+        spec.available_providers = vec!["meta".into()];
+        catalog.insert(model.into(), spec);
+        let router = Router::builder()
+            .with_catalog(Arc::new(catalog))
+            .add_provider_arc(
+                "meta",
+                provider,
+                crate::auth::api_key_auth("test-meta"),
+                vec![],
+            )
+            .build()
+            .unwrap();
+        let client_headers = ClientHeaders::default();
+
+        for (format, endpoint) in [
+            (ProviderFormat::ChatCompletions, "/v1/chat/completions"),
+            (ProviderFormat::Responses, "/v1/responses"),
+            (ProviderFormat::Anthropic, "/v1/messages"),
+        ] {
+            let routes = router.resolve_provider_routes(model, format, &[]).unwrap();
+            assert_eq!(routes.len(), 1);
+            let route = &routes[0];
+            assert_eq!(route.format(), format);
+            for (streaming, response_body, content_type) in [
+                (false, r#"{"ok":true}"#, "application/json"),
+                (true, "data: {\"ok\":true}\n\n", "text/event-stream"),
+            ] {
+                Mock::given(method("POST"))
+                    .and(path(endpoint))
+                    .and(header("authorization", "Bearer test-meta"))
+                    .and(|req: &wiremock::Request| {
+                        !req.headers.contains_key("anthropic-beta")
+                            && !req.headers.contains_key("anthropic-version")
+                            && !req.headers.contains_key("x-api-key")
+                    })
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_raw(response_body, content_type),
+                    )
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                if streaming {
+                    let mut stream = route
+                        .provider
+                        .complete_stream(
+                            Bytes::from_static(b"{}"),
+                            &route.auth,
+                            &route.spec,
+                            route.format(),
+                            &client_headers,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(stream.next().await.unwrap().unwrap().data, r#"{"ok":true}"#);
+                    assert!(stream.next().await.is_none());
+                } else {
+                    let body = route
+                        .provider
+                        .complete(
+                            Bytes::from_static(b"{}"),
+                            &route.auth,
+                            &route.spec,
+                            route.format(),
+                            &client_headers,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(body, response_body);
+                }
+                server.verify().await;
+                server.reset().await;
+            }
+        }
     }
 
     #[tokio::test]
