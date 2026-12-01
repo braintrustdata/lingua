@@ -664,7 +664,7 @@ fn generate_anthropic_types_with_quicktype(
     let _ = std::fs::remove_file(&temp_schema_path);
 
     // Post-process the quicktype output
-    let mut processed_output = post_process_quicktype_output_for_anthropic(&quicktype_output);
+    let mut processed_output = post_process_quicktype_output_for_anthropic(&quicktype_output)?;
 
     // Quicktype generates a flat `pub struct Tool` with all fields optional, but the
     // OpenAPI spec defines Tool as a discriminated union (oneOf with a "type" tag).
@@ -1026,7 +1026,7 @@ fn ensure_serde_json_imports(content: &str) -> String {
     new_lines.join("\n")
 }
 
-fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String {
+fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> Result<String, String> {
     let mut processed = quicktype_output.to_string();
 
     // Add ts-rs import
@@ -1125,7 +1125,279 @@ fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String
     // Add serde skip_serializing_if for Optional fields
     processed = add_serde_skip_if_none(&processed);
 
-    processed
+    // Pin the names quicktype invents for merged/anonymous schemas so that spec
+    // restructuring does not rename Lingua's provider API surface.
+    processed = stabilize_anthropic_generated_names(&processed)?;
+
+    Ok(processed)
+}
+
+/// Public Anthropic type names, keyed by the structural name quicktype derives today.
+///
+/// quicktype names a merged `oneOf` member or an anonymous subschema from its position
+/// in the document rather than from its schema title, so relocating a subschema renames
+/// a Rust type whose wire shape never moved, and frees the vacated name to rebind to an
+/// unrelated schema. Pinning the emitted name keeps the public surface addressable and
+/// turns the next restructuring into a generation-time failure.
+const ANTHROPIC_PUBLIC_TYPE_NAMES: &[(&str, &str)] = &[
+    // Request message content, renamed when the request block union was relocated.
+    ("InputMessageContent", "MessageContent"),
+    ("InputMessageRole", "MessageRole"),
+    ("Block", "InputContentBlock"),
+    ("BlockType", "InputContentBlockType"),
+    ("BlockContent", "InputContentBlockContent"),
+    // `Block` was vacated by the rename above and rebound to the tool-result block.
+    ("ContentElement", "Block"),
+    ("TBlock", "RequestTextBlock"),
+    ("Content", "Base64ImageSourceContent"),
+    ("ContainerClass", "Container"),
+    ("StopDetails", "RefusalStopDetails"),
+    ("StopDetailsType", "RefusalStopDetailsType"),
+    // Per-member toolset configuration, named from the merged browser/computer schemas.
+    ("ErToolsetConfigs", "ToolsetConfigs"),
+    ("ErDoubleClickConfig", "DoubleClickConfig"),
+    ("ErHoldKeyConfig", "HoldKeyConfig"),
+    ("ErKeyConfig", "KeyConfig"),
+    ("ErLeftClickConfig", "LeftClickConfig"),
+    ("ErLeftClickDragConfig", "LeftClickDragConfig"),
+    ("ErLeftMouseDownConfig", "LeftMouseDownConfig"),
+    ("ErLeftMouseUpConfig", "LeftMouseUpConfig"),
+    ("ErMiddleClickConfig", "MiddleClickConfig"),
+    ("ErMouseMoveConfig", "MouseMoveConfig"),
+    ("ErRightClickConfig", "RightClickConfig"),
+    ("ErScreenshotConfig", "ScreenshotConfig"),
+    ("ErScrollConfig", "ScrollConfig"),
+    ("ErTripleClickConfig", "TripleClickConfig"),
+    ("ErTypeConfig", "TypeConfig"),
+    ("ErWaitConfig", "WaitConfig"),
+    ("ErZoomConfig", "ZoomConfig"),
+];
+
+/// Struct fields quicktype names after the structural name of their owner, listed as
+/// `(quicktype struct, quicktype field, public field)`. The wire name lives in
+/// `#[serde(rename = ...)]`, so only the Rust identifier moves.
+const ANTHROPIC_PUBLIC_FIELD_NAMES: &[(&str, &str, &str)] = &[
+    ("Block", "block_type", "input_content_block_type"),
+    ("TBlock", "t_block_type", "request_text_block_type"),
+    (
+        "StopDetails",
+        "stop_details_type",
+        "refusal_stop_details_type",
+    ),
+    (
+        "ErToolsetConfigs",
+        "er_toolset_configs_type",
+        "toolset_configs_type",
+    ),
+];
+
+/// Enum variants quicktype names after the structural name of their payload, listed as
+/// `(quicktype enum, quicktype variant, public variant)`. These unions are `untagged`,
+/// so the variant identifier carries no wire meaning.
+const ANTHROPIC_PUBLIC_VARIANT_NAMES: &[(&str, &str, &str)] = &[
+    (
+        "InputMessageContent",
+        "BlockArray",
+        "InputContentBlockArray",
+    ),
+    ("BlockContent", "ContentElementArray", "BlockArray"),
+    ("System", "TBlockArray", "RequestTextBlockArray"),
+];
+
+/// Name shapes quicktype falls back to when it has no schema title to work from. A type
+/// matching one of these has been named after the document's structure, so it would
+/// rebind on the next restructuring; it must be pinned in
+/// [`ANTHROPIC_PUBLIC_TYPE_NAMES`] instead of being exported.
+fn is_structural_placeholder_type_name(type_name: &str) -> bool {
+    let filler_prefixed = type_name
+        .strip_prefix("Er")
+        .is_some_and(|rest| rest.starts_with(|character: char| character.is_ascii_uppercase()));
+
+    filler_prefixed || type_name.ends_with("Class") || type_name.ends_with("Element")
+}
+
+/// Keeps the Anthropic generated API surface stable across quicktype naming churn.
+///
+/// Every rename is required: when quicktype stops emitting a structural name, or the
+/// public name it should take is already occupied, generation fails instead of silently
+/// shipping a renamed or rebound public type.
+fn stabilize_anthropic_generated_names(processed: &str) -> Result<String, String> {
+    let mut processed = processed.to_string();
+
+    for (struct_name, current_field, public_field) in ANTHROPIC_PUBLIC_FIELD_NAMES {
+        let renamed = rename_struct_field(&processed, struct_name, current_field, public_field);
+        if renamed == processed {
+            return Err(format!(
+                "Anthropic generated name normalization: quicktype no longer emits field `{current_field}` on `{struct_name}`; re-pin it against the current output"
+            ));
+        }
+        processed = renamed;
+    }
+
+    for (enum_name, current_variant, public_variant) in ANTHROPIC_PUBLIC_VARIANT_NAMES {
+        let renamed = rename_enum_variant(&processed, enum_name, current_variant, public_variant);
+        if renamed == processed {
+            return Err(format!(
+                "Anthropic generated name normalization: quicktype no longer emits variant `{current_variant}` on `{enum_name}`; re-pin it against the current output"
+            ));
+        }
+        processed = renamed;
+    }
+
+    processed = rename_anthropic_public_types(&processed)?;
+
+    let unpinned: Vec<&str> = anthropic_defined_type_names(&processed)
+        .into_iter()
+        .filter(|type_name| is_structural_placeholder_type_name(type_name))
+        .collect();
+    if !unpinned.is_empty() {
+        return Err(format!(
+            "Anthropic generated name normalization: quicktype derived {} from document structure; add them to ANTHROPIC_PUBLIC_TYPE_NAMES",
+            unpinned.join(", ")
+        ));
+    }
+
+    Ok(processed)
+}
+
+/// Applies [`ANTHROPIC_PUBLIC_TYPE_NAMES`] in a single pass so that names which swap
+/// places (`Block` -> `InputContentBlock` while `ContentElement` -> `Block`) resolve
+/// against the original output rather than an intermediate state.
+fn rename_anthropic_public_types(processed: &str) -> Result<String, String> {
+    let renames: std::collections::HashMap<&str, &str> =
+        ANTHROPIC_PUBLIC_TYPE_NAMES.iter().copied().collect();
+
+    for (structural_name, public_name) in ANTHROPIC_PUBLIC_TYPE_NAMES {
+        if !contains_rust_type_definition(processed, structural_name) {
+            return Err(format!(
+                "Anthropic generated name normalization: quicktype no longer emits `{structural_name}`; re-pin `{public_name}` against the current output"
+            ));
+        }
+        if !renames.contains_key(public_name)
+            && contains_rust_type_definition(processed, public_name)
+        {
+            return Err(format!(
+                "Anthropic generated name normalization: `{public_name}` is already defined, so renaming `{structural_name}` would collide"
+            ));
+        }
+    }
+
+    Ok(rename_rust_identifiers(processed, &renames))
+}
+
+fn anthropic_defined_type_names(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            ["pub struct ", "pub enum ", "pub type "]
+                .iter()
+                .find_map(|prefix| trimmed.strip_prefix(prefix))
+        })
+        .map(|rest| {
+            rest.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+                .next()
+                .unwrap_or_default()
+        })
+        .filter(|type_name| !type_name.is_empty())
+        .collect()
+}
+
+/// Rewrites whole Rust identifiers in type position.
+///
+/// Comments and string literals are left alone so that prose and
+/// `#[serde(rename = "...")]` wire names are never touched, and the leading identifier
+/// of an enum variant is left alone because `rename_all` derives its wire value from
+/// that identifier — renaming it would move the wire shape, not just the Rust name.
+fn rename_rust_identifiers(
+    source: &str,
+    renames: &std::collections::HashMap<&str, &str>,
+) -> String {
+    let mut rewritten_lines = Vec::new();
+    let mut enum_body_depth = 0usize;
+
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            rewritten_lines.push(line.to_string());
+            continue;
+        }
+
+        let declares_variant =
+            enum_body_depth > 0 && trimmed.starts_with(|character: char| character.is_uppercase());
+        rewritten_lines.push(rename_identifiers_in_line(line, renames, declares_variant));
+
+        if enum_body_depth == 0 {
+            if trimmed.starts_with("pub enum ") {
+                enum_body_depth = trimmed.matches('{').count();
+            }
+        } else {
+            enum_body_depth += trimmed.matches('{').count();
+            enum_body_depth = enum_body_depth.saturating_sub(trimmed.matches('}').count());
+        }
+    }
+
+    rewritten_lines.join("\n")
+}
+
+fn rename_identifiers_in_line(
+    line: &str,
+    renames: &std::collections::HashMap<&str, &str>,
+    skip_leading_identifier: bool,
+) -> String {
+    let mut rewritten = String::with_capacity(line.len());
+    let mut identifier = String::new();
+    let mut seen_identifier = false;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    let flush = |identifier: &mut String, seen_identifier: &mut bool, out: &mut String| {
+        if identifier.is_empty() {
+            return;
+        }
+        let keep_as_is = skip_leading_identifier && !*seen_identifier;
+        *seen_identifier = true;
+        if keep_as_is {
+            out.push_str(identifier);
+        } else {
+            out.push_str(
+                renames
+                    .get(identifier.as_str())
+                    .copied()
+                    .unwrap_or(identifier),
+            );
+        }
+        identifier.clear();
+    };
+
+    for character in line.chars() {
+        if in_string {
+            rewritten.push(character);
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if character.is_alphanumeric() || character == '_' {
+            identifier.push(character);
+            continue;
+        }
+
+        flush(&mut identifier, &mut seen_identifier, &mut rewritten);
+        rewritten.push(character);
+        if character == '"' {
+            in_string = true;
+        }
+    }
+
+    flush(&mut identifier, &mut seen_identifier, &mut rewritten);
+
+    rewritten
 }
 
 fn add_anthropic_tool_search_tool_variants(processed: &str) -> String {
@@ -1513,6 +1785,47 @@ fn rename_enum_variant(
             output.push(renamed);
             if brace_depth == 0 {
                 in_target_enum = false;
+            }
+        } else {
+            output.push(line.to_string());
+        }
+    }
+
+    output.join("\n")
+}
+
+/// Renames one field of one struct, leaving identically named fields of other
+/// structs alone. The wire name is carried by `#[serde(rename = ...)]`, so this
+/// only moves the Rust-side identifier.
+fn rename_struct_field(
+    source: &str,
+    struct_name: &str,
+    current_field: &str,
+    compatibility_field: &str,
+) -> String {
+    let mut output = Vec::new();
+    let mut in_target_struct = false;
+    let mut brace_depth = 0usize;
+
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(&format!("pub struct {struct_name} ")) {
+            in_target_struct = true;
+            brace_depth = trimmed.matches('{').count();
+            output.push(line.to_string());
+            continue;
+        }
+
+        if in_target_struct {
+            brace_depth += trimmed.matches('{').count();
+            brace_depth = brace_depth.saturating_sub(trimmed.matches('}').count());
+            output.push(line.replacen(
+                &format!("pub {current_field}:"),
+                &format!("pub {compatibility_field}:"),
+                1,
+            ));
+            if brace_depth == 0 {
+                in_target_struct = false;
             }
         } else {
             output.push(line.to_string());
@@ -2556,6 +2869,117 @@ pub struct Status {}
         assert!(!processed.contains("pub type InputItemContentListType ="));
         assert!(processed.contains("pub type InputContent = ContentOutputContentList;"));
         assert!(processed.contains("pub type FunctionCallItemStatus = Status;"));
+    }
+}
+
+#[cfg(test)]
+mod anthropic_name_stabilization_tests {
+    use super::{
+        ANTHROPIC_PUBLIC_TYPE_NAMES, is_structural_placeholder_type_name,
+        stabilize_anthropic_generated_names,
+    };
+
+    /// Mirrors the shape quicktype emits today: every structural name the rename table
+    /// pins, with the three structurally named fields and variants in place.
+    fn quicktype_output() -> String {
+        let mut source = String::new();
+        for (structural_name, _) in ANTHROPIC_PUBLIC_TYPE_NAMES {
+            match *structural_name {
+                "Block" => source.push_str(
+                    "pub struct Block {\n    #[serde(rename = \"type\")]\n    pub block_type: BlockType,\n    pub content: Option<BlockContent>,\n}\n\n",
+                ),
+                "TBlock" => source.push_str(
+                    "pub struct TBlock {\n    #[serde(rename = \"type\")]\n    pub t_block_type: SystemType,\n}\n\n",
+                ),
+                "StopDetails" => source.push_str(
+                    "pub struct StopDetails {\n    #[serde(rename = \"type\")]\n    pub stop_details_type: StopDetailsType,\n}\n\n",
+                ),
+                "ErToolsetConfigs" => source.push_str(
+                    "pub struct ErToolsetConfigs {\n    #[serde(rename = \"type\")]\n    pub er_toolset_configs_type: Option<ErTypeConfig>,\n}\n\n",
+                ),
+                "InputMessageContent" => source.push_str(
+                    "pub enum InputMessageContent {\n    BlockArray(Vec<Block>),\n}\n\n",
+                ),
+                "BlockContent" => source.push_str(
+                    "pub enum BlockContent {\n    ContentElementArray(Vec<ContentElement>),\n}\n\n",
+                ),
+                name => source.push_str(&format!("pub struct {name} {{\n}}\n\n")),
+            }
+        }
+        source.push_str("pub enum System {\n    TBlockArray(Vec<TBlock>),\n}\n\n");
+        // `rename_all` derives this enum's wire values from its variant identifiers.
+        source.push_str(
+            "pub enum Base64ImageSourceType {\n    Base64,\n    Content,\n    File,\n}\n",
+        );
+        source
+    }
+
+    #[test]
+    fn stabilize_anthropic_generated_names_pins_public_block_type_names() {
+        let processed = stabilize_anthropic_generated_names(&quicktype_output()).unwrap();
+
+        // The request block keeps its public name and discriminator field.
+        assert!(processed.contains("pub struct InputContentBlock {"));
+        assert!(processed.contains("pub input_content_block_type: InputContentBlockType,"));
+        // The name `Block` vacated above is rebound to the tool-result block, not left free.
+        assert!(processed.contains("pub struct Block {\n}"));
+        assert!(processed.contains("pub struct RequestTextBlock {"));
+        assert!(processed.contains("pub request_text_block_type: SystemType,"));
+        // Union variants follow their renamed payloads.
+        assert!(processed.contains(
+            "pub enum MessageContent {\n    InputContentBlockArray(Vec<InputContentBlock>),"
+        ));
+        assert!(
+            processed.contains("pub enum InputContentBlockContent {\n    BlockArray(Vec<Block>),")
+        );
+        assert!(processed.contains("RequestTextBlockArray(Vec<RequestTextBlock>)"));
+        assert!(processed.contains("pub struct Base64ImageSourceContent {"));
+        assert!(processed.contains("pub struct Container {"));
+        assert!(processed.contains("pub struct RefusalStopDetails {"));
+        assert!(processed.contains("pub refusal_stop_details_type: RefusalStopDetailsType,"));
+        assert!(processed.contains("pub struct ToolsetConfigs {"));
+        assert!(processed.contains("pub toolset_configs_type: Option<TypeConfig>,"));
+
+        // An enum variant is a wire value under `rename_all`, never a type reference.
+        assert!(processed.contains("pub enum Base64ImageSourceType {\n    Base64,\n    Content,"));
+
+        // Compatibility is achieved by pinning the emitted name, not by aliasing.
+        assert!(!processed.contains("pub type "));
+        for structural_name in ["ContentElement", "ContainerClass", "TBlock", "ErTypeConfig"] {
+            assert!(
+                !processed.contains(structural_name),
+                "{structural_name} should have been renamed"
+            );
+        }
+    }
+
+    #[test]
+    fn stabilize_anthropic_generated_names_rejects_structural_placeholder_names() {
+        assert!(is_structural_placeholder_type_name("ErNewMemberConfig"));
+        assert!(is_structural_placeholder_type_name("ContainerClass"));
+        assert!(is_structural_placeholder_type_name("ContentElement"));
+        assert!(!is_structural_placeholder_type_name("ErrorResponse"));
+
+        let source = format!(
+            "{}\npub struct ErNewMemberConfig {{\n}}\n",
+            quicktype_output()
+        );
+
+        let error = stabilize_anthropic_generated_names(&source).unwrap_err();
+
+        assert!(error.contains("ErNewMemberConfig"), "{error}");
+        assert!(error.contains("ANTHROPIC_PUBLIC_TYPE_NAMES"), "{error}");
+    }
+
+    #[test]
+    fn stabilize_anthropic_generated_names_fails_when_a_pinned_name_disappears() {
+        let source =
+            quicktype_output().replace("pub struct ContainerClass {", "pub struct Dropped {");
+
+        let error = stabilize_anthropic_generated_names(&source).unwrap_err();
+
+        assert!(error.contains("ContainerClass"), "{error}");
+        assert!(error.contains("Container"), "{error}");
     }
 }
 
