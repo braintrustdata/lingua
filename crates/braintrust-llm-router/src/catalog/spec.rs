@@ -325,7 +325,6 @@ mod tests {
                                 "endpoints": ["api.openai.com"],
                                 "supported_regions": ["us-east-1"],
                                 "deployment_type": "global",
-                                "model_id": "gpt-5.4",
                                 "model_version": "2026-03-05",
                                 "min_input_tokens": 0,
                                 "max_input_tokens": 272000,
