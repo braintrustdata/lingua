@@ -7,4 +7,4 @@ forcing this feature on downstream crates due to Cargo's feature unification.
 See: https://github.com/serde-rs/json/issues/1157
 */
 
-pub use serde_json::*;
+pub use braintrust_serde_json::*;

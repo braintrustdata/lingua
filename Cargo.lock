@@ -563,7 +563,7 @@ dependencies = [
 [[package]]
 name = "braintrust_serde_json"
 version = "1.0.145"
-source = "git+https://github.com/braintrustdata/serde-json.git?rev=905b790b50e8922370f3e73ef93d7d5fb7010edc#905b790b50e8922370f3e73ef93d7d5fb7010edc"
+source = "git+https://github.com/braintrustdata/serde-json.git?rev=e329686d4b1eb6cc1a430266741904b6dc4051e1#e329686d4b1eb6cc1a430266741904b6dc4051e1"
 dependencies = [
  "indexmap 2.14.2",
  "itoa",
