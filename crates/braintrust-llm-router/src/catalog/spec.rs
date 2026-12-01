@@ -165,7 +165,6 @@ pub struct PricingRate {
     pub endpoints: Option<Vec<String>>,
     pub supported_regions: Option<Vec<String>>,
     pub deployment_type: Option<String>,
-    pub model_id: Option<String>,
     pub model_version: Option<String>,
     /// Inclusive lower bound on prompt length for these rates.
     pub min_input_tokens: Option<u32>,
@@ -361,7 +360,6 @@ mod tests {
                             endpoints: Some(vec!["api.openai.com".to_string()]),
                             supported_regions: Some(vec!["us-east-1".to_string()]),
                             deployment_type: Some("global".to_string()),
-                            model_id: Some("gpt-5.4".to_string()),
                             model_version: Some("2026-03-05".to_string()),
                             min_input_tokens: Some(0),
                             max_input_tokens: Some(272000),
