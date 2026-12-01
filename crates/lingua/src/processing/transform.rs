@@ -1207,6 +1207,12 @@ mod tests {
                 ));
             }
         }
+        let mut with_budget = chat.clone();
+        with_budget["reasoning_budget"] = crate::serde_json::json!(3000);
+        assert!(matches!(
+            transform(&with_budget, ProviderFormat::Anthropic),
+            Err(TransformError::ToUniversalFailed(reason)) if reason.contains("reasoning_budget")
+        ));
         let mut forced = chat;
         forced["tools"] = crate::serde_json::json!([{
             "type": "function",

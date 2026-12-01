@@ -307,6 +307,13 @@ impl ProviderAdapter for OpenAIAdapter {
         // Build ReasoningConfig from all reasoning-related fields
         // Priority: reasoning_enabled: false takes precedence, then reasoning_budget, then reasoning_effort
         let reasoning = match typed_params.reasoning_mode {
+            Some(super::params::ChatReasoningMode::BetweenTools)
+                if typed_params.reasoning_budget.is_some() =>
+            {
+                return Err(TransformError::ToUniversalFailed(
+                    "between_tools thinking does not support reasoning_budget".to_string(),
+                ));
+            }
             Some(super::params::ChatReasoningMode::BetweenTools) => Some(ReasoningConfig {
                 enabled: Some(true),
                 effort: typed_params.reasoning_effort.map(Into::into),
