@@ -444,7 +444,11 @@ fn schema_name_to_variant(schema_name: &str) -> String {
 
     if let Some(idx) = schema_name.rfind('_') {
         let version = &schema_name[idx + 1..];
-        let name_part = schema_name[..idx].replace("Tool", "");
+        // Strip only the trailing `Tool` stem: `WebFetchTool_20250910` is `WebFetch`,
+        // but `BrowserToolset_20260801` keeps its `Toolset` family name.
+        let name_part = schema_name[..idx]
+            .strip_suffix("Tool")
+            .unwrap_or(&schema_name[..idx]);
         return format!("{}{}", name_part, version);
     }
 
@@ -517,8 +521,30 @@ fn split_type_definitions(content: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::generate_all_tool_code;
+    use super::{generate_all_tool_code, schema_name_to_variant};
     use big_serde_json as serde_json;
+
+    #[test]
+    fn versioned_tool_variants_only_strip_a_trailing_tool_stem() {
+        assert_eq!(
+            schema_name_to_variant("WebFetchTool_20250910"),
+            "WebFetch20250910"
+        );
+        assert_eq!(schema_name_to_variant("BashTool_20250124"), "Bash20250124");
+        assert_eq!(
+            schema_name_to_variant("TextEditor_20250124"),
+            "TextEditor20250124"
+        );
+        // `Toolset` names a provider-defined tool family and must survive intact.
+        assert_eq!(
+            schema_name_to_variant("BrowserToolset_20260801"),
+            "BrowserToolset20260801"
+        );
+        assert_eq!(
+            schema_name_to_variant("ComputerToolset_20260801"),
+            "ComputerToolset20260801"
+        );
+    }
 
     #[test]
     fn anthropic_response_inclusion_uses_generated_enum() {
