@@ -1,3 +1,33 @@
 {
-  "error": "Conversion from universal format failed: Unsupported mapping: cannot convert Lingua file filename to Anthropic document input"
+  "model": "claude-sonnet-5-5",
+  "id": "msg_011ChdPkGdp9tCjAmszidDNx",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "text",
+      "text": "The document is a single page with one line of text: **\"Hello from Lingua.\"**\n\nThe text is in black on a white background, in a plain sans-serif font. It sits left of center, about halfway down the page. There is nothing else on the page."
+    }
+  ],
+  "container": null,
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 1594,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+    },
+    "output_tokens": 73,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "service_tier": "standard",
+    "inference_geo": "global",
+    "speed": "standard"
+  },
+  "diagnostics": null
 }

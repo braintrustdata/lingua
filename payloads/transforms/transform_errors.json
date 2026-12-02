@@ -11,7 +11,6 @@
     "googleToolCallThoughtSignatureReplayParam": "OpenAI Responses input cannot represent encrypted reasoning signatures attached only to function tool calls"
   },
   "chat-completions_to_anthropic": {
-    "chatCompletionsFileFilenameToGoogleDisplayNameParam": "Anthropic document input cannot preserve file filenames",
     "chatCompletionsInputAudioParam": "Anthropic does not support OpenAI input_audio",
     "chatCompletionsUrlBackedAudioFileParam": "Anthropic document input does not support URL-backed audio files",
     "chatCompletionsUrlBackedVideoFileParam": "Anthropic document input does not support URL-backed video files",
@@ -87,7 +86,6 @@
     "chatCompletionsAssistantCacheControlParam": "Responses output_text cannot preserve assistant text cache control"
   },
   "google_to_anthropic": {
-    "chatCompletionsFileFilenameToGoogleDisplayNameParam": "Anthropic document input cannot preserve file filenames",
     "googleInlineAudioParam": "Anthropic does not support Google inline audio input",
     "codeInterpreterToolParam": "Expected: Google code_execution is provider-specific and is not a lossless equivalent of Anthropic bash",
     "urlContextToolParam": "Tool 'url_context' of type 'url_context' is not supported by anthropic",

@@ -224,8 +224,9 @@
       "testCase": "chatCompletionsFileFilenameToGoogleDisplayNameParam",
       "source": "*",
       "target": "Anthropic",
-      "errors": [
-        { "pattern": "Lingua file filename to Anthropic document input", "reason": "Anthropic document titles have no lossless filename contract; named files are explicitly unsupported" }
+      "fields": [
+        { "pattern": "messages[*].content[*].filename", "reason": "Anthropic inline PDF conversion omits the filename for legacy proxy compatibility" },
+        { "pattern": "messages[*].content[*].provider_options", "reason": "Re-importing the Anthropic PDF document records the existing anthropic_type document marker" }
       ]
     },
     {

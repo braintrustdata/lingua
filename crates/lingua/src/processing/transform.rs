@@ -3001,6 +3001,43 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_bedrock_anthropic_inline_pdf_ignores_filename() {
+        let mut payload = json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Read this PDF."},
+                    {"type": "file", "file": {
+                        "file_data": "data:application/pdf;base64,JVBERi0xLjQK",
+                        "filename": "note.pdf"
+                    }}
+                ]
+            }]
+        });
+        let transform = |payload: &Value| {
+            let result =
+                transform_request(to_bytes(payload), ProviderFormat::BedrockAnthropic, None)
+                    .unwrap();
+            crate::serde_json::from_slice::<Value>(result.as_bytes()).unwrap()
+        };
+
+        let named = transform(&payload);
+        let file = payload["messages"][0]["content"][1]["file"]
+            .as_object_mut()
+            .unwrap();
+        assert!(file.remove("filename").is_some());
+        let document = &named["messages"][0]["content"][1];
+        assert_eq!(document["type"], "document");
+        assert_eq!(
+            document["source"],
+            json!({"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"})
+        );
+        assert_eq!(named, transform(&payload));
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
     fn test_bedrock_anthropic_system_role_becomes_top_level_system() {
         let payload = json!({
             "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0",

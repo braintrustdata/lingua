@@ -911,7 +911,9 @@ impl TryFromLLM<Message> for generated::InputMessage {
                                 });
                             }
 
-                            if filename.is_some() {
+                            // The legacy proxy ignores filenames on inline PDFs. An Anthropic
+                            // title would change what Claude sees.
+                            if filename.is_some() && (is_url || &**media_type != "application/pdf") {
                                 return Err(ConvertError::UnsupportedMapping {
                                     from: "Lingua file filename".to_string(),
                                     to: "Anthropic document input",
@@ -3429,7 +3431,7 @@ mod tests {
 
         let file_part = UserContentPart::File {
             data: serde_json::Value::String("base64encodeddata".to_string()),
-            filename: None,
+            filename: Some("report.pdf".to_string()),
             media_type: "application/pdf".to_string(),
             provider_options: Some(ProviderOptions { options: opts }),
         };
@@ -3465,13 +3467,16 @@ mod tests {
     }
 
     #[test]
-    fn test_named_file_to_anthropic_is_unsupported() {
-        for filename in ["report.pdf", ""] {
+    fn test_named_url_pdf_and_inline_non_pdf_are_unsupported() {
+        for (data, media_type) in [
+            ("https://example.com/report.pdf", "application/pdf"),
+            ("c2FtcGxl", "text/plain"),
+        ] {
             let message = Message::User {
                 content: UserContent::Array(vec![UserContentPart::File {
-                    data: Value::String("c2FtcGxl".to_string()),
-                    filename: Some(filename.to_string()),
-                    media_type: "application/pdf".to_string(),
+                    data: Value::String(data.to_string()),
+                    filename: Some("report".to_string()),
+                    media_type: media_type.to_string(),
                     provider_options: None,
                 }]),
             };
