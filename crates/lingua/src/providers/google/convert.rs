@@ -16,9 +16,10 @@ use crate::providers::google::generated::{
     Content as GoogleContent, ExecutableCode, FileData as GoogleFileData,
     FinishReason as GoogleFinishReason, FunctionCall as GoogleFunctionCall, FunctionCallingConfig,
     FunctionCallingConfigMode, FunctionDeclaration, FunctionResponse as GoogleFunctionResponse,
-    GenerateContentRequest, GenerateContentResponse, GenerationConfig,
-    Modality as GoogleTokenModality, ModalityTokenCount as GoogleModalityTokenCount,
-    Part as GooglePart, Tool as GoogleTool, ToolConfig, UsageMetadata,
+    FunctionResponsePart as GoogleFunctionResponsePart, GenerateContentRequest,
+    GenerateContentResponse, GenerationConfig, Modality as GoogleTokenModality,
+    ModalityTokenCount as GoogleModalityTokenCount, Part as GooglePart, Tool as GoogleTool,
+    ToolConfig, UsageMetadata,
 };
 use crate::serde_json::{self, Map, Value};
 use crate::universal::convert::TryFromLLM;
@@ -55,17 +56,57 @@ struct GoogleAssistantPartProviderOptions {
 // Google Content -> Universal Message
 // ============================================================================
 
+/// Names the input-media preprocessing directive a `functionResponse.parts`
+/// entry carries, if any. These directives configure how Google ingests the
+/// attached media and are never read by the universal tool-result conversion.
+fn function_response_part_provider_only_field(
+    part: &GoogleFunctionResponsePart,
+) -> Option<&'static str> {
+    if part.audio_metadata.is_some() {
+        Some("audioMetadata")
+    } else if part.document_metadata.is_some() {
+        Some("documentMetadata")
+    } else if part.media_resolution.is_some() {
+        Some("mediaResolution")
+    } else if part.spreadsheet_metadata.is_some() {
+        Some("spreadsheetMetadata")
+    } else if part.video_metadata.is_some() {
+        Some("videoMetadata")
+    } else {
+        None
+    }
+}
+
 /// Rejects Google part fields whose semantics depend on provider-owned
 /// execution or resources and therefore have no universal representation.
 pub(super) fn reject_google_provider_only_part(part: &GooglePart) -> Result<(), ConvertError> {
-    let field = if part.audio_transcription.is_some() {
-        "audioTranscription"
+    let field = if part.audio_metadata.is_some() {
+        "audioMetadata".to_string()
+    } else if part.audio_transcription.is_some() {
+        "audioTranscription".to_string()
+    } else if part.document_metadata.is_some() {
+        "documentMetadata".to_string()
     } else if part.media_processing.is_some() {
-        "mediaProcessing"
+        "mediaProcessing".to_string()
+    } else if part.media_resolution.is_some() {
+        "mediaResolution".to_string()
     } else if part.speech_metadata.is_some() {
-        "speechMetadata"
+        "speechMetadata".to_string()
+    } else if part.spreadsheet_metadata.is_some() {
+        "spreadsheetMetadata".to_string()
     } else if part.tool_call.is_some() {
-        "toolCall"
+        "toolCall".to_string()
+    } else if part.video_metadata.is_some() {
+        "videoMetadata".to_string()
+    } else if let Some(nested) = part
+        .function_response
+        .as_ref()
+        .and_then(|response| response.parts.as_ref())
+        .into_iter()
+        .flatten()
+        .find_map(function_response_part_provider_only_field)
+    {
+        format!("functionResponse.parts {nested}")
     } else {
         return Ok(());
     };
