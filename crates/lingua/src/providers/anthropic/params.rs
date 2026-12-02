@@ -56,6 +56,7 @@ const OPENAI_ONLY_FIELDS: &[&str] = &[
     "stop",
     "reasoning_effort",
     "reasoning_enabled",
+    "reasoning_mode",
     "suffix_messages",
     "chat_template_kwargs",
     "max_completion_tokens",

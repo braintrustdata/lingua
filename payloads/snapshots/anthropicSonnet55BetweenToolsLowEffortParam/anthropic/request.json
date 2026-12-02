@@ -1,0 +1,16 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 17 times 23?"
+    }
+  ],
+  "thinking": {
+    "type": "between_tools"
+  },
+  "output_config": {
+    "effort": "low"
+  }
+}

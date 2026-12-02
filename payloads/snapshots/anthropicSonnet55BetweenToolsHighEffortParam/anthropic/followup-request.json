@@ -1,0 +1,66 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Call get_weather for Tokyo, then report the temperature."
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "I'll get the weather for Tokyo now."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_018w62cWkm8wegkrDMnYdbtG",
+          "name": "get_weather",
+          "input": {
+            "location": "Tokyo"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_018w62cWkm8wegkrDMnYdbtG",
+          "content": "71 degrees"
+        }
+      ]
+    }
+  ],
+  "thinking": {
+    "type": "between_tools"
+  },
+  "output_config": {
+    "effort": "high"
+  },
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Get the temperature for a location.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
+        ]
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto"
+  }
+}

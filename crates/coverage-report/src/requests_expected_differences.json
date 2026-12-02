@@ -197,6 +197,54 @@
   ],
   "perTestCase": [
     {
+      "testCase": "anthropicSonnet55BetweenToolsHighEffortParam",
+      "source": "Anthropic",
+      "target": "ChatCompletions",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "ChatCompletions has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
+      "testCase": "anthropicSonnet55BetweenToolsHighEffortParam",
+      "source": "Anthropic",
+      "target": "Responses",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "Responses has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
+      "testCase": "anthropicSonnet55BetweenToolsHighEffortParam",
+      "source": "Anthropic",
+      "target": "Google",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "Google has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
+      "testCase": "anthropicSonnet55BetweenToolsLowEffortParam",
+      "source": "Anthropic",
+      "target": "ChatCompletions",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "ChatCompletions has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
+      "testCase": "anthropicSonnet55BetweenToolsLowEffortParam",
+      "source": "Anthropic",
+      "target": "Responses",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "Responses has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
+      "testCase": "anthropicSonnet55BetweenToolsLowEffortParam",
+      "source": "Anthropic",
+      "target": "Google",
+      "errors": [
+        { "pattern": "Target does not support between_tools thinking", "reason": "Google has no equivalent for Anthropic between_tools thinking" }
+      ]
+    },
+    {
       "testCase": "gemini4ReasoningEffortHighParam",
       "source": "Google",
       "target": "Responses",

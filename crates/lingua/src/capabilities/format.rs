@@ -51,6 +51,13 @@ pub enum ProviderFormat {
 }
 
 impl ProviderFormat {
+    pub(crate) fn is_anthropic(&self) -> bool {
+        matches!(
+            self,
+            Self::Anthropic | Self::BedrockAnthropic | Self::VertexAnthropic
+        )
+    }
+
     /// Returns true if this format is a known, supported format.
     pub fn is_known(&self) -> bool {
         !matches!(self, ProviderFormat::Unknown)

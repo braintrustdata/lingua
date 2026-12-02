@@ -62,6 +62,8 @@ pub struct OpenAIChatParams {
     /// Token budget for reasoning (Braintrust proxy extension)
     pub reasoning_budget: Option<i64>,
 
+    pub reasoning_mode: Option<ChatReasoningMode>,
+
     // === Metadata and identification ===
     pub metadata: Option<Value>,
     pub store: Option<bool>,
@@ -226,6 +228,12 @@ pub enum OpenAIReasoningEffort {
     High,
     Xhigh,
     Max,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatReasoningMode {
+    BetweenTools,
 }
 
 /// Typed OpenAI Responses reasoning parameter view.
