@@ -77,6 +77,9 @@ pub enum Error {
         http: Option<UpstreamHttpError>,
     },
 
+    #[error("upstream Responses stream returned an error event")]
+    ResponsesStreamError { data: Bytes },
+
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
