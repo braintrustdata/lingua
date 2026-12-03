@@ -10,7 +10,9 @@ pub mod capabilities;
 pub mod error;
 mod extraction;
 mod import_parse;
+mod import_value;
 pub mod processing;
+pub mod provider_metadata;
 pub mod providers;
 pub mod universal;
 pub mod util;
@@ -29,26 +31,34 @@ pub mod python;
 // ============================================================================
 
 // Re-export extraction functions
-pub use extraction::{extract_request_hints, RequestHints};
+pub use extraction::{RequestHints, extract_request_hints};
 
 // Re-export capabilities
 pub use capabilities::ProviderFormat;
 
 // Re-export key processing functions (bytes-based API)
+#[cfg(feature = "openai")]
+pub use providers::openai::parse_decision_response;
+
 pub use processing::{
-    extract_model, normalize_json_lone_surrogate_escapes, parse_json, parse_json_body,
-    parse_json_value, parse_stream_event, request_to_universal, response_to_universal,
-    sanitize_payload, transform_request, transform_response, transform_stream_chunk,
+    DecisionRequestTransform, DecisionResponseContext, transform_decision_request,
+    transform_decision_response,
+};
+pub use processing::{
     ParsedJsonBody, ParsedStreamEvent, RequestTransformResult, ResponseTransformResult,
-    StreamOutputChunk, StreamTransformSession, TransformError, TransformResult,
+    StreamOutputChunk, StreamTransformSession, TransformError, TransformResult, extract_model,
+    normalize_json_lone_surrogate_escapes, parse_json, parse_json_body, parse_json_value,
+    parse_stream_event, request_to_universal, response_to_universal, sanitize_payload,
+    transform_request, transform_response, transform_stream_chunk,
 };
 
 // Re-export universal types
 pub use universal::{
     FinishReason, InputTokenDetails, Message, ModalityTokenCount, OutputTokenDetails,
-    ParsableResponseInfo, ResponseRequirement, TokenBreakdown, TokenModality, UniversalParams,
-    UniversalRequest, UniversalResponse, UniversalStreamChoice, UniversalStreamChunk,
-    UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta, UniversalUsage,
+    ParsableResponseInfo, ResponseRequirement, TokenBreakdown, TokenModality, Trajectory,
+    UniversalParams, UniversalRequest, UniversalResponse, UniversalStreamChoice,
+    UniversalStreamChunk, UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta,
+    UniversalUsage,
 };
 
 // Re-export bedrock-anthropic model utilities for router integration

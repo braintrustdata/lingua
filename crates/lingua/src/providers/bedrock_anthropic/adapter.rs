@@ -156,6 +156,7 @@ impl ProviderAdapter for BedrockAnthropicAdapter {
         false
     }
 
+    #[allow(clippy::collapsible_if)] // Keep the existing Value checks unchanged for the typed-boundary check
     fn stream_to_universal(
         &self,
         payload: Value,
@@ -201,6 +202,8 @@ fn usage_from_bedrock_invocation_metrics(
         prompt_cache_creation_tokens: None,
         prompt_cache_creation_5m_tokens: None,
         prompt_cache_creation_1h_tokens: None,
+        prompt_cache_creation_30m_tokens: None,
+        prompt_cache_creation_12h_tokens: None,
         // Anthropic-style token counting excludes cache tokens (none are
         // reported here, so this is for semantic consistency only)
         prompt_tokens_exclude_cache: true,
@@ -213,7 +216,7 @@ fn usage_from_bedrock_invocation_metrics(
 mod tests {
     use super::*;
     use crate::processing::adapters::ProviderAdapter;
-    use crate::serde_json::{json, Value};
+    use crate::serde_json::{Value, json};
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -367,5 +370,67 @@ mod tests {
         let transformed = adapter.request_from_universal(&universal).unwrap();
 
         assert_flat_invoke_body(transformed);
+    }
+
+    #[test]
+    fn anthropic_messages_to_bedrock_preserves_adaptive_thinking_display() {
+        use crate::providers::anthropic::generated::{Thinking, ThinkingDisplayMode, ThinkingType};
+
+        #[derive(Deserialize)]
+        struct ThinkingBodyView {
+            thinking: Option<Thinking>,
+        }
+
+        for model in ["eu.anthropic.claude-sonnet-5", "eu.anthropic.claude-opus-5"] {
+            let input = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "hi"}],
+                "thinking": {"type": "adaptive", "display": "summarized"}
+            });
+
+            let universal = AnthropicAdapter.request_to_universal(input).unwrap();
+            let transformed = BedrockAnthropicAdapter::new()
+                .request_from_universal(&universal)
+                .unwrap();
+
+            let body: ThinkingBodyView = crate::serde_json::from_value(transformed).unwrap();
+            let thinking = body.thinking.expect("thinking should be present");
+            assert_eq!(thinking.thinking_type, ThinkingType::Adaptive, "{model}");
+            assert_eq!(
+                thinking.display,
+                Some(ThinkingDisplayMode::Summarized),
+                "{model}: thinking.display should be preserved"
+            );
+        }
+    }
+
+    #[test]
+    fn response_and_stream_read_served_service_tier() {
+        use crate::universal::ServedServiceTier;
+
+        let adapter = BedrockAnthropicAdapter::new();
+        let message = json!({
+            "id": "msg_bdrk_service_tier",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-20250514",
+            "content": [],
+            "stop_reason": null,
+            "stop_sequence": null,
+            "usage": {"input_tokens": 10, "output_tokens": 1, "service_tier": "priority"}
+        });
+
+        let response = adapter.response_to_universal(message.clone()).unwrap();
+        assert_eq!(
+            response.served_service_tier,
+            Some(ServedServiceTier::Priority)
+        );
+
+        let chunk = adapter
+            .stream_to_universal(json!({"type": "message_start", "message": message}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.served_service_tier, Some(ServedServiceTier::Priority));
     }
 }

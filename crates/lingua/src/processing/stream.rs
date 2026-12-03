@@ -5,17 +5,19 @@ use std::collections::BTreeMap;
 use crate::capabilities::ProviderFormat;
 use crate::processing::adapters::adapter_for_format;
 use crate::processing::transform::{
-    serialize_stream_value, transform_stream_chunk_step, TransformError, TransformResult,
+    TransformError, TransformResult, serialize_stream_value, transform_stream_chunk_step,
 };
 #[cfg(feature = "openai")]
+use crate::providers::openai::generated::MessagePhase;
+#[cfg(feature = "openai")]
 use crate::providers::openai::responses_adapter::{
-    record_responses_output_items, responses_created_stream_event_from_universal,
-    responses_message_item_id, responses_reasoning_item, responses_reasoning_item_id,
+    ResponsesTextMessageEvent, ResponsesToolItem, record_responses_output_items,
+    responses_created_stream_event_from_universal, responses_message_item_id,
+    responses_reasoning_item, responses_reasoning_item_id,
     responses_stream_events_from_universal_with_output_index_offset, responses_tool_call_item,
-    ResponsesToolItem,
 };
 use crate::serde_json::Value;
-use crate::universal::{UniversalReasoningSignature, UniversalStreamChunk};
+use crate::universal::{UniversalReasoningSignature, UniversalStreamChunk, UniversalUsage};
 
 static EMPTY_JSON: Bytes = Bytes::from_static(b"{}");
 static SSE_DATA_PREFIX: &[u8] = b"data: ";
@@ -108,8 +110,20 @@ pub struct StreamTransformSession {
     next_responses_sequence_number: u64,
     responses_tool_call_indexes: BTreeMap<u32, u32>,
     next_responses_tool_call_index: u32,
+    // Responses message output items by output index, `true` when the item is
+    // `commentary`. Commentary text is not forwarded as Chat Completions
+    // content; only the final-answer message is.
+    #[cfg(feature = "openai")]
+    responses_message_items: BTreeMap<u32, bool>,
+    #[cfg(feature = "openai")]
+    responses_answer_item: Option<u32>,
+    // Whether the Responses stream opened a tool-call output item. A turn that
+    // ends on a tool call legitimately has no final-answer message yet.
+    #[cfg(feature = "openai")]
+    responses_tool_call_item_started: bool,
     bedrock_tool_call_indexes: BTreeMap<u32, u32>,
     next_bedrock_tool_call_index: u32,
+    anthropic_usage: Option<UniversalUsage>,
 }
 
 impl StreamTransformSession {
@@ -139,8 +153,15 @@ impl StreamTransformSession {
             next_responses_sequence_number: 0,
             responses_tool_call_indexes: BTreeMap::new(),
             next_responses_tool_call_index: 0,
+            #[cfg(feature = "openai")]
+            responses_message_items: BTreeMap::new(),
+            #[cfg(feature = "openai")]
+            responses_answer_item: None,
+            #[cfg(feature = "openai")]
+            responses_tool_call_item_started: false,
             bedrock_tool_call_indexes: BTreeMap::new(),
             next_bedrock_tool_call_index: 0,
+            anthropic_usage: None,
         }
     }
 
@@ -149,11 +170,32 @@ impl StreamTransformSession {
     }
 
     pub fn push(&mut self, input: Bytes) -> Result<Vec<StreamOutputChunk>, TransformError> {
+        self.push_observing(input, |_| {})
+    }
+
+    /// Like [`push`](Self::push), also passing the chunk's universal form to `observe`.
+    /// Same-format chunks pass through unconverted, so `observe` is not called for them.
+    pub fn push_observing(
+        &mut self,
+        input: Bytes,
+        observe: impl FnOnce(&UniversalStreamChunk),
+    ) -> Result<Vec<StreamOutputChunk>, TransformError> {
         let step = transform_stream_chunk_step(
             input,
             self.target_format,
             self.allow_full_response_fallback,
+            |source_format, universal| self.retain_anthropic_usage(source_format, universal),
         )?;
+        if let Some(universal) = &step.universal {
+            observe(universal);
+        }
+
+        #[cfg(feature = "openai")]
+        if let Some(event) = &step.responses_text_message_event
+            && self.skip_responses_text_message_event(event)?
+        {
+            return Ok(Vec::new());
+        }
 
         if step.is_passthrough {
             return Ok(vec![StreamOutputChunk {
@@ -180,6 +222,111 @@ impl StreamTransformSession {
             },
         )?;
         self.process_chunks(chunks)
+    }
+
+    fn retain_anthropic_usage(
+        &mut self,
+        source_format: ProviderFormat,
+        universal: &mut UniversalStreamChunk,
+    ) {
+        if !matches!(
+            source_format,
+            ProviderFormat::Anthropic
+                | ProviderFormat::BedrockAnthropic
+                | ProviderFormat::VertexAnthropic
+        ) {
+            return;
+        }
+        let Some(usage) = universal.usage.as_mut() else {
+            return;
+        };
+        if let Some(previous) = self.anthropic_usage.take() {
+            usage.merge_anthropic_stream_counts(previous);
+            usage.total_tokens = usage
+                .inclusive_prompt_tokens()
+                .map(|prompt| prompt + usage.completion_tokens.unwrap_or(0))
+                .or(usage.completion_tokens);
+        }
+        self.anthropic_usage = Some(usage.clone());
+    }
+
+    #[cfg(feature = "openai")]
+    fn skip_responses_text_message_event(
+        &mut self,
+        event: &ResponsesTextMessageEvent,
+    ) -> Result<bool, TransformError> {
+        match event {
+            ResponsesTextMessageEvent::MessageAdded {
+                output_index,
+                phase,
+            } => {
+                let is_commentary = matches!(phase, Some(MessagePhase::Commentary));
+                if self
+                    .responses_message_items
+                    .insert(*output_index, is_commentary)
+                    .is_some()
+                {
+                    return Err(TransformError::ToUniversalFailed(format!(
+                        "duplicate Responses message output_index {output_index}"
+                    )));
+                }
+                if !is_commentary {
+                    if let Some(previous) = self.responses_answer_item {
+                        return Err(TransformError::ToUniversalFailed(format!(
+                            "unsupported mapping: Responses message items {previous} and {output_index} cannot both become one Chat Completion answer"
+                        )));
+                    }
+                    self.responses_answer_item = Some(*output_index);
+                }
+            }
+            ResponsesTextMessageEvent::MessageDone {
+                output_index,
+                phase: Some(phase),
+            } => {
+                let is_commentary = matches!(phase, MessagePhase::Commentary);
+                if self.responses_message_items.get(output_index).copied() != Some(is_commentary) {
+                    return Err(TransformError::ToUniversalFailed(format!(
+                        "unsupported mapping: Responses message {output_index} phase changed after streaming text"
+                    )));
+                }
+            }
+            ResponsesTextMessageEvent::MessageDone { phase: None, .. } => {}
+            ResponsesTextMessageEvent::TextDelta { output_index } => {
+                match self.responses_message_items.get(output_index).copied() {
+                    Some(true) => return Ok(true),
+                    Some(false) if self.responses_answer_item == Some(*output_index) => {}
+                    None if self.responses_message_items.is_empty() => {
+                        // Preserve streams that contain only text delta events.
+                    }
+                    _ => {
+                        return Err(TransformError::ToUniversalFailed(format!(
+                            "unsupported mapping: Responses text delta for output_index {output_index} has no selected answer message"
+                        )));
+                    }
+                }
+            }
+            ResponsesTextMessageEvent::ToolCallAdded => {
+                self.responses_tool_call_item_started = true;
+            }
+            // Commentary without a final answer is only an error when nothing else
+            // completes the turn. A tool-call turn ends on the tool call; the final
+            // answer comes in a later turn, after the tool result.
+            ResponsesTextMessageEvent::Completed
+                if self.responses_answer_item.is_none()
+                    && !self.responses_tool_call_item_started
+                    && self
+                        .responses_message_items
+                        .values()
+                        .any(|is_commentary| *is_commentary) =>
+            {
+                return Err(TransformError::ToUniversalFailed(
+                    "unsupported mapping: Responses stream has commentary but no final answer message"
+                        .to_string(),
+                ));
+            }
+            ResponsesTextMessageEvent::Completed | ResponsesTextMessageEvent::Other => {}
+        }
+        Ok(false)
     }
 
     fn normalize_source_stream_result(
@@ -482,58 +629,53 @@ impl StreamTransformSession {
                     .insert((delta_kind, delta_index), new_index);
                 prefix.push(anthropic_content_block_stop_chunk(open_index)?);
                 prefix.push(anthropic_content_block_start_chunk(new_index, delta_kind));
-            } else if open_kind == delta_kind {
-                if let Some(mapped_index) = self
+            } else if open_kind == delta_kind
+                && let Some(mapped_index) = self
                     .anthropic_content_block_index_map
                     .get(&(delta_kind, delta_index))
                     .copied()
                     .filter(|mapped_index| *mapped_index != delta_index)
-                {
-                    chunk = with_anthropic_content_block_delta_index(chunk, mapped_index);
-                }
+            {
+                chunk = with_anthropic_content_block_delta_index(chunk, mapped_index);
             }
         }
         if self.anthropic_open_content_block_index.is_none()
             && self.anthropic_message_started
             && !is_content_block_start
-        {
-            if let (Some(delta_index), Some(delta_kind)) =
+            && let (Some(delta_index), Some(delta_kind)) =
                 (content_block_delta_index, content_block_delta_kind)
-            {
-                if delta_kind.can_synthesize_start() {
-                    let target_index = self
-                        .anthropic_content_block_index_map
-                        .get(&(delta_kind, delta_index))
-                        .copied()
-                        .unwrap_or_else(|| {
-                            let index = delta_index.max(self.anthropic_next_content_block_index);
-                            self.anthropic_content_block_index_map
-                                .insert((delta_kind, delta_index), index);
-                            self.anthropic_next_content_block_index = index + 1;
-                            index
-                        });
-                    if target_index != delta_index {
-                        chunk = with_anthropic_content_block_delta_index(chunk, target_index);
-                    }
-                    self.anthropic_open_content_block_index = Some(target_index);
-                    self.anthropic_open_content_block_kind = Some(delta_kind);
-                    prefix.push(anthropic_content_block_start_chunk(
-                        target_index,
-                        delta_kind,
-                    ));
-                }
+            && delta_kind.can_synthesize_start()
+        {
+            let target_index = self
+                .anthropic_content_block_index_map
+                .get(&(delta_kind, delta_index))
+                .copied()
+                .unwrap_or_else(|| {
+                    let index = delta_index.max(self.anthropic_next_content_block_index);
+                    self.anthropic_content_block_index_map
+                        .insert((delta_kind, delta_index), index);
+                    self.anthropic_next_content_block_index = index + 1;
+                    index
+                });
+            if target_index != delta_index {
+                chunk = with_anthropic_content_block_delta_index(chunk, target_index);
             }
+            self.anthropic_open_content_block_index = Some(target_index);
+            self.anthropic_open_content_block_kind = Some(delta_kind);
+            prefix.push(anthropic_content_block_start_chunk(
+                target_index,
+                delta_kind,
+            ));
         }
         // This closes blocks before explicit block starts and terminal message
         // deltas. Content-block deltas, including synthesized kind switches
         // above, must stay inside their open block until the delta is emitted.
         if (is_content_block_start || is_message_delta || is_stop)
             && self.anthropic_open_content_block_index.is_some()
+            && let Some(index) = self.anthropic_open_content_block_index.take()
         {
-            if let Some(index) = self.anthropic_open_content_block_index.take() {
-                prefix.push(anthropic_content_block_stop_chunk(index)?);
-                self.anthropic_open_content_block_kind = None;
-            }
+            prefix.push(anthropic_content_block_stop_chunk(index)?);
+            self.anthropic_open_content_block_kind = None;
         }
         if is_content_block_start {
             self.anthropic_open_content_block_index = content_block_start_index;
@@ -1116,10 +1258,10 @@ fn expand_responses_session_chunks(
         insert_responses_reasoning_item_added(&mut events, output_index);
     }
 
-    if let Some(item_id) = &text_item_id {
-        if text_just_started {
-            insert_responses_message_item_added(&mut events, item_id, text_output_index);
-        }
+    if let Some(item_id) = &text_item_id
+        && text_just_started
+    {
+        insert_responses_message_item_added(&mut events, item_id, text_output_index);
     }
 
     if has_finish {
@@ -1171,11 +1313,7 @@ fn expand_responses_session_chunks(
         })
         .collect::<Result<Vec<_>, TransformError>>()?;
 
-    if out.is_empty() {
-        Ok(chunks)
-    } else {
-        Ok(out)
-    }
+    if out.is_empty() { Ok(chunks) } else { Ok(out) }
 }
 
 fn responses_message_item(item_id: &str, status: &str, text: Option<&str>) -> Value {
@@ -1319,11 +1457,10 @@ fn insert_responses_finish_items(
             for (offset, event) in inserts.into_iter().enumerate() {
                 events.insert(position + offset, event);
             }
-            if let Some(terminal) = events.get_mut(terminal_position) {
-                if let Some(response) = terminal.get_mut("response").and_then(Value::as_object_mut)
-                {
-                    response.insert("output".to_string(), Value::Array(outputs));
-                }
+            if let Some(terminal) = events.get_mut(terminal_position)
+                && let Some(response) = terminal.get_mut("response").and_then(Value::as_object_mut)
+            {
+                response.insert("output".to_string(), Value::Array(outputs));
             }
         }
         None => events.extend(inserts),
@@ -1643,10 +1780,10 @@ fn merge_delta_usage(
         let mut finish: Value = crate::serde_json::from_slice(&finish_delta.data).ok()?;
         let usage_val: Value = crate::serde_json::from_slice(&usage_delta.data).ok()?;
 
-        if let Some(usage) = usage_val.get("usage") {
-            if let Some(obj) = finish.as_object_mut() {
-                obj.insert("usage".into(), usage.clone());
-            }
+        if let Some(usage) = usage_val.get("usage")
+            && let Some(obj) = finish.as_object_mut()
+        {
+            obj.insert("usage".into(), usage.clone());
         }
 
         let serialized = crate::serde_json::to_vec(&finish).ok()?;
@@ -1677,6 +1814,274 @@ pub struct ParsedStreamEvent {
     pub is_keep_alive: bool,
     /// Whether this event contains a finish_reason (indicates end of generation)
     pub is_final: bool,
+}
+
+impl ParsedStreamEvent {
+    /// Whether an unconverted provider event contains generated text, reasoning, refusal, or tool input.
+    /// Returns false for converted events.
+    pub fn has_native_generated_output(&self) -> bool {
+        if self.source_format != self.target_format {
+            return false;
+        }
+
+        let nonempty = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+        if self.universal.as_ref().is_some_and(|chunk| {
+            chunk
+                .choices
+                .iter()
+                .filter_map(|choice| choice.delta_view())
+                .any(|delta| {
+                    nonempty(&delta.content)
+                        || delta.reasoning.iter().any(|part| nonempty(&part.content))
+                        || delta.tool_calls.iter().any(|call| {
+                            call.function.as_ref().is_some_and(|function| {
+                                nonempty(&function.name) || nonempty(&function.arguments)
+                            })
+                        })
+                })
+        }) {
+            return true;
+        }
+
+        #[cfg(feature = "openai")]
+        if self.target_format == ProviderFormat::ChatCompletions {
+            use crate::providers::openai::convert::ChatCompletionRequestReasoning;
+            use crate::providers::openai::generated::{
+                ChatCompletionMessageToolCallChunk, ChatCompletionStreamResponseDelta,
+            };
+
+            #[derive(Deserialize)]
+            struct Chunk {
+                choices: Vec<Choice>,
+            }
+            #[derive(Deserialize)]
+            struct Choice {
+                text: Option<String>,
+                delta: Option<Delta>,
+            }
+            #[derive(Deserialize)]
+            struct Delta {
+                #[serde(flatten)]
+                base: ChatCompletionStreamResponseDelta,
+                reasoning: Option<ChatCompletionRequestReasoning>,
+                reasoning_content: Option<String>,
+                tool_calls: Option<Vec<ToolCall>>,
+            }
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum ToolCall {
+                Custom { custom: CustomInput },
+                Canonical(ChatCompletionMessageToolCallChunk),
+                Other(serde::de::IgnoredAny),
+            }
+            #[derive(Deserialize)]
+            struct CustomInput {
+                name: Option<String>,
+                input: Option<String>,
+            }
+
+            return crate::serde_json::from_slice::<Chunk>(&self.bytes).is_ok_and(|chunk| {
+                chunk.choices.into_iter().any(|choice| {
+                    nonempty(&choice.text)
+                        || choice.delta.is_some_and(|delta| {
+                            nonempty(&delta.base.content)
+                                || nonempty(&delta.base.refusal)
+                                || delta.base.function_call.as_ref().is_some_and(|function| {
+                                    nonempty(&function.name) || nonempty(&function.arguments)
+                                })
+                                || nonempty(&delta.reasoning_content)
+                                || delta.tool_calls.is_some_and(|calls| {
+                                    calls.iter().any(|call| match call {
+                                        ToolCall::Custom { custom } => {
+                                            nonempty(&custom.name) || nonempty(&custom.input)
+                                        }
+                                        ToolCall::Canonical(call) => {
+                                            call.function.as_ref().is_some_and(|function| {
+                                                nonempty(&function.name)
+                                                    || nonempty(&function.arguments)
+                                            })
+                                        }
+                                        ToolCall::Other(_) => false,
+                                    })
+                                })
+                                || delta.reasoning.is_some_and(|reasoning| match reasoning {
+                                    ChatCompletionRequestReasoning::String(text) => {
+                                        !text.is_empty()
+                                    }
+                                    ChatCompletionRequestReasoning::Parts(parts) => {
+                                        parts.iter().any(|part| nonempty(&part.content))
+                                    }
+                                })
+                        })
+                })
+            });
+        }
+
+        #[cfg(feature = "openai")]
+        if self.target_format == ProviderFormat::Responses {
+            use crate::providers::openai::generated::{OutputItem, OutputItemType};
+
+            #[derive(Deserialize)]
+            #[serde(tag = "type")]
+            enum NativeOutput {
+                #[serde(
+                    rename = "response.refusal.delta",
+                    alias = "response.code_interpreter_call_code.delta"
+                )]
+                Delta { delta: String },
+                #[serde(rename = "response.refusal.done")]
+                Refusal { refusal: String },
+                #[serde(
+                    rename = "response.output_text.done",
+                    alias = "response.reasoning_text.done",
+                    alias = "response.reasoning_summary_text.done"
+                )]
+                Text { text: String },
+                #[serde(rename = "response.code_interpreter_call_code.done")]
+                Code { code: String },
+                #[serde(rename = "response.output_item.done")]
+                ItemDone { item: Box<OutputItem> },
+                #[serde(rename = "response.output_item.added")]
+                ItemAdded { item: Box<OutputItem> },
+                #[serde(other)]
+                Other,
+            }
+
+            return crate::serde_json::from_slice::<NativeOutput>(&self.bytes).is_ok_and(|event| {
+                let item_done = matches!(&event, NativeOutput::ItemDone { .. });
+                match event {
+                    NativeOutput::Delta { delta } => !delta.is_empty(),
+                    NativeOutput::Refusal { refusal } => !refusal.is_empty(),
+                    NativeOutput::Text { text } => !text.is_empty(),
+                    NativeOutput::Code { code } => !code.is_empty(),
+                    NativeOutput::ItemDone { item } | NativeOutput::ItemAdded { item } => {
+                        nonempty(&item.code)
+                            || nonempty(&item.name)
+                            || nonempty(&item.input)
+                            || (item_done
+                                && item.output_item_type == Some(OutputItemType::Reasoning)
+                                && nonempty(&item.encrypted_content))
+                            || match item.output_item_type.as_ref() {
+                                Some(OutputItemType::ComputerCall) => {
+                                    item.action
+                                        .as_ref()
+                                        .is_some_and(|action| action.computer_action_type.is_some())
+                                        || item
+                                            .actions
+                                            .as_ref()
+                                            .is_some_and(|actions| !actions.is_empty())
+                                }
+                                Some(OutputItemType::LocalShellCall) => {
+                                    item.action.as_ref().is_some_and(|action| {
+                                        action.command.iter().flatten().any(|part| !part.is_empty())
+                                    })
+                                }
+                                Some(OutputItemType::ShellCall) => {
+                                    item.action.as_ref().is_some_and(|action| {
+                                        action
+                                            .commands
+                                            .iter()
+                                            .flatten()
+                                            .any(|command| !command.is_empty())
+                                    })
+                                }
+                                Some(OutputItemType::ApplyPatchCall) => item
+                                    .operation
+                                    .as_ref()
+                                    .is_some_and(|operation| !operation.path.is_empty()),
+                                Some(OutputItemType::ToolSearchCall) => {
+                                    item.arguments.as_ref().is_some_and(|arguments| {
+                                        item_done
+                                        || BTreeMap::<String, serde::de::IgnoredAny>::deserialize(
+                                            arguments,
+                                        )
+                                        .is_ok_and(|arguments| !arguments.is_empty())
+                                    })
+                                }
+                                None
+                                | Some(
+                                    OutputItemType::AdditionalTools
+                                    | OutputItemType::ApplyPatchCallOutput
+                                    | OutputItemType::CodeInterpreterCall
+                                    | OutputItemType::Compaction
+                                    | OutputItemType::ComputerCallOutput
+                                    | OutputItemType::CustomToolCall
+                                    | OutputItemType::CustomToolCallOutput
+                                    | OutputItemType::FileSearchCall
+                                    | OutputItemType::FunctionCall
+                                    | OutputItemType::FunctionCallOutput
+                                    | OutputItemType::ImageGenerationCall
+                                    | OutputItemType::LocalShellCallOutput
+                                    | OutputItemType::McpApprovalRequest
+                                    | OutputItemType::McpApprovalResponse
+                                    | OutputItemType::McpCall
+                                    | OutputItemType::McpListTools
+                                    | OutputItemType::Message
+                                    | OutputItemType::Program
+                                    | OutputItemType::ProgramOutput
+                                    | OutputItemType::Reasoning
+                                    | OutputItemType::ShellCallOutput
+                                    | OutputItemType::ToolSearchOutput
+                                    | OutputItemType::WebSearchCall,
+                                ) => false,
+                            }
+                            || item
+                                .content
+                                .iter()
+                                .flatten()
+                                .any(|part| nonempty(&part.text) || nonempty(&part.refusal))
+                            || item
+                                .summary
+                                .iter()
+                                .flatten()
+                                .any(|part| !part.text.is_empty())
+                            || item.queries.iter().flatten().any(|query| !query.is_empty())
+                            || item.action.as_ref().is_some_and(|action| {
+                                nonempty(&action.query)
+                                    || nonempty(&action.url)
+                                    || nonempty(&action.pattern)
+                                    || action
+                                        .queries
+                                        .iter()
+                                        .flatten()
+                                        .any(|query| !query.is_empty())
+                            })
+                    }
+                    NativeOutput::Other => false,
+                }
+            });
+        }
+
+        #[cfg(feature = "anthropic")]
+        if matches!(
+            self.target_format,
+            ProviderFormat::Anthropic
+                | ProviderFormat::BedrockAnthropic
+                | ProviderFormat::VertexAnthropic
+        ) {
+            use crate::providers::anthropic::generated::{ContentBlock, ContentBlockType};
+
+            #[derive(Deserialize)]
+            struct NativeOutput {
+                #[serde(rename = "type")]
+                event_type: AnthropicStreamEventTypeView,
+                content_block: ContentBlock,
+            }
+
+            return crate::serde_json::from_slice::<NativeOutput>(&self.bytes).is_ok_and(|event| {
+                matches!(
+                    event.event_type,
+                    AnthropicStreamEventTypeView::ContentBlockStart
+                ) && match event.content_block.content_block_type {
+                    ContentBlockType::ServerToolUse => nonempty(&event.content_block.name),
+                    ContentBlockType::RedactedThinking => nonempty(&event.content_block.data),
+                    _ => false,
+                }
+            });
+        }
+
+        false
+    }
 }
 
 /// Parse a streaming event, transforming if needed and extracting metadata.
@@ -1740,6 +2145,187 @@ mod tests {
 
     fn to_bytes(value: &Value) -> Bytes {
         Bytes::from(crate::serde_json::to_vec(value).unwrap())
+    }
+
+    // Recovery must start only after payload output, including native fields absent from universal deltas.
+    #[test]
+    #[cfg(feature = "openai")]
+    fn generated_output_chat_completions() {
+        let generated = [
+            r#"{"choices":[{"delta":{"content":" "}}]}"#,
+            r#"{"choices":[{"text":"hello"}]}"#,
+            r#"{"choices":[{"delta":{"refusal":"I cannot help.\n"}}]}"#,
+            r#"{"choices":[{"delta":{"function_call":{"name":"lookup"}}}]}"#,
+            r#"{"choices":[{"delta":{"function_call":{"arguments":"{"}}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"thinking"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":[{"content":"thinking"}]}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"","reasoning_content":"thinking"}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"type":"custom","custom":{"name":"code"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"type":"custom","custom":{"input":"print(1)"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"custom":{"input":"print(1)"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"hello","tool_calls":[{"index":0,"id":"call","type":"custom"}]}}]}"#,
+        ];
+        let metadata = [
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1}}"#,
+            r#"{"id":"chat","choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[{"text":"","finish_reason":"stop"}]}"#,
+            r#"{"choices":[{"delta":{"refusal":""}}]}"#,
+            r#"{"choices":[{"delta":{"function_call":{"name":"","arguments":""}}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":[{"content":""}],"reasoning_content":""}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"function"}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"custom","custom":{"name":"","input":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"custom"}]}}]}"#,
+        ];
+        for (cases, expected) in [(generated.as_slice(), true), (metadata.as_slice(), false)] {
+            for &data in cases {
+                let event = parse_stream_event(
+                    Bytes::from_static(data.as_bytes()),
+                    ProviderFormat::ChatCompletions,
+                    ProviderFormat::ChatCompletions,
+                )
+                .unwrap();
+                assert_eq!(event.has_native_generated_output(), expected, "{data}");
+                assert_eq!(event.bytes.as_ref(), data.as_bytes());
+            }
+        }
+    }
+
+    // Native Responses payloads remain output evidence when translation omits provider-specific content.
+    #[test]
+    #[cfg(feature = "openai")]
+    fn generated_output_responses() {
+        let generated = [
+            r#"{"type":"response.output_text.delta","delta":"hello"}"#,
+            r#"{"type":"response.reasoning_text.delta","delta":"thinking"}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"thinking"}"#,
+            r#"{"type":"response.refusal.delta","delta":"I cannot help.\n"}"#,
+            r#"{"type":"response.refusal.done","refusal":"I cannot help.\n"}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call","name":"lookup"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{"}"#,
+            r#"{"type":"response.custom_tool_call_input.delta","output_index":0,"item_id":"call","sequence_number":1,"delta":"print(1)"}"#,
+            r#"{"type":"response.code_interpreter_call_code.delta","delta":"import"}"#,
+            r#"{"type":"response.code_interpreter_call_code.done","code":"print(1)"}"#,
+            r#"{"type":"response.output_text.done","text":"hello"}"#,
+            r#"{"type":"response.reasoning_summary_text.done","text":"thinking"}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"code_interpreter_call","code":"print(1)","status":"completed"}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"search","queries":["","weather"]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","action":{"type":"search","query":"weather"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","action":{"type":"open_page","url":"https://example.com"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","action":{"type":"find_in_page","pattern":"weather"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"reasoning","content":[],"summary":[],"encrypted_content":"encrypted-reasoning"}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"computer_call","action":{"type":"click","button":"left","x":100,"y":200}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"computer_call","action":{"type":"screenshot"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"computer_call","action":{"type":"wait"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"computer_call","actions":[{"type":"screenshot"}]}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"local_shell_call","action":{"type":"exec","command":["bash","-lc","echo ok"]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"shell_call","action":{"commands":["echo ok"]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"apply_patch_call","operation":{"type":"delete_file","path":"tmp.txt"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"tool_search_call","arguments":{"query":"find tools"}}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"tool_search_call","arguments":{"paths":["catalog"]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"hello"}]}}"#,
+        ];
+        let metadata = [
+            r#"{"type":"response.created","response":{"id":"resp"}}"#,
+            r#"{"type":"response.in_progress","response":{"id":"resp"}}"#,
+            r#"{"type":"response.output_text.delta","delta":""}"#,
+            r#"{"type":"response.refusal.delta","delta":""}"#,
+            r#"{"type":"response.refusal.done","refusal":""}"#,
+            r#"{"type":"response.code_interpreter_call_code.delta","delta":""}"#,
+            r#"{"type":"response.code_interpreter_call_code.done","code":""}"#,
+            r#"{"type":"response.output_text.done","text":""}"#,
+            r#"{"type":"response.code_interpreter_call.in_progress","item_id":"ci_1"}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"code_interpreter_call","id":"ci_1","code":"","status":"in_progress"}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"search","queries":[""],"query":""}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"web_search_call","action":{"type":"find_in_page","url":"","pattern":""}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"reasoning","content":[],"summary":[],"encrypted_content":""}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"reasoning","content":[],"summary":[],"encrypted_content":"encrypted-placeholder"}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"message","content":[],"encrypted_content":"encrypted-placeholder"}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"computer_call","id":"call"}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"computer_call","action":{}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"computer_call","actions":[]}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"message","action":{"type":"wait"}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"local_shell_call","action":{"type":"exec","command":[]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"shell_call","action":{"commands":[]}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"apply_patch_call","operation":{"type":"delete_file","path":""}}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"tool_search_call","arguments":{}}}"#,
+            r#"{"type":"response.output_item.done","item":{"type":"tool_search_call"}}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","delta":""}"#,
+            r#"{"type":"response.completed","response":{"id":"resp","usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        ];
+        for (cases, expected) in [(generated.as_slice(), true), (metadata.as_slice(), false)] {
+            for &data in cases {
+                let event = parse_stream_event(
+                    Bytes::from_static(data.as_bytes()),
+                    ProviderFormat::Responses,
+                    ProviderFormat::Responses,
+                )
+                .unwrap();
+                assert_eq!(event.has_native_generated_output(), expected, "{data}");
+                assert_eq!(event.bytes.as_ref(), data.as_bytes());
+            }
+        }
+    }
+
+    // Native Anthropic reasoning and tool payloads count as output while lifecycle frames stay false.
+    #[test]
+    #[cfg(feature = "anthropic")]
+    fn generated_output_anthropic() {
+        let generated = [
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thinking"}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":"lookup","input":{}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_call","name":"web_search","input":{}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-reasoning"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}"#,
+        ];
+        let metadata = [
+            r#"{"type":"ping"}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"#,
+            r#"{"type":"message_stop"}"#,
+            r#"{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":10,"outputTokenCount":1}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_call","name":"","input":{}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_call"}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":""}}"#,
+        ];
+        for (cases, expected) in [(generated.as_slice(), true), (metadata.as_slice(), false)] {
+            for &data in cases {
+                for format in [
+                    ProviderFormat::Anthropic,
+                    ProviderFormat::BedrockAnthropic,
+                    ProviderFormat::VertexAnthropic,
+                ] {
+                    let event =
+                        parse_stream_event(Bytes::from_static(data.as_bytes()), format, format)
+                            .unwrap();
+                    assert_eq!(
+                        event.has_native_generated_output(),
+                        expected,
+                        "{format:?}: {data}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Native recovery excludes converted events even when their forwarded payload contains generated text.
+    #[test]
+    #[cfg(feature = "openai")]
+    fn generated_output_excludes_converted_events() {
+        let event = parse_stream_event(
+            Bytes::from_static(br#"{"type":"response.output_text.delta","delta":"hello"}"#),
+            ProviderFormat::Responses,
+            ProviderFormat::ChatCompletions,
+        )
+        .unwrap();
+        assert!(!event.has_native_generated_output());
     }
 
     #[test]
@@ -1985,6 +2571,63 @@ mod tests {
         assert_eq!(second_delta.index, 2);
     }
 
+    // Chat Completions starts with null usage; the translated Anthropic start
+    // must still be parseable by Gateway telemetry to recover the served model.
+    #[test]
+    #[cfg(all(feature = "anthropic", feature = "openai"))]
+    fn test_chat_null_usage_preserves_model_in_anthropic_stream() {
+        let mut session = StreamTransformSession::new(ProviderFormat::Anthropic);
+        let chat_chunk = |choices: Value, usage: Value| {
+            to_bytes(&json!({
+                "id": "chatcmpl-123",
+                "object": "chat.completion.chunk",
+                "created": 123,
+                "model": "gpt-5-mini-2025-08-07",
+                "choices": choices,
+                "usage": usage,
+            }))
+        };
+        let parse_anthropic = |event: &StreamOutputChunk| {
+            parse_stream_event(
+                event.data.clone(),
+                ProviderFormat::Anthropic,
+                ProviderFormat::Anthropic,
+            )
+            .unwrap()
+            .universal
+            .unwrap()
+        };
+
+        let start = session
+            .push(chat_chunk(
+                json!([{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]),
+                Value::Null,
+            ))
+            .unwrap();
+        assert_eq!(start.len(), 1);
+        assert_eq!(start[0].event_type.as_deref(), Some("message_start"));
+        let start = parse_anthropic(&start[0]);
+        assert_eq!(start.model.as_deref(), Some("gpt-5-mini-2025-08-07"));
+
+        let finish = session
+            .push(chat_chunk(
+                json!([{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+                Value::Null,
+            ))
+            .unwrap();
+        assert!(finish.is_empty());
+        let terminal = session
+            .push(chat_chunk(
+                json!([]),
+                json!({"prompt_tokens": 17, "completion_tokens": 74, "total_tokens": 91}),
+            ))
+            .unwrap();
+        assert_eq!(terminal[0].event_type.as_deref(), Some("message_delta"));
+        let usage = parse_anthropic(&terminal[0]).usage.unwrap();
+        assert_eq!(usage.prompt_tokens, Some(17));
+        assert_eq!(usage.completion_tokens, Some(74));
+    }
+
     #[test]
     #[cfg(feature = "anthropic")]
     fn test_stream_session_merges_anthropic_finish_and_usage_deltas() {
@@ -2065,6 +2708,34 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].event_type.as_deref(), Some("message_delta"));
         assert_eq!(out[1].event_type.as_deref(), Some("message_stop"));
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_stream_session_observes_converted_chunks_only() {
+        let message_start = to_bytes(&json!({
+            "type": "message_start",
+            "message": {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude",
+                "content": [], "stop_reason": null, "stop_sequence": null,
+                "usage": {"input_tokens": 3, "output_tokens": 0, "speed": "fast", "inference_geo": "us"}
+            }
+        }));
+        let mut observed = None;
+        StreamTransformSession::new(ProviderFormat::ChatCompletions)
+            .push_observing(message_start.clone(), |chunk| {
+                observed = Some(chunk.served())
+            })
+            .unwrap();
+        let observed = observed.expect("converted chunks are observed");
+        assert_eq!(observed.speed, Some(crate::universal::ServedSpeed::Fast));
+        assert_eq!(observed.inference_geo.as_deref(), Some("us"));
+
+        let mut called = false;
+        StreamTransformSession::new(ProviderFormat::Anthropic)
+            .push_observing(message_start, |_| called = true)
+            .unwrap();
+        assert!(!called, "same-format chunks pass through unconverted");
     }
 
     #[test]
@@ -2881,6 +3552,63 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "anthropic", feature = "openai"))]
+    fn test_stream_session_preserves_anthropic_usage_counters() {
+        for target in [ProviderFormat::Responses, ProviderFormat::ChatCompletions] {
+            for (delta_usage, prompt, total) in [
+                (json!({"output_tokens": 4}), 15, 19),
+                (
+                    json!({"input_tokens": 0, "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0, "output_tokens": 4}),
+                    0,
+                    4,
+                ),
+            ] {
+                let mut session = StreamTransformSession::new(target);
+                let mut out = session
+                    .push(to_bytes(&json!({
+                        "type": "message_start",
+                        "message": {"id": "msg_usage", "type": "message", "role": "assistant",
+                            "model": "claude-haiku-4-5", "content": [], "stop_reason": null,
+                            "usage": {"input_tokens": 3, "output_tokens": 0,
+                                "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7}}
+                    })))
+                    .unwrap();
+                out.extend(
+                    session
+                        .push(to_bytes(&json!({
+                            "type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                            "usage": delta_usage,
+                        })))
+                        .unwrap(),
+                );
+                out.extend(session.finish());
+                let values: Vec<Value> = out
+                    .iter()
+                    .map(|chunk| crate::serde_json::from_slice(&chunk.data).unwrap())
+                    .collect();
+                let usage = values
+                    .iter()
+                    .rev()
+                    .find_map(|event| {
+                        let usage = if target == ProviderFormat::Responses {
+                            &event["response"]["usage"]
+                        } else {
+                            &event["usage"]
+                        };
+                        (!usage.is_null()).then(|| {
+                            crate::universal::UniversalUsage::from_provider_value(usage, target)
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(usage.prompt_tokens, Some(prompt), "{target:?}");
+                assert_eq!(usage.completion_tokens, Some(4), "{target:?}");
+                assert_eq!(usage.total_tokens, Some(total), "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "anthropic", feature = "openai"))]
     fn test_stream_session_anthropic_full_response_expands_text_envelope_for_responses() {
         let mut session = StreamTransformSession::new(ProviderFormat::Responses);
         // A full (non-streaming) Anthropic response, as produced by the
@@ -3645,9 +4373,11 @@ mod tests {
         }));
 
         let error = session.push(full_response).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("multiple reasoning signatures cannot be represented"));
+        assert!(
+            error
+                .to_string()
+                .contains("multiple reasoning signatures cannot be represented")
+        );
     }
 
     #[test]
@@ -3738,6 +4468,363 @@ mod tests {
         assert_eq!(
             args_chunk["choices"][0]["delta"]["tool_calls"][0]["index"],
             json!(0)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_stream_session_responses_message_phases_select_final_answer() {
+        fn chat_text(events: &[Value]) -> Result<String, TransformError> {
+            let mut session = StreamTransformSession::new(ProviderFormat::ChatCompletions);
+            let mut chunks = Vec::new();
+            for event in events {
+                chunks.extend(session.push(to_bytes(event))?);
+            }
+            chunks.extend(session.finish());
+            Ok(chunks
+                .iter()
+                .map(|chunk| crate::serde_json::from_slice::<Value>(&chunk.data).unwrap())
+                .filter_map(|value| {
+                    value
+                        .pointer("/choices/0/delta/content")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect())
+        }
+
+        let commentary = json!({
+            "type": "response.output_item.added", "output_index": 0,
+            "item": { "type": "message", "role": "assistant", "phase": "commentary" }
+        });
+        let final_answer = json!({
+            "type": "response.output_item.added", "output_index": 1,
+            "item": { "type": "message", "role": "assistant", "phase": "final_answer" }
+        });
+        let final_done = json!({
+            "type": "response.output_item.done", "output_index": 1,
+            "item": { "type": "message", "role": "assistant", "phase": "final_answer" }
+        });
+        let unphased_answer = json!({
+            "type": "response.output_item.added", "output_index": 0,
+            "item": { "type": "message", "role": "assistant" }
+        });
+        let delta = |output_index, text| {
+            json!({
+                "type": "response.output_text.delta", "output_index": output_index,
+                "delta": text
+            })
+        };
+        let completed = json!({"type": "response.completed", "response": {"status": "completed"}});
+
+        assert_eq!(
+            chat_text(&[
+                commentary.clone(),
+                delta(0, "{\"ok\":true}"),
+                final_answer,
+                delta(1, "{\"ok\":"),
+                delta(1, "true}"),
+                final_done,
+                completed.clone()
+            ])
+            .unwrap(),
+            "{\"ok\":true}"
+        );
+        assert_eq!(
+            chat_text(&[
+                unphased_answer.clone(),
+                delta(0, "{\"ok\":true}"),
+                completed.clone()
+            ])
+            .unwrap(),
+            "{\"ok\":true}"
+        );
+
+        let error = chat_text(&[
+            unphased_answer.clone(),
+            delta(0, "{\"ok\":true}"),
+            json!({"type": "response.output_item.added", "output_index": 1, "item": {"type": "message", "role": "assistant"}}),
+            delta(1, "{\"ok\":true}"),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(error, TransformError::ToUniversalFailed(ref message) if message.contains("unsupported mapping") && message.contains("message items"))
+        );
+
+        let error = chat_text(&[commentary, delta(0, "progress"), completed]).unwrap_err();
+        assert!(
+            matches!(error, TransformError::ToUniversalFailed(ref message) if message.contains("no final answer"))
+        );
+
+        let error = chat_text(&[
+            unphased_answer,
+            delta(0, "{\"ok\":true}"),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "message", "role": "assistant", "phase": "commentary"}}),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(error, TransformError::ToUniversalFailed(ref message) if message.contains("phase changed"))
+        );
+    }
+
+    // Stateful roundtrips must retain tool arguments and termination across complete streams.
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_responses_tool_call_finish_reason_survives_stream_roundtrip() {
+        let events: Vec<Value> = crate::serde_json::from_str(include_str!(
+            "../../../../payloads/snapshots/responsesCommentaryToolCallStreamingParam/responses/response-streaming.json"
+        ))
+        .unwrap();
+        let original_tool = &events.last().unwrap()["response"]["output"][1];
+        let mut chat = StreamTransformSession::new(ProviderFormat::ChatCompletions);
+        let mut responses = StreamTransformSession::new(ProviderFormat::Responses);
+        let mut roundtripped: Vec<Value> = Vec::new();
+        for event in &events {
+            for chunk in chat.push(to_bytes(event)).unwrap() {
+                for output in responses.push(chunk.data).unwrap() {
+                    roundtripped.push(crate::serde_json::from_slice(&output.data).unwrap());
+                }
+            }
+        }
+        let completed = roundtripped
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .unwrap();
+        let tool = &completed["response"]["output"][0];
+        assert_eq!(tool["call_id"], original_tool["call_id"]);
+        assert_eq!(tool["arguments"], original_tool["arguments"]);
+        let universal = adapter_for_format(ProviderFormat::Responses)
+            .unwrap()
+            .stream_to_universal(completed.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            universal.choices[0].finish_reason.as_deref(),
+            Some("tool_calls")
+        );
+    }
+
+    // Tool-call turns must finish with the tool_calls reason so clients can dispatch them.
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_stream_session_responses_commentary_tool_call_turn_completes_without_final_answer() {
+        // A Responses turn that sends a commentary message and then calls a tool
+        // has no final-answer message yet: the model is waiting for the tool
+        // result. The Chat Completions stream must still complete as a tool-call
+        // turn instead of aborting after the function call was already emitted.
+        fn run_chat(events: &[Value]) -> Result<(Vec<Value>, Vec<Bytes>), TransformError> {
+            let mut session = StreamTransformSession::new(ProviderFormat::ChatCompletions);
+            let mut chunks = Vec::new();
+            for event in events {
+                chunks.extend(session.push(to_bytes(event))?);
+            }
+            chunks.extend(session.finish());
+            let values = chunks
+                .iter()
+                .map(|chunk| crate::serde_json::from_slice::<Value>(&chunk.data).unwrap())
+                .collect();
+            Ok((values, session.finish_sse()))
+        }
+
+        let arguments = "{\"query\":\"metadata.session_id LIKE '%afd%' AND metrics.latency > 5\"}";
+        let commentary_text = "I'll draft the SQL filter now.";
+        let created = json!({
+            "type": "response.created",
+            "response": {"id": "resp_sql", "model": "gpt-6.1-sol", "status": "in_progress", "output": []}
+        });
+        let reasoning_added = json!({
+            "type": "response.output_item.added", "output_index": 0,
+            "item": {"id": "rs_1", "type": "reasoning", "summary": []}
+        });
+        let reasoning_done = json!({
+            "type": "response.output_item.done", "output_index": 0,
+            "item": {"id": "rs_1", "type": "reasoning", "summary": []}
+        });
+        let commentary_added = json!({
+            "type": "response.output_item.added", "output_index": 1,
+            "item": {
+                "id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress",
+                "phase": "commentary", "content": []
+            }
+        });
+        let commentary_part_added = json!({
+            "type": "response.content_part.added", "output_index": 1, "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []}
+        });
+        let commentary_delta = json!({
+            "type": "response.output_text.delta", "output_index": 1, "content_index": 0,
+            "delta": commentary_text
+        });
+        let commentary_text_done = json!({
+            "type": "response.output_text.done", "output_index": 1, "content_index": 0,
+            "text": commentary_text
+        });
+        let commentary_part_done = json!({
+            "type": "response.content_part.done", "output_index": 1, "content_index": 0,
+            "part": {"type": "output_text", "text": commentary_text, "annotations": []}
+        });
+        let commentary_item = json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+            "phase": "commentary",
+            "content": [{"type": "output_text", "text": commentary_text, "annotations": []}]
+        });
+        let commentary_done = json!({
+            "type": "response.output_item.done", "output_index": 1, "item": commentary_item
+        });
+        let tool_added = json!({
+            "type": "response.output_item.added", "output_index": 2,
+            "item": {
+                "id": "fc_1", "type": "function_call", "status": "in_progress",
+                "call_id": "call_sql", "name": "sql_query", "arguments": ""
+            }
+        });
+        let tool_args_1 = json!({
+            "type": "response.function_call_arguments.delta", "output_index": 2, "item_id": "fc_1",
+            "delta": &arguments[..40]
+        });
+        let tool_args_2 = json!({
+            "type": "response.function_call_arguments.delta", "output_index": 2, "item_id": "fc_1",
+            "delta": &arguments[40..]
+        });
+        let tool_args_done = json!({
+            "type": "response.function_call_arguments.done", "output_index": 2, "item_id": "fc_1",
+            "arguments": arguments
+        });
+        let tool_item = json!({
+            "id": "fc_1", "type": "function_call", "status": "completed",
+            "call_id": "call_sql", "name": "sql_query", "arguments": arguments
+        });
+        let tool_done = json!({
+            "type": "response.output_item.done", "output_index": 2, "item": tool_item
+        });
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_sql", "model": "gpt-6.1-sol", "status": "completed",
+                "output": [
+                    {"id": "rs_1", "type": "reasoning", "summary": []},
+                    commentary_item,
+                    tool_item
+                ],
+                "usage": {"input_tokens": 120, "output_tokens": 40, "total_tokens": 160}
+            }
+        });
+
+        let (chunks, trailer) = run_chat(&[
+            created,
+            reasoning_added,
+            reasoning_done,
+            commentary_added.clone(),
+            commentary_part_added,
+            commentary_delta.clone(),
+            commentary_text_done,
+            commentary_part_done,
+            commentary_done.clone(),
+            tool_added,
+            tool_args_1,
+            tool_args_2,
+            tool_args_done,
+            tool_done,
+            completed.clone(),
+        ])
+        .expect("commentary followed by a tool call is a complete turn");
+
+        // Commentary is not the answer, so it is not emitted as content.
+        let content: String = chunks
+            .iter()
+            .filter_map(|chunk| {
+                chunk
+                    .pointer("/choices/0/delta/content")
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        assert_eq!(content, "");
+
+        // The tool call is preserved with a Chat Completions tool index.
+        let tool_calls: Vec<&Value> = chunks
+            .iter()
+            .filter_map(|chunk| chunk.pointer("/choices/0/delta/tool_calls/0"))
+            .collect();
+        assert!(
+            !tool_calls.is_empty(),
+            "missing tool call chunks: {chunks:?}"
+        );
+        assert_eq!(tool_calls[0]["index"], json!(0));
+        assert_eq!(tool_calls[0]["id"], json!("call_sql"));
+        assert_eq!(tool_calls[0]["function"]["name"], json!("sql_query"));
+        let streamed_arguments: String = tool_calls
+            .iter()
+            .filter_map(|tool_call| {
+                tool_call
+                    .pointer("/function/arguments")
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        assert_eq!(streamed_arguments, arguments);
+
+        // The turn ends with a terminal finish chunk, usage, and the [DONE] marker.
+        let terminal = chunks.last().expect("terminal chunk");
+        assert_eq!(terminal["choices"][0]["finish_reason"], json!("tool_calls"));
+        assert_eq!(terminal["usage"]["total_tokens"], json!(160));
+        assert_eq!(
+            trailer.last().map(Bytes::as_ref),
+            Some(b"data: [DONE]\n\n".as_slice())
+        );
+
+        // Custom tool calls are tool-call turns too.
+        let custom_added = json!({
+            "type": "response.output_item.added", "output_index": 1,
+            "item": {
+                "id": "ctc_1", "type": "custom_tool_call", "status": "in_progress",
+                "call_id": "call_note", "name": "write_release_note", "input": ""
+            }
+        });
+        let custom_input = json!({
+            "type": "response.custom_tool_call_input.delta", "output_index": 1, "item_id": "ctc_1",
+            "sequence_number": 7, "delta": "Streaming fix shipped."
+        });
+        let custom_completed = json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [commentary_item, {
+                    "id": "ctc_1", "type": "custom_tool_call", "status": "completed",
+                    "call_id": "call_note", "name": "write_release_note", "input": "Streaming fix shipped."
+                }]
+            }
+        });
+        let (chunks, _) = run_chat(&[
+            commentary_added.clone(),
+            commentary_delta.clone(),
+            commentary_done.clone(),
+            custom_added,
+            custom_input,
+            custom_completed,
+        ])
+        .expect("commentary followed by a custom tool call is a complete turn");
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.pointer("/choices/0/delta/tool_calls/0/id")
+                    == Some(&json!("call_note")))
+        );
+        assert_eq!(
+            chunks
+                .last()
+                .and_then(|chunk| chunk.pointer("/choices/0/finish_reason")),
+            Some(&json!("tool_calls"))
+        );
+
+        // Without any tool call, a commentary-only turn still has no answer to emit.
+        let error = run_chat(&[
+            commentary_added,
+            commentary_delta,
+            commentary_done,
+            completed,
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(error, TransformError::ToUniversalFailed(ref message) if message.contains("no final answer"))
         );
     }
 

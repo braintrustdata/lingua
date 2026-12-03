@@ -11,6 +11,12 @@ export type Blob = {
  */
 data: string | null, 
 /**
+ * Optional. Specifies the name used to refer to this blob to the model (e.g.
+ * "my_blob.png"). Used as the blob reference identifier when `verbalization_mode` is set to
+ * `REFERENCE_ONLY`.
+ */
+displayName: string | null, 
+/**
  * The IANA standard MIME type of the source data. Examples of supported types: - Images:
  * image/png, image/jpeg, image/jpg, image/webp, image/heic, image/heif, image/gif,
  * image/avif - Audio: audio/*, video/audio/s16le, video/audio/wav - Video: video/* - Text:
@@ -19,7 +25,6 @@ data: string | null,
  * application/x-javascript, application/x-typescript, application/x-python-code,
  * application/json, application/x-ipynb+json, application/rtf, application/pdf For
  * additional context, see [Supported file
- * formats](https://ai.google.dev/gemini-api/docs/file-input-methods#supported-content-types).
- * //
+ * formats](https://aistudio.google.com/docs/file-input-methods#supported-content-types).
  */
 mimeType: string | null, };

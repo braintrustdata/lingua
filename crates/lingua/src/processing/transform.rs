@@ -15,17 +15,22 @@ use bytes::Bytes;
 
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
-use crate::processing::adapters::{adapter_for_format, adapters, ProviderAdapter};
+use crate::processing::adapters::{ProviderAdapter, adapter_for_format, adapters};
 use crate::processing::normalize_json_lone_surrogate_escapes;
 #[cfg(feature = "openai")]
 use crate::providers::openai::model_needs_transforms;
+#[cfg(feature = "openai")]
+use crate::providers::openai::responses_adapter::{
+    ResponsesTextMessageEvent, responses_text_message_event,
+};
 use crate::serde_json;
 use crate::serde_json::Value;
 use crate::universal::{
-    AssistantContent, AssistantContentPart, Message, ParsableResponseInfo, TextContentPart,
-    ToolCallArguments, UniversalReasoningDelta, UniversalReasoningSignature, UniversalRequest,
-    UniversalResponse, UniversalStreamChoice, UniversalStreamChunk, UniversalStreamDelta,
-    UniversalToolCallDelta, UniversalToolFunctionDelta, UserContent, UserContentPart,
+    AssistantContent, AssistantContentPart, Message, ParsableResponseInfo, ServedInfo,
+    TextContentPart, ToolCallArguments, UniversalReasoningDelta, UniversalReasoningSignature,
+    UniversalRequest, UniversalResponse, UniversalStreamChoice, UniversalStreamChunk,
+    UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta, UserContent,
+    UserContentPart,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -161,6 +166,9 @@ impl RequestTransformResult {
 pub struct ResponseTransformResult {
     pub result: TransformResult,
     pub parsable_info: ParsableResponseInfo,
+    /// How the provider served the response. Empty for same-format passthrough,
+    /// which is not converted.
+    pub served: ServedInfo,
 }
 
 impl TransformResult {
@@ -205,6 +213,8 @@ pub(crate) struct StreamTransformStep {
     pub(crate) universal: Option<UniversalStreamChunk>,
     pub(crate) event_type: Option<String>,
     pub(crate) is_passthrough: bool,
+    #[cfg(feature = "openai")]
+    pub(crate) responses_text_message_event: Option<ResponsesTextMessageEvent>,
 }
 
 // ============================================================================
@@ -336,15 +346,6 @@ fn chat_completions_upgrade_model(
 /// We strip it for non-Anthropic targets; Anthropic targets keep it intact.
 const CLAUDE_CODE_BILLING_PREFIX: &str = "x-anthropic-billing-header:";
 
-fn target_format_is_anthropic(format: ProviderFormat) -> bool {
-    matches!(
-        format,
-        ProviderFormat::Anthropic
-            | ProviderFormat::BedrockAnthropic
-            | ProviderFormat::VertexAnthropic
-    )
-}
-
 fn system_content_is_empty(content: &UserContent) -> bool {
     match content {
         UserContent::Array(parts) => parts.is_empty(),
@@ -414,7 +415,7 @@ pub fn normalize_universal_request_for_target(
     request: &mut UniversalRequest,
     target_format: ProviderFormat,
 ) {
-    if !target_format_is_anthropic(target_format) {
+    if !target_format.is_anthropic() {
         strip_claude_code_attribution(request);
     }
 }
@@ -600,6 +601,7 @@ pub fn transform_response(
         return Ok(ResponseTransformResult {
             result: TransformResult::PassThrough(response_bytes),
             parsable_info: ParsableResponseInfo::valid(),
+            served: ServedInfo::default(),
         });
     }
 
@@ -619,6 +621,11 @@ pub fn transform_response(
         .ok_or(TransformError::UnsupportedTargetFormat(target_format))?;
 
     let transformed = target_adapter.response_from_universal(&universal_resp)?;
+    let served = ServedInfo {
+        service_tier: universal_resp.served_service_tier,
+        speed: universal_resp.served_speed,
+        inference_geo: universal_resp.inference_geo.take(),
+    };
 
     let bytes = crate::serde_json::to_vec(&transformed)
         .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
@@ -630,6 +637,7 @@ pub fn transform_response(
             actual_target_format: target_format,
         },
         parsable_info,
+        served,
     })
 }
 
@@ -676,7 +684,7 @@ pub fn transform_stream_chunk(
     input: Bytes,
     target_format: ProviderFormat,
 ) -> Result<TransformResult, TransformError> {
-    Ok(transform_stream_chunk_step(input, target_format, true)?.result)
+    Ok(transform_stream_chunk_step(input, target_format, true, |_, _| {})?.result)
 }
 
 fn extract_event_type(value: &Value) -> Option<String> {
@@ -852,7 +860,9 @@ fn response_to_stream_chunk(
 
     Ok(
         UniversalStreamChunk::new(response.id, response.model, choices, None, response.usage)
-            .with_served_service_tier(response.served_service_tier),
+            .with_served_service_tier(response.served_service_tier)
+            .with_served_speed(response.served_speed)
+            .with_inference_geo(response.inference_geo),
     )
 }
 
@@ -860,6 +870,7 @@ pub(crate) fn transform_stream_chunk_step(
     input: Bytes,
     target_format: ProviderFormat,
     allow_full_response_fallback: bool,
+    normalize_native: impl FnOnce(ProviderFormat, &mut UniversalStreamChunk),
 ) -> Result<StreamTransformStep, TransformError> {
     let parsed = parse_json_body(input)?;
     let chunk = parsed.value;
@@ -871,8 +882,37 @@ pub(crate) fn transform_stream_chunk_step(
     let source_adapter = detection.adapter;
     let source_format = source_adapter.format();
     let source_is_native_stream = matches!(detection.kind, DetectKind::Stream);
+    #[cfg(feature = "openai")]
+    let responses_text_message_event = if source_is_native_stream
+        && source_format == ProviderFormat::Responses
+        && target_format == ProviderFormat::ChatCompletions
+    {
+        Some(responses_text_message_event(chunk.clone())?)
+    } else {
+        None
+    };
+    // Same-format native chunks pass through without universal conversion, so
+    // provider-only fields that cannot cross providers stay byte-preserved.
+    if source_format == target_format && source_is_native_stream {
+        return Ok(StreamTransformStep {
+            result: TransformResult::PassThrough(chunk_bytes),
+            source_format,
+            source_is_native_stream,
+            universal: None,
+            event_type,
+            is_passthrough: true,
+            #[cfg(feature = "openai")]
+            responses_text_message_event,
+        });
+    }
+
     let universal = match detection.kind {
-        DetectKind::Stream => source_adapter.stream_to_universal(chunk)?,
+        DetectKind::Stream => source_adapter
+            .stream_to_universal(chunk)?
+            .map(|mut universal| {
+                normalize_native(source_format, &mut universal);
+                universal
+            }),
         DetectKind::Response => {
             let response = source_adapter.response_to_universal(chunk)?;
             Some(response_to_stream_chunk(response, source_format)?)
@@ -881,17 +921,6 @@ pub(crate) fn transform_stream_chunk_step(
             unreachable!("stream detection never falls back to request payloads")
         }
     };
-
-    if source_format == target_format && matches!(detection.kind, DetectKind::Stream) {
-        return Ok(StreamTransformStep {
-            result: TransformResult::PassThrough(chunk_bytes),
-            source_format,
-            source_is_native_stream,
-            universal,
-            event_type,
-            is_passthrough: true,
-        });
-    }
 
     let target_adapter = adapter_for_format(target_format)
         .ok_or(TransformError::UnsupportedTargetFormat(target_format))?;
@@ -913,6 +942,8 @@ pub(crate) fn transform_stream_chunk_step(
         universal,
         event_type: None,
         is_passthrough: false,
+        #[cfg(feature = "openai")]
+        responses_text_message_event,
     })
 }
 // ============================================================================
@@ -949,13 +980,14 @@ fn detect_adapter_with_kind(
     }
 
     // Vertex will possibly respond with a response payload for streaming requests, so we need to detect that.
-    if matches!(kind, DetectKind::Stream) && allow_full_response_fallback {
-        if let Some(adapter) = detect_adapter_exact(payload, DetectKind::Response) {
-            return Ok(AdapterDetection {
-                adapter,
-                kind: DetectKind::Response,
-            });
-        }
+    if matches!(kind, DetectKind::Stream)
+        && allow_full_response_fallback
+        && let Some(adapter) = detect_adapter_exact(payload, DetectKind::Response)
+    {
+        return Ok(AdapterDetection {
+            adapter,
+            kind: DetectKind::Response,
+        });
     }
 
     Err(unable_to_detect_format_error(kind))
@@ -1099,6 +1131,140 @@ mod tests {
 
     fn to_bytes(value: &Value) -> Bytes {
         Bytes::from(crate::serde_json::to_vec(value).unwrap())
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn transform_response_reports_served_info_only_when_converting() {
+        let anthropic = Bytes::from_static(
+            br#"{"id":"msg_1","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1,"service_tier":"standard","speed":"fast","inference_geo":"us"}}"#,
+        );
+        let converted =
+            transform_response(anthropic.clone(), ProviderFormat::ChatCompletions).unwrap();
+        assert_eq!(
+            converted.served,
+            ServedInfo {
+                service_tier: Some(ServedServiceTier::Standard),
+                speed: Some(crate::universal::ServedSpeed::Fast),
+                inference_geo: Some("us".to_string()),
+            }
+        );
+        let passthrough = transform_response(anthropic, ProviderFormat::Anthropic).unwrap();
+        assert!(passthrough.result.is_passthrough());
+        assert!(passthrough.served.is_empty());
+    }
+
+    // Verify native and Playground requests agree on how Sonnet 5.5 skips up-front thinking.
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    #[test]
+    fn sonnet_55_between_tools_requests() {
+        let model = "claude-sonnet-5-5";
+        let native = crate::serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "Hello"}],
+            "thinking": {"type": "between_tools"},
+            "output_config": {"effort": "medium"}
+        });
+        let transform = |value: &Value, target| {
+            transform_request(
+                Bytes::from(crate::serde_json::to_vec(value).unwrap()),
+                target,
+                Some(model),
+            )
+        };
+        assert!(
+            transform(&native, ProviderFormat::Anthropic)
+                .unwrap()
+                .result
+                .is_passthrough()
+        );
+        let chat = crate::serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "stream_options": {"include_usage": true},
+            "messages": [{"role": "user", "content": "Hello"}],
+            "reasoning_mode": "between_tools",
+            "reasoning_effort": "medium"
+        });
+        let result = transform(&chat, ProviderFormat::Anthropic).unwrap();
+        let body: Value = crate::serde_json::from_slice(&result.result.into_bytes()).unwrap();
+        assert_eq!(body["thinking"], native["thinking"]);
+        assert_eq!(body["output_config"], native["output_config"]);
+        assert!(transform(&chat, ProviderFormat::ChatCompletions).is_err());
+        let universal =
+            request_to_universal(Bytes::from(crate::serde_json::to_vec(&native).unwrap())).unwrap();
+        for target in [
+            ProviderFormat::ChatCompletions,
+            ProviderFormat::Responses,
+            ProviderFormat::Converse,
+            ProviderFormat::Google,
+        ] {
+            if let Some(adapter) = adapter_for_format(target) {
+                assert!(matches!(
+                    adapter.request_from_universal(&universal),
+                    Err(TransformError::ValidationFailed { target: actual, .. }) if actual == target
+                ));
+            }
+        }
+        let mut with_budget = chat.clone();
+        with_budget["reasoning_budget"] = crate::serde_json::json!(3000);
+        assert!(matches!(
+            transform(&with_budget, ProviderFormat::Anthropic),
+            Err(TransformError::ToUniversalFailed(reason)) if reason.contains("reasoning_budget")
+        ));
+        let mut forced = chat;
+        forced["tools"] = crate::serde_json::json!([{
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }]);
+        forced["tool_choice"] = crate::serde_json::json!("required");
+        assert!(matches!(
+            transform(&forced, ProviderFormat::Anthropic),
+            Err(TransformError::ValidationFailed { reason, .. })
+                if reason.contains("forced tool choice")
+        ));
+        forced["reasoning_effort"] = crate::serde_json::json!("xhigh");
+        assert!(matches!(
+            transform(&forced, ProviderFormat::Anthropic),
+            Err(TransformError::ValidationFailed { reason, .. })
+                if reason.contains("low, medium, or high")
+        ));
+    }
+
+    #[test]
+    fn transform_request_preserves_tool_schema_property_order() {
+        let input = Bytes::from_static(
+            br#"{
+                "model":"gpt-5.6-luna",
+                "messages":[{"role":"user","content":"Classify this message."}],
+                "tools":[{
+                    "type":"function",
+                    "function":{
+                        "name":"select_choice",
+                        "parameters":{
+                            "type":"object",
+                            "properties":{
+                                "reasons":{
+                                    "type":"object",
+                                    "properties":{
+                                        "zeta":{"type":"string"},
+                                        "alpha":{"type":"string"}
+                                    }
+                                },
+                                "choice":{"type":"string"}
+                            },
+                            "required":["reasons","choice"]
+                        }
+                    }
+                }]
+            }"#,
+        );
+        let transformed = transform_request(input, ProviderFormat::Responses, None).unwrap();
+        let output = std::str::from_utf8(transformed.as_bytes()).unwrap();
+
+        assert!(output.contains(r#""properties":{"reasons":"#), "{output}");
+        assert!(output.contains(r#""properties":{"zeta":"#), "{output}");
     }
 
     fn assert_requires_json_response(
@@ -1703,9 +1869,49 @@ mod tests {
             tool.get("name").and_then(Value::as_str) == Some("search_code")
                 && tool.get("defer_loading").and_then(Value::as_bool) == Some(true)
         }));
-        assert!(!tools
-            .iter()
-            .any(|tool| tool.get("type").and_then(Value::as_str) == Some("namespace")));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.get("type").and_then(Value::as_str) == Some("namespace"))
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_transform_request_strips_sampling_for_new_claude_models() {
+        use crate::providers::anthropic::generated::CreateMessageParams;
+
+        for model in ["claude-haiku-5-5", "claude-future-6"] {
+            for payload in [
+                json!({
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "Say hi."}],
+                    "max_completion_tokens": 1024,
+                    "temperature": 0.7,
+                    "top_p": 0.9
+                }),
+                json!({
+                    "model": "gpt-4o-mini",
+                    "input": "Say hi.",
+                    "max_output_tokens": 1024,
+                    "temperature": 0.7,
+                    "top_p": 0.9
+                }),
+            ] {
+                let result =
+                    transform_request(to_bytes(&payload), ProviderFormat::Anthropic, Some(model))
+                        .unwrap();
+                let output: CreateMessageParams =
+                    crate::serde_json::from_slice(result.as_bytes()).unwrap();
+                assert_eq!(output.model, model);
+                assert_eq!(output.max_tokens, 1024);
+                assert_eq!(output.messages.len(), 1);
+                assert_eq!(output.temperature, None);
+                assert_eq!(output.top_p, None);
+                assert_eq!(output.top_k, None);
+                assert!(output.thinking.is_none());
+            }
+        }
     }
 
     #[test]
@@ -1782,34 +1988,6 @@ mod tests {
         assert_eq!(
             result.source_format(),
             Some(ProviderFormat::ChatCompletions)
-        );
-    }
-
-    #[test]
-    #[cfg(all(feature = "openai", feature = "anthropic"))]
-    fn test_transform_request_invalid_leading_anthropic_system_role_not_detected_as_anthropic() {
-        let payload = json!({
-            "model": "gpt-5.5",
-            "max_tokens": 1024,
-            "system": "Top-level instructions.",
-            "messages": [
-                {"role": "system", "content": "Leading message instructions."},
-                {"role": "user", "content": "Hello"}
-            ]
-        });
-        let input = to_bytes(&payload);
-
-        let result = transform_request(input, ProviderFormat::Anthropic, None).unwrap();
-
-        assert_eq!(
-            result.source_format(),
-            Some(ProviderFormat::ChatCompletions)
-        );
-
-        let output: Value = crate::serde_json::from_slice(result.as_bytes()).unwrap();
-        assert_eq!(
-            output.get("system").and_then(Value::as_str),
-            Some("Leading message instructions.")
         );
     }
 
@@ -2371,9 +2549,11 @@ mod tests {
         let error = transform_stream_chunk(to_bytes(&payload), ProviderFormat::ChatCompletions)
             .expect_err("shared reasoning and tool-call signatures should be rejected");
 
-        assert!(error
-            .to_string()
-            .contains("attached to both reasoning and tool-call parts"));
+        assert!(
+            error
+                .to_string()
+                .contains("attached to both reasoning and tool-call parts")
+        );
     }
 
     #[test]
@@ -2535,6 +2715,8 @@ mod tests {
             }],
             usage: None,
             served_service_tier: Some(ServedServiceTier::Priority),
+            served_speed: None,
+            inference_geo: None,
             finish_reason: None,
             finish_reasons: Vec::new(),
         };
@@ -2574,12 +2756,16 @@ mod tests {
         // Should be passthrough with same bytes
         assert!(result.is_passthrough());
         assert_eq!(result.into_bytes().as_ptr(), input_ptr);
-        assert!(transformed
-            .parsable_info
-            .reusable_for_request(ResponseRequirement::Any));
-        assert!(transformed
-            .parsable_info
-            .reusable_for_request(ResponseRequirement::Json));
+        assert!(
+            transformed
+                .parsable_info
+                .reusable_for_request(ResponseRequirement::Any)
+        );
+        assert!(
+            transformed
+                .parsable_info
+                .reusable_for_request(ResponseRequirement::Json)
+        );
     }
 
     #[test]
@@ -2601,9 +2787,11 @@ mod tests {
         let transformed = transform_response(input, ProviderFormat::Responses).unwrap();
 
         assert!(transformed.result.is_passthrough());
-        assert!(transformed
-            .parsable_info
-            .reusable_for_request(ResponseRequirement::Json));
+        assert!(
+            transformed
+                .parsable_info
+                .reusable_for_request(ResponseRequirement::Json)
+        );
     }
 
     #[test]
@@ -2633,12 +2821,16 @@ mod tests {
         assert!(!transformed.parsable_info.complete);
         assert!(!transformed.parsable_info.content_is_json);
         assert!(transformed.parsable_info.saw_terminal_finish);
-        assert!(!transformed
-            .parsable_info
-            .reusable_for_request(ResponseRequirement::Any));
-        assert!(!transformed
-            .parsable_info
-            .reusable_for_request(ResponseRequirement::Json));
+        assert!(
+            !transformed
+                .parsable_info
+                .reusable_for_request(ResponseRequirement::Any)
+        );
+        assert!(
+            !transformed
+                .parsable_info
+                .reusable_for_request(ResponseRequirement::Json)
+        );
     }
 
     #[test]

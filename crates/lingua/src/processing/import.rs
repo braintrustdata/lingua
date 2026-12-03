@@ -1,7 +1,14 @@
-use crate::import_parse::{try_parsers_in_order, MessageParser};
+use crate::import_parse::{MessageParser, try_parsers_in_order};
+use crate::import_value::Field;
+pub use crate::import_value::{ImportValue, InputKind};
 mod ai_sdk;
+mod audio;
+#[cfg(feature = "bedrock")]
+mod bedrock;
+pub use ai_sdk::try_import_ai_sdk_prompt_message;
 mod langchain;
 mod pydantic_ai;
+mod span;
 use crate::processing::import::ai_sdk::try_parse_ai_sdk_for_import;
 use crate::processing::import::langchain::try_parse_langchain_for_import;
 use crate::processing::import::pydantic_ai::try_parse_pydantic_ai_for_import;
@@ -15,20 +22,61 @@ use crate::providers::bedrock::convert::try_parse_bedrock_for_import;
 use crate::providers::google::convert::try_parse_google_for_import;
 #[cfg(feature = "openai")]
 use crate::providers::openai::convert::{
-    assistant_content_parts_from_openai_tool_calls, try_parse_openai_for_import,
-    try_system_message_from_openai_metadata, ChatCompletionRequestMessageExt,
+    ChatCompletionRequestMessageExt, assistant_content_parts_from_openai_tool_calls,
+    try_parse_openai_for_import, try_parse_responses_with_opaque_metadata_for_import,
+    try_system_message_from_openai_metadata,
 };
 #[cfg(feature = "openai")]
 use crate::providers::openai::generated as openai;
 use crate::serde_json;
 use crate::serde_json::Value;
-use crate::universal::convert::TryFromLLM;
 use crate::universal::Message;
+use crate::universal::convert::TryFromLLM;
+pub use crate::universal::trajectory::OpaqueItem;
+use crate::universal::trajectory::OpaqueItemKind;
 use crate::universal::{
     AssistantContent, AssistantContentPart, TextContentPart, ToolCallArguments, ToolContent,
     ToolContentPart, ToolResultContentPart, UserContent, UserContentPart,
 };
+pub use audio::{VoiceContext, VoicePayload};
 use serde::{Deserialize, Serialize};
+pub use span::{
+    ImportedSpan, SpanContext, TRAJECTORY_METADATA_FIELDS, import_span, import_span_with_options,
+};
+
+pub(crate) fn is_instruction(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::System { .. } | Message::Developer { .. } | Message::AdditionalTools { .. }
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ImportOptions {
+    #[serde(default)]
+    pub preserve_unsupported: bool,
+}
+
+#[derive(Default)]
+struct MessageImport {
+    options: ImportOptions,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    opaque: Vec<OpaqueItem>,
+    discard_opaque: bool,
+}
+
+fn opaque_item_kind(data: &impl ImportValue) -> Option<OpaqueItemKind> {
+    #[cfg(feature = "openai")]
+    {
+        crate::providers::openai::convert::opaque_item_kind_for_import(data)
+    }
+    #[cfg(not(feature = "openai"))]
+    {
+        let _ = data;
+        None
+    }
+}
 
 /// Represents a minimal span structure with input/output fields
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,16 +90,31 @@ pub struct Span {
 }
 
 /// Try to convert a value to lingua messages by attempting multiple format conversions
-fn try_converting_to_messages(data: &Value) -> Vec<Message> {
+fn try_converting_to_messages<V: ImportValue>(
+    data: &V,
+    import: &mut MessageImport,
+) -> Vec<Message> {
+    if matches!(
+        data.kind(),
+        InputKind::Null | InputKind::Other | InputKind::String
+    ) {
+        return Vec::new();
+    }
+
     if let Some(messages) = try_parse_ai_sdk_for_import(data) {
         return messages;
     }
 
-    if is_role_message_array(data) {
-        return try_parse_mixed_role_messages_for_import(data).unwrap_or_default();
+    if is_role_message_array(data)
+        || (import.options.preserve_unsupported
+            && data
+                .array()
+                .is_some_and(|mut items| items.any(|item| opaque_item_kind(&item).is_some())))
+    {
+        return try_parse_mixed_messages_for_import(data, import).unwrap_or_default();
     }
 
-    if let Some(messages) = try_choices_array_parsing(data) {
+    if let Some(messages) = try_choices_array_parsing(data, import) {
         return messages;
     }
 
@@ -67,45 +130,56 @@ fn try_converting_to_messages(data: &Value) -> Vec<Message> {
         return messages;
     }
 
-    // Cheap check to see if a value looks like it might contain messages.
-    // Returns early to avoid expensive deserialization attempts on non-message data.
-    let has_message_structure = match data {
-        // Check if it's an array where any element has "role" or nested "message.role".
-        Value::Array(arr) => arr.iter().any(|item| match item {
-            Value::Object(obj) => {
-                if obj.contains_key("role") {
-                    return true;
-                }
-                if let Some(Value::Object(msg)) = obj.get("message") {
-                    if msg.contains_key("role") {
-                        return true;
-                    }
-                }
-                false
-            }
-            _ => false,
-        }),
-        // Check if it's an object with "role" field (single message)
-        Value::Object(obj) => obj.contains_key("role"),
-        _ => false,
+    let has_message_structure = if let Some(mut items) = data.array() {
+        items.any(|item| {
+            item.kind() == InputKind::Object
+                && item.parse::<LegacyMessageCompat>().is_some_and(|item| {
+                    item.role.is_present()
+                        || item.message.as_ref().is_some_and(|message| {
+                            message
+                                .parse::<LegacyMessageCompat>()
+                                .is_some_and(|message| message.role.is_present())
+                        })
+                })
+        })
+    } else {
+        data.kind() == InputKind::Object
+            && data
+                .parse::<LegacyMessageCompat>()
+                .is_some_and(|item| item.role.is_present())
     };
 
-    // Early bailout: if data doesn't have message structure, skip expensive deserializations
     if !has_message_structure {
-        // Still try nested object search (for wrapped messages like {messages: [...]})
-        if let Value::Object(obj) = data {
-            for key in [
-                "messages", "prompt", "input", "output", "choices", "result", "response",
-            ] {
-                if let Some(nested) = obj.get(key) {
-                    let nested_messages = try_converting_to_messages(nested);
-                    if !nested_messages.is_empty() {
-                        return nested_messages;
-                    }
+        let wrapped = (data.kind() == InputKind::Object)
+            .then(|| data.parse::<NestedMessagesCompat>())
+            .flatten();
+        if let Some(wrapped) = wrapped {
+            for nested in [
+                wrapped.messages,
+                wrapped.prompt,
+                wrapped.input,
+                wrapped.output,
+                wrapped.choices,
+                wrapped.result,
+                wrapped.response,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let messages = try_converting_to_messages(&nested, import);
+                if !messages.is_empty() {
+                    return messages;
                 }
             }
         }
         return Vec::new();
+    }
+
+    let materialized = data.to_value();
+    let data = materialized.as_ref();
+
+    if let Some(messages) = try_parse_mixed_messages_for_import(data, import) {
+        return messages;
     }
 
     // If data is a single message object (not an array), wrap it in an array for parsing
@@ -126,61 +200,80 @@ fn try_converting_to_messages(data: &Value) -> Vec<Message> {
     #[cfg(feature = "openai")]
     {
         if let Ok(provider_messages) =
-            serde_json::from_value::<Vec<ChatCompletionRequestMessageExt>>(data_to_parse.clone())
-        {
-            if let Ok(messages) = <Vec<Message> as TryFromLLM<
+            Vec::<ChatCompletionRequestMessageExt>::deserialize(data_to_parse)
+            && let Ok(messages) = <Vec<Message> as TryFromLLM<
                 Vec<ChatCompletionRequestMessageExt>,
             >>::try_from(provider_messages)
-            {
-                if !messages.is_empty() {
-                    return messages;
-                }
-            }
+            && !messages.is_empty()
+        {
+            return messages;
         }
     }
 
     // Try Anthropic format (including role-based system/developer messages).
     #[cfg(feature = "anthropic")]
     {
-        if let Some(anthropic_messages) = try_anthropic_or_system_messages(data_to_parse) {
-            if !anthropic_messages.is_empty() {
-                return anthropic_messages;
-            }
+        if let Some(anthropic_messages) = try_anthropic_or_system_messages(data_to_parse)
+            && !anthropic_messages.is_empty()
+        {
+            return anthropic_messages;
         }
     }
 
     // Try lenient parsing for non-standard message formats
-    if let Some(lenient_messages) = try_lenient_message_parsing(data_to_parse) {
-        if !lenient_messages.is_empty() {
-            return lenient_messages;
-        }
+    if let Some(lenient_messages) = try_lenient_message_parsing(data_to_parse)
+        && !lenient_messages.is_empty()
+    {
+        return lenient_messages;
     }
 
     // Try parsing as choices array (Chat Completions response format)
     // This handles [{"finish_reason": "stop", "message": {"role": "assistant", ...}}]
-    if let Some(choices_messages) = try_choices_array_parsing(data_to_parse) {
-        if !choices_messages.is_empty() {
-            return choices_messages;
-        }
+    if let Some(choices_messages) = try_choices_array_parsing(data_to_parse, import)
+        && !choices_messages.is_empty()
+    {
+        return choices_messages;
     }
 
     Vec::new()
 }
 
-fn is_role_message_array(data: &Value) -> bool {
-    let Value::Array(items) = data else {
-        return false;
-    };
-
-    !items.is_empty()
-        && items.iter().all(|item| match item {
-            Value::Object(obj) => matches!(obj.get("role"), Some(Value::String(_))),
-            _ => false,
-        })
+#[derive(Deserialize)]
+struct RoleMessageCompat {
+    #[serde(rename = "role")]
+    _role: String,
 }
 
-fn provider_parsers_for_import() -> Vec<MessageParser> {
-    vec![
+#[derive(Deserialize)]
+struct LegacyMessageCompat {
+    #[serde(default)]
+    role: Field<serde::de::IgnoredAny>,
+    #[serde(default)]
+    message: Field<Value>,
+}
+
+#[derive(Deserialize)]
+struct NestedMessagesCompat {
+    messages: Option<Value>,
+    prompt: Option<Value>,
+    input: Option<Value>,
+    output: Option<Value>,
+    choices: Option<Value>,
+    result: Option<Value>,
+    response: Option<Value>,
+}
+
+fn is_role_message_array(data: &impl ImportValue) -> bool {
+    data.array().is_some_and(|mut items| {
+        items.len() > 0
+            && items.all(|item| {
+                item.kind() == InputKind::Object && item.parse::<RoleMessageCompat>().is_some()
+            })
+    })
+}
+
+fn provider_parsers_for_import<'a, V: ImportValue + 'a>() -> &'a [MessageParser<V>] {
+    &[
         #[cfg(feature = "openai")]
         try_parse_openai_for_import,
         #[cfg(feature = "anthropic")]
@@ -188,73 +281,162 @@ fn provider_parsers_for_import() -> Vec<MessageParser> {
         #[cfg(feature = "google")]
         try_parse_google_for_import,
         #[cfg(feature = "bedrock")]
+        bedrock::try_parse_bedrock_trace_for_import,
+        #[cfg(feature = "bedrock")]
         try_parse_bedrock_for_import,
     ]
 }
 
-fn try_parse_mixed_role_messages_for_import(data: &Value) -> Option<Vec<Message>> {
-    let items = data.as_array()?;
+fn try_parse_mixed_messages_for_import(
+    data: &impl ImportValue,
+    import: &mut MessageImport,
+) -> Option<Vec<Message>> {
+    let items = data.array()?;
     let provider_parsers = provider_parsers_for_import();
+    let wrapped_provider_parsers = provider_parsers_for_import::<Value>();
     let mut messages = Vec::new();
+    let errors_before = import.errors.len();
 
-    for item in items {
-        // Native Anthropic thinking blocks must use the canonical parser so adjacent text
-        // metadata survives. Keep the existing parser order for every other role message.
-        #[cfg(feature = "anthropic")]
-        let mut parsed_messages = try_parse_anthropic_for_import(item)
-            .or_else(|| {
-                let wrapped_item = Value::Array(vec![item.clone()]);
-                try_parse_anthropic_for_import(&wrapped_item)
-            })
-            .filter(|messages| {
-                messages.iter().any(|message| {
-                    matches!(
-                        message,
-                        Message::Assistant {
-                            content: AssistantContent::Array(parts),
-                            ..
-                        } if parts.iter().any(|part| {
-                            matches!(part, AssistantContentPart::Reasoning { .. })
-                        })
-                    )
-                })
-            });
-        #[cfg(not(feature = "anthropic"))]
-        let mut parsed_messages = None;
-
-        #[cfg(feature = "openai")]
-        if parsed_messages.is_none() {
-            parsed_messages =
-                try_parse_reasoning_assistant_message(item).map(|message| vec![message]);
-        }
-
-        if parsed_messages.is_none() {
-            parsed_messages = try_parsers_in_order(item, &provider_parsers).or_else(|| {
-                let wrapped_item = Value::Array(vec![item.clone()]);
-                try_parsers_in_order(&wrapped_item, &provider_parsers)
-            });
-        }
-
-        if parsed_messages.is_none() {
-            parsed_messages = parse_lenient_message_item(item).map(|message| vec![message]);
-        }
-
-        if let Some(mut parsed_messages) = parsed_messages {
-            messages.append(&mut parsed_messages);
-        }
+    for (index, item) in items.enumerate() {
+        messages.extend(import_mixed_message_item(
+            &item,
+            index,
+            import,
+            provider_parsers,
+            wrapped_provider_parsers,
+        ));
     }
 
-    if messages.is_empty() {
+    if import.errors.len() != errors_before && !import.options.preserve_unsupported {
+        Some(Vec::new())
+    } else if messages.is_empty() {
         None
     } else {
         Some(messages)
     }
 }
 
-fn try_parse_provider_messages_for_import(data: &Value) -> Option<Vec<Message>> {
-    let provider_parsers = provider_parsers_for_import();
+/// Imports one role-bearing item using the mixed role-array parser.
+///
+/// Concatenating per-item results matches sequence import through
+/// [`import_messages_from_values`] or [`import_messages_from_spans`] when every
+/// array item has a string `role`. This uses `preserve_unsupported: true` behavior:
+/// unsupported items yield no messages while supported items are retained.
+/// With [`import_span_with_options`] and `preserve_unsupported: false`, one
+/// unsupported item rejects the whole array instead.
+pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
+    let mut import = MessageImport {
+        options: ImportOptions {
+            preserve_unsupported: true,
+        },
+        discard_opaque: true,
+        ..Default::default()
+    };
+    import_mixed_message_item(
+        data,
+        0,
+        &mut import,
+        provider_parsers_for_import(),
+        provider_parsers_for_import::<Value>(),
+    )
+}
 
-    try_parsers_in_order(data, &provider_parsers)
+fn import_mixed_message_item<V: ImportValue>(
+    item: &V,
+    index: usize,
+    import: &mut MessageImport,
+    provider_parsers: &[MessageParser<V>],
+    wrapped_provider_parsers: &[MessageParser<Value>],
+) -> Vec<Message> {
+    let kind = if import.options.preserve_unsupported {
+        opaque_item_kind(item)
+    } else {
+        None
+    };
+    if kind.is_some() {
+        if !import.discard_opaque {
+            import.opaque.push(OpaqueItem {
+                index: Some(index),
+                value: item.to_value().into_owned(),
+                kind,
+                is_metadata: false,
+            });
+        }
+        return Vec::new();
+    }
+    // Native Anthropic thinking blocks must use the canonical parser so adjacent text
+    // metadata survives. Keep the existing parser order for every other role message.
+    #[cfg(feature = "anthropic")]
+    let mut parsed_messages = try_parse_anthropic_for_import(item).filter(|messages| {
+        messages.iter().any(|message| {
+            matches!(
+                message,
+                Message::Assistant {
+                    content: AssistantContent::Array(parts),
+                    ..
+                } if parts.iter().any(|part| {
+                    matches!(part, AssistantContentPart::Reasoning { .. })
+                })
+            )
+        })
+    });
+    #[cfg(not(feature = "anthropic"))]
+    let mut parsed_messages = None;
+
+    #[cfg(feature = "openai")]
+    if parsed_messages.is_none() {
+        parsed_messages = try_parse_reasoning_assistant_message(item).map(|message| vec![message]);
+    }
+
+    if parsed_messages.is_none() {
+        parsed_messages = try_parsers_in_order(item, provider_parsers).or_else(|| {
+            let wrapped_item = Value::Array(vec![item.to_value().into_owned()]);
+            try_parsers_in_order(&wrapped_item, wrapped_provider_parsers)
+        });
+    }
+
+    if parsed_messages.is_none() {
+        parsed_messages = parse_lenient_message_item(item).map(|message| vec![message]);
+    }
+
+    #[cfg(feature = "openai")]
+    if parsed_messages.is_none()
+        && import.options.preserve_unsupported
+        && let Some((messages, warning)) = try_parse_responses_with_opaque_metadata_for_import(item)
+    {
+        parsed_messages = Some(messages);
+        import
+            .warnings
+            .push(format!("Message item {index}: {warning}"));
+        if !import.discard_opaque {
+            import.opaque.push(OpaqueItem {
+                index: Some(index),
+                value: item.to_value().into_owned(),
+                kind: None,
+                is_metadata: true,
+            });
+        }
+    }
+
+    let Some(parsed_messages) = parsed_messages else {
+        import
+            .errors
+            .push(format!("Unsupported message item at index {index}"));
+        if import.options.preserve_unsupported && !import.discard_opaque {
+            import.opaque.push(OpaqueItem {
+                index: Some(index),
+                value: item.to_value().into_owned(),
+                kind: None,
+                is_metadata: false,
+            });
+        }
+        return Vec::new();
+    };
+    parsed_messages
+}
+
+fn try_parse_provider_messages_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
+    try_parsers_in_order(data, provider_parsers_for_import())
 }
 
 #[cfg(feature = "anthropic")]
@@ -295,7 +477,7 @@ fn try_parse_anthropic_or_system_message(item: AnthropicOrSystemMessage) -> Opti
 
 #[cfg(feature = "anthropic")]
 fn try_anthropic_or_system_messages(data: &Value) -> Option<Vec<Message>> {
-    let items: Vec<AnthropicOrSystemMessage> = serde_json::from_value(data.clone()).ok()?;
+    let items = Vec::<AnthropicOrSystemMessage>::deserialize(data).ok()?;
     if items.is_empty() {
         return None;
     }
@@ -333,6 +515,76 @@ struct LenientToolMessageCompat {
 enum LenientTextContentPartCompat {
     #[serde(rename = "text", alias = "input_text", alias = "output_text")]
     Text { text: String },
+}
+
+#[cfg(feature = "openai")]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AttachmentImageCompat {
+    Responses {
+        #[serde(alias = "image")]
+        image_url: ImageAttachment,
+        #[serde(flatten)]
+        part: openai::InputContent,
+    },
+    ChatCompletions {
+        image_url: AttachmentImageUrlCompat,
+        #[serde(flatten)]
+        part: openai::ChatCompletionRequestMessageContentPart,
+    },
+}
+
+#[cfg(feature = "openai")]
+#[derive(Deserialize)]
+struct AttachmentImageUrlCompat {
+    url: ImageAttachment,
+    detail: Option<openai::Detail>,
+}
+
+#[cfg(feature = "openai")]
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type")]
+enum ImageAttachment {
+    #[serde(rename = "braintrust_attachment")]
+    Braintrust {
+        key: String,
+        filename: String,
+        content_type: String,
+    },
+}
+
+#[cfg(feature = "openai")]
+fn try_parse_attachment_image(item: &Value) -> Option<UserContentPart> {
+    let (image_url, detail) = match AttachmentImageCompat::deserialize(item).ok()? {
+        AttachmentImageCompat::Responses { image_url, part }
+            if part.input_content_type == openai::InputItemContentListType::InputImage
+                && part.prompt_cache_breakpoint.is_none() =>
+        {
+            (
+                image_url,
+                part.detail.map(|detail| serde_json::json!(detail)),
+            )
+        }
+        AttachmentImageCompat::ChatCompletions { image_url, part }
+            if part.content_part_type == openai::PurpleType::ImageUrl
+                && part.prompt_cache_breakpoint.is_none() =>
+        {
+            (
+                image_url.url,
+                image_url.detail.map(|detail| serde_json::json!(detail)),
+            )
+        }
+        _ => return None,
+    };
+    let ImageAttachment::Braintrust { content_type, .. } = &image_url;
+    let provider_options = detail.map(|detail| crate::universal::message::ProviderOptions {
+        options: [("detail".to_string(), detail)].into_iter().collect(),
+    });
+    Some(UserContentPart::Image {
+        image: serde_json::to_value(&image_url).ok()?,
+        media_type: Some(content_type.clone()),
+        provider_options,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -396,13 +648,13 @@ enum ReasoningAssistantRole {
 }
 
 #[cfg(feature = "openai")]
-fn try_parse_reasoning_assistant_message(item: &Value) -> Option<Message> {
+fn try_parse_reasoning_assistant_message(item: &impl ImportValue) -> Option<Message> {
     let ReasoningAssistantMessageCompat {
         _role: _,
         content,
         tool_calls,
         reasoning_signature,
-    } = serde_json::from_value(item.clone()).ok()?;
+    } = item.parse::<ReasoningAssistantMessageCompat>()?;
 
     if !content.iter().any(|part| {
         matches!(
@@ -422,10 +674,9 @@ fn try_parse_reasoning_assistant_message(item: &Value) -> Option<Message> {
         if let AssistantContentPart::Reasoning {
             encrypted_content, ..
         } = content_part
+            && encrypted_content.is_none()
         {
-            if encrypted_content.is_none() {
-                *encrypted_content = reasoning_signature.clone();
-            }
+            *encrypted_content = reasoning_signature.clone();
         }
     }
     content_parts.extend(assistant_content_parts_from_openai_tool_calls(
@@ -453,36 +704,50 @@ enum LenientToolContentPartCompat {
     },
 }
 
-fn parse_lenient_message_item(item: &Value) -> Option<Message> {
-    let obj = item.as_object()?;
-    let role_str = obj.get("role")?.as_str()?;
-    let content_value = obj.get("content")?;
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LenientMessageRole {
+    User,
+    System,
+    Developer,
+    Assistant,
+    Tool,
+}
 
-    match role_str {
-        "user" => Some(Message::User {
+#[derive(Deserialize)]
+struct LenientMessageCompat {
+    role: LenientMessageRole,
+    content: Value,
+}
+
+fn parse_lenient_message_item(item: &impl ImportValue) -> Option<Message> {
+    let parsed = item.parse::<LenientMessageCompat>()?;
+    let content_value = &parsed.content;
+
+    match parsed.role {
+        LenientMessageRole::User => Some(Message::User {
             content: parse_user_content(content_value)?,
         }),
-        "system" => Some(Message::System {
+        LenientMessageRole::System => Some(Message::System {
             content: parse_user_content(content_value)?,
         }),
-        "developer" => Some(Message::Developer {
+        LenientMessageRole::Developer => Some(Message::Developer {
             content: parse_user_content(content_value)?,
         }),
-        "assistant" => Some(Message::Assistant {
+        LenientMessageRole::Assistant => Some(Message::Assistant {
             content: parse_assistant_content(content_value)?,
             id: None,
         }),
-        "tool" => parse_lenient_tool_message(item, content_value),
-        _ => None,
+        LenientMessageRole::Tool => parse_lenient_tool_message(item, content_value),
     }
 }
 
-fn parse_lenient_tool_message(item: &Value, content_value: &Value) -> Option<Message> {
+fn parse_lenient_tool_message(item: &impl ImportValue, content_value: &Value) -> Option<Message> {
     if let Some(content) = parse_tool_content(content_value) {
         return Some(Message::Tool { content });
     }
 
-    let parsed = LenientToolMessageCompat::deserialize(item).ok()?;
+    let parsed = item.parse::<LenientToolMessageCompat>()?;
     let tool_call_id = parsed.tool_call_id?;
     let tool_name = parsed.name.unwrap_or_default();
 
@@ -524,7 +789,7 @@ fn try_lenient_message_parsing(data: &Value) -> Option<Vec<Message>> {
 }
 
 fn try_parse_lenient_text_content_part(item: &Value) -> Option<TextContentPart> {
-    match serde_json::from_value::<LenientTextContentPartCompat>(item.clone()).ok()? {
+    match LenientTextContentPartCompat::deserialize(item).ok()? {
         LenientTextContentPartCompat::Text { text } => Some(TextContentPart {
             text,
             encrypted_content: None,
@@ -537,7 +802,7 @@ fn try_parse_lenient_text_content_part(item: &Value) -> Option<TextContentPart> 
 fn parse_tool_call_arguments(value: Option<Value>) -> Option<ToolCallArguments> {
     match value {
         Some(raw) => {
-            if let Ok(arguments) = serde_json::from_value::<ToolCallArguments>(raw.clone()) {
+            if let Ok(arguments) = ToolCallArguments::deserialize(&raw) {
                 return Some(arguments);
             }
 
@@ -554,7 +819,7 @@ fn parse_tool_call_arguments(value: Option<Value>) -> Option<ToolCallArguments> 
 }
 
 fn try_parse_lenient_assistant_content_part(item: &Value) -> Option<AssistantContentPart> {
-    let part = serde_json::from_value::<LenientAssistantContentPartCompat>(item.clone()).ok()?;
+    let part = LenientAssistantContentPartCompat::deserialize(item).ok()?;
     parse_lenient_assistant_content_part(part)
 }
 
@@ -615,7 +880,7 @@ fn parse_lenient_assistant_content_part(
 }
 
 fn try_parse_lenient_tool_content_part(item: &Value) -> Option<ToolContentPart> {
-    match serde_json::from_value::<LenientToolContentPartCompat>(item.clone()).ok()? {
+    match LenientToolContentPartCompat::deserialize(item).ok()? {
         LenientToolContentPartCompat::ToolResult {
             tool_call_id,
             tool_name,
@@ -636,11 +901,29 @@ fn parse_user_content(value: &Value) -> Option<UserContent> {
     match value {
         Value::String(s) => Some(UserContent::String(s.clone())),
         Value::Array(arr) => {
-            let parts: Vec<UserContentPart> = arr
-                .iter()
-                .filter_map(try_parse_lenient_text_content_part)
-                .map(UserContentPart::Text)
-                .collect();
+            let parts: Vec<UserContentPart> =
+                arr.iter()
+                    .map(|item| {
+                        #[cfg(feature = "openai")]
+                        {
+                            if let Some(image) = try_parse_attachment_image(item) {
+                                return Some(image);
+                            }
+                            if let Some(part) = openai::InputContent::deserialize(item)
+                                .ok()
+                                .and_then(|part| {
+                                    <UserContentPart as TryFromLLM<openai::InputContent>>::try_from(
+                                        part,
+                                    )
+                                    .ok()
+                                })
+                            {
+                                return Some(part);
+                            }
+                        }
+                        try_parse_lenient_text_content_part(item).map(UserContentPart::Text)
+                    })
+                    .collect::<Option<_>>()?;
             if parts.is_empty() {
                 None
             } else {
@@ -677,11 +960,7 @@ fn parse_tool_content(value: &Value) -> Option<ToolContent> {
                 .iter()
                 .filter_map(try_parse_lenient_tool_content_part)
                 .collect();
-            if parts.is_empty() {
-                None
-            } else {
-                Some(parts)
-            }
+            if parts.is_empty() { None } else { Some(parts) }
         }
         _ => None,
     }
@@ -691,91 +970,252 @@ fn parse_tool_content(value: &Value) -> Option<ToolContent> {
 ///
 /// This handles the output format: [{"finish_reason": "stop", "message": {"role": "assistant", ...}}]
 /// Extracts messages from the "message" field of each choice object.
-fn try_choices_array_parsing(data: &Value) -> Option<Vec<Message>> {
-    let arr = data.as_array()?;
+#[derive(Deserialize)]
+struct ChoiceMessageCompat {
+    #[serde(default)]
+    message: Field<Value>,
+    #[serde(default)]
+    finish_reason: Field<serde::de::IgnoredAny>,
+}
+
+fn try_choices_array_parsing(
+    data: &impl ImportValue,
+    import: &mut MessageImport,
+) -> Option<Vec<Message>> {
+    if data.kind() != InputKind::Array {
+        return None;
+    }
+    if !data.array()?.all(|item| item.kind() == InputKind::Object) {
+        return None;
+    }
+    let choices = data.parse::<Vec<ChoiceMessageCompat>>()?;
     let mut messages = Vec::new();
-
-    for item in arr {
-        let obj = item.as_object()?;
-
-        // Check if this looks like a choice object (has "message" or "finish_reason").
-        // We still validate each element here to ensure the entire array is a valid choices array.
-        if !obj.contains_key("message") && !obj.contains_key("finish_reason") {
-            return None; // Not a choices array
+    for choice in choices {
+        if !choice.message.is_present() && !choice.finish_reason.is_present() {
+            return None;
         }
-
-        // Extract the message from the choice
-        if let Some(message_value) = obj.get("message") {
-            // The message is a single object, wrap in array for try_converting_to_messages
-            let wrapped = Value::Array(vec![message_value.clone()]);
-            let nested_messages = try_converting_to_messages(&wrapped);
-            if nested_messages.is_empty() {
-                // If element has "message" but we couldn't parse it, this is malformed
+        if let Field::Present(message) = choice.message {
+            let wrapped = Value::Array(vec![message]);
+            let nested = try_converting_to_messages(&wrapped, import);
+            if nested.is_empty() {
                 return None;
-            } else {
-                messages.extend(nested_messages);
+            }
+            messages.extend(nested);
+        }
+    }
+    crate::import_parse::non_empty_messages(messages)
+}
+
+struct SpanMessages {
+    input: Vec<Message>,
+    output: Vec<Message>,
+    opaque_input: Vec<OpaqueItem>,
+    opaque_output: Vec<OpaqueItem>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn try_system_message_from_metadata(metadata: &impl ImportValue) -> Option<Message> {
+    #[cfg(feature = "openai")]
+    if let Some(message) = try_system_message_from_openai_metadata(metadata) {
+        return Some(message);
+    }
+    #[cfg(feature = "bedrock")]
+    if let Some(message) = bedrock::try_system_message_from_strands_metadata(metadata) {
+        return Some(message);
+    }
+    let _ = metadata;
+    None
+}
+
+/// Import a span's input and output messages, preserving their boundary and parse errors.
+///
+/// Both structured span imports and message-only imports use this conversion path to
+/// convert provider messages into the Lingua format. Best-effort imports also retain
+/// unsupported items separately, without treating them as conversational messages,
+/// and report warnings when imported messages omit provider metadata.
+fn import_span_messages(
+    input: Option<Value>,
+    output: Option<Value>,
+    metadata: Option<&Value>,
+    expect_messages: bool,
+    options: ImportOptions,
+) -> SpanMessages {
+    let mut import = MessageImport {
+        options,
+        ..Default::default()
+    };
+    let nonempty = |value: &Value| match value {
+        Value::Null => false,
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    };
+    let parse = |value: Value, field: &str, import: &mut MessageImport| {
+        let kind = if options.preserve_unsupported {
+            opaque_item_kind(&value)
+        } else {
+            None
+        };
+        if kind.is_some() {
+            import.opaque.push(OpaqueItem {
+                index: None,
+                value,
+                kind,
+                is_metadata: false,
+            });
+            return Vec::new();
+        }
+        let errors_before = import.errors.len();
+        let warnings_before = import.warnings.len();
+        let messages = try_converting_to_messages(&value, import);
+        if messages.is_empty() && import.opaque.is_empty() {
+            if expect_messages && import.errors.len() == errors_before {
+                import
+                    .errors
+                    .push(format!("Unsupported {field} message format"));
+            }
+            if options.preserve_unsupported {
+                import.opaque.push(OpaqueItem {
+                    index: None,
+                    value,
+                    kind: None,
+                    is_metadata: false,
+                });
             }
         }
+        if options.preserve_unsupported && !import.opaque.is_empty() {
+            import.warnings.extend(import.errors.drain(errors_before..));
+        }
+        for warning in &mut import.warnings[warnings_before..] {
+            *warning = format!("{field}: {warning}");
+        }
+        messages
+    };
+    let mut input = match input.filter(nonempty) {
+        Some(Value::String(text)) => vec![Message::User {
+            content: UserContent::String(text),
+        }],
+        Some(input) => parse(input, "input", &mut import),
+        None => Vec::new(),
+    };
+    let opaque_input = std::mem::take(&mut import.opaque);
+    let output = match output.filter(nonempty) {
+        Some(Value::String(text)) if !text.is_empty() => vec![Message::Assistant {
+            content: AssistantContent::String(text),
+            id: None,
+        }],
+        Some(Value::String(_)) => Vec::new(),
+        Some(output) => parse(output, "output", &mut import),
+        None => Vec::new(),
+    };
+    if let Some(message) = metadata.and_then(try_system_message_from_metadata)
+        && !input
+            .iter()
+            .any(|message| matches!(message, Message::System { .. }))
+    {
+        input.insert(0, message);
     }
+    SpanMessages {
+        input,
+        output,
+        opaque_input,
+        opaque_output: import.opaque,
+        errors: import.errors,
+        warnings: import.warnings,
+    }
+}
 
-    if messages.is_empty() {
-        None
-    } else {
-        Some(messages)
+/// Import owned messages from caller-provided values, discarding unsupported payloads.
+///
+/// Metadata can be omitted with `None`. Use [`import_messages_from_values_with_metadata`]
+/// to deserialize metadata through a caller-provided [`ImportValue`] implementation.
+pub fn import_messages_from_values<I: ImportValue, O: ImportValue>(
+    input: &I,
+    output: &O,
+    metadata: Option<&Value>,
+) -> Vec<Message> {
+    import_messages_from_values_with_metadata(input, output, metadata)
+}
+
+/// Import owned messages and metadata through caller-provided deserializers.
+///
+/// Unrecognized values, including strings that fail deserialization, are omitted.
+/// Returned messages do not borrow from the inputs; their storage can be released
+/// after import. Unsupported payloads and parse diagnostics are discarded.
+pub fn import_messages_from_values_with_metadata<I: ImportValue, O: ImportValue, M: ImportValue>(
+    input: &I,
+    output: &O,
+    metadata: Option<&M>,
+) -> Vec<Message> {
+    let mut import = MessageImport {
+        options: ImportOptions {
+            preserve_unsupported: true,
+        },
+        discard_opaque: true,
+        ..Default::default()
+    };
+    fn parse(value: &impl ImportValue, import: &mut MessageImport) -> Vec<Message> {
+        if value.array().is_some_and(|items| items.len() == 0) || opaque_item_kind(value).is_some()
+        {
+            return Vec::new();
+        }
+        try_converting_to_messages(value, import)
     }
+    let mut input = if input.kind() == InputKind::String {
+        match input.parse::<String>() {
+            Some(text) => vec![Message::User {
+                content: UserContent::String(text),
+            }],
+            None => Vec::new(),
+        }
+    } else {
+        parse(input, &mut import)
+    };
+    if let Some(message) = metadata.and_then(try_system_message_from_metadata)
+        && !input
+            .iter()
+            .any(|message| matches!(message, Message::System { .. }))
+    {
+        input.insert(0, message);
+    }
+    let output = if output.kind() == InputKind::String {
+        match output.parse::<String>() {
+            Some(text) if !text.is_empty() => vec![Message::Assistant {
+                content: AssistantContent::String(text),
+                id: None,
+            }],
+            _ => Vec::new(),
+        }
+    } else {
+        parse(output, &mut import)
+    };
+    input.extend(output);
+    input
 }
 
 /// Import messages from a list of spans
 ///
 /// This function processes spans and extracts messages from their input/output fields,
 /// attempting to convert them from various provider formats to the lingua format.
+/// Recognized messages are retained even when adjacent items are unsupported. Use
+/// `import_span_with_options` to also retain unsupported data and diagnostics.
 pub fn import_messages_from_spans(spans: Vec<Span>) -> Vec<Message> {
-    let mut messages = Vec::new();
-
-    for mut span in spans {
-        let mut span_messages = Vec::new();
-
-        match span.input.take() {
-            Some(Value::String(input_text)) => {
-                span_messages.push(Message::User {
-                    content: UserContent::String(input_text),
-                });
-            }
-            Some(input) => {
-                span_messages.extend(try_converting_to_messages(&input));
-            }
-            None => {}
-        }
-
-        #[cfg(feature = "openai")]
-        if let Some(metadata) = span.other.get("metadata") {
-            if let Some(system_message) = try_system_message_from_openai_metadata(metadata) {
-                let has_system_message = span_messages
-                    .iter()
-                    .any(|message| matches!(message, Message::System { .. }));
-                if !has_system_message {
-                    span_messages.insert(0, system_message);
-                }
-            }
-        }
-
-        messages.extend(span_messages);
-
-        match span.output.take() {
-            Some(Value::String(output_text)) if !output_text.is_empty() => {
-                messages.push(Message::Assistant {
-                    content: AssistantContent::String(output_text),
-                    id: None,
-                });
-            }
-            Some(output) => {
-                messages.extend(try_converting_to_messages(&output));
-            }
-            None => {}
-        }
-    }
-
-    messages
+    spans
+        .into_iter()
+        .flat_map(|span| {
+            let messages = import_span_messages(
+                span.input,
+                span.output,
+                span.other.get("metadata"),
+                true,
+                ImportOptions {
+                    preserve_unsupported: true,
+                },
+            );
+            messages.input.into_iter().chain(messages.output)
+        })
+        .collect()
 }
 
 /// Import and deduplicate messages from spans in a single operation
@@ -788,8 +1228,128 @@ pub fn import_and_deduplicate_messages(spans: Vec<Span>) -> Vec<Message> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn imported_span_accepts_integral_float_metrics() {
+        let span: Span = serde_json::from_str(
+            r#"{
+                "created": "2026-10-27T18:25:56.948Z",
+                "metrics": {
+                    "start": 1793125556.941876,
+                    "end": 1793125562.4392064,
+                    "prompt_tokens": 46696.0,
+                    "completion_tokens": 286.0,
+                    "prompt_cached_tokens": 46030.0,
+                    "prompt_cache_creation_tokens": 663.0,
+                    "completion_reasoning_tokens": 77.0,
+                    "tokens": 46982.0
+                },
+                "span_attributes": {"type": "llm", "name": "LLM"},
+                "input": [{"role": "user", "content": "Hello"}],
+                "output": [{"role": "assistant", "content": "Hi"}]
+            }"#,
+        )
+        .unwrap();
+        let imported = import_span(span).unwrap();
+        assert_eq!(
+            imported.header.start.unwrap().timestamp_micros(),
+            1793125556941876
+        );
+        assert_eq!(
+            imported.header.end.unwrap().timestamp_micros(),
+            1793125562439206
+        );
+        let usage = imported.usage.unwrap();
+        assert_eq!(usage.prompt_tokens, Some(46696));
+        assert_eq!(usage.completion_tokens, Some(286));
+        assert_eq!(usage.prompt_cached_tokens, Some(46030));
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(663));
+        assert_eq!(usage.completion_reasoning_tokens, Some(77));
+        assert_eq!(usage.total_tokens, Some(46982));
+        assert_eq!(imported.input.len(), 1);
+        assert_eq!(imported.output.len(), 1);
+        assert!(imported.errors.is_empty());
+    }
+
+    #[test]
+    fn imported_span_rejects_fractional_token_counts() {
+        for field in ["tokens", "prompt_tokens", "completion_tokens"] {
+            let span: Span =
+                serde_json::from_str(&format!("{{\"metrics\":{{\"{field}\":1.5}}}}")).unwrap();
+            let error = import_span(span).unwrap_err();
+            assert!(
+                error.starts_with("Invalid span fields:"),
+                "{field}: {error}"
+            );
+            assert!(error.contains("expected an integer"), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn invalid_tool_call_metadata_preserves_valid_hints() {
+        let spans: Vec<Span> = serde_json::from_str(include_str!(
+            "import/fixtures/invalid-tool-call-metadata.json"
+        ))
+        .unwrap();
+        let imported: Vec<_> = spans
+            .into_iter()
+            .map(|span| import_span(span).unwrap())
+            .collect();
+        for span in &imported {
+            assert_eq!(span.header.turn.as_deref(), Some("turn"));
+            assert_eq!(span.header.model.as_deref(), Some("example-model"));
+            assert_eq!(span.errors.len(), 1);
+            assert!(span.errors[0].starts_with("Invalid metadata.tool_call_id:"));
+        }
+        let compaction = imported[0].header.compaction.as_ref().unwrap();
+        assert_eq!(compaction.id, "compact");
+        assert_eq!(compaction.replaced_message_count, Some(2));
+        let tool = imported[1].tool_result.as_ref().unwrap();
+        assert!(tool.content.is_none());
+        assert_eq!(
+            tool.output,
+            Some(Value::String("Found a record".to_string()))
+        );
+    }
+
+    #[test]
+    fn imported_spans_preserve_history_and_input_output_boundaries() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            spans: Vec<Span>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "trajectory/fixtures/responses-tool-cycle.json"
+        ))
+        .unwrap();
+        let imported = fixture
+            .spans
+            .into_iter()
+            .map(import_span)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let final_span = imported
+            .iter()
+            .find(|span| span.header.id.as_deref() == Some("final"))
+            .unwrap();
+        assert!(matches!(
+            final_span.input.as_slice(),
+            [
+                Message::AdditionalTools { .. },
+                Message::Developer { .. },
+                Message::User { .. },
+                Message::Assistant { .. },
+                Message::Tool { .. }
+            ]
+        ));
+        assert!(matches!(
+            final_span.output.as_slice(),
+            [Message::Assistant { .. }]
+        ));
+        assert!(final_span.errors.is_empty());
+    }
+
     fn import_assistant_parts(input: Value) -> Vec<AssistantContentPart> {
-        let messages = try_converting_to_messages(&input);
+        let messages = try_converting_to_messages(&input, &mut MessageImport::default());
         assert_eq!(messages.len(), 1);
 
         let Message::Assistant {

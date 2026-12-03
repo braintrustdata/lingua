@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use braintrust_llm_router::{
-    api_key_auth, clear_override_client, create_provider, set_override_client, ClientHeaders,
-    ModelSpec, ProviderFormat,
+    ClientHeaders, ModelSpec, ProviderFormat, api_key_auth, clear_override_client, create_provider,
+    set_override_client,
 };
 use bytes::Bytes;
 use futures::StreamExt;
@@ -146,11 +146,7 @@ async fn saladcloud_factory_preserves_template_precedence() {
 async fn factory_respects_existing_provider_defaults() {
     for (kind, expected_url) in [
         ("openai", "https://api.openai.com/v1/chat/completions"),
-        ("groq", "https://api.groq.com/openai/v1/chat/completions"),
-        (
-            "lepton",
-            "https://qwen3.6-35b-a3b.lepton.run/api/v1/chat/completions",
-        ),
+        ("meta", "https://api.meta.ai/v1/chat/completions"),
     ] {
         assert_endpoint(kind, None, None, expected_url).await;
     }

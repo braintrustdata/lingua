@@ -23,8 +23,12 @@ use crate::types::{PairResult, TestFilter, TransformResult, ValidationLevel};
 type PairResults = HashMap<(usize, usize), PairResult>;
 type AllResults = (PairResults, PairResults, PairResults);
 
-fn universal_request_to_value(req: &UniversalRequest) -> Value {
-    lingua::serde_json::to_value(normalize_request_for_comparison(req)).unwrap_or(Value::Null)
+fn universal_request_to_value(req: &UniversalRequest, same_provider: bool) -> Value {
+    let mut normalized = normalize_request_for_comparison(req);
+    if !same_provider {
+        normalized.params.extras.clear();
+    }
+    lingua::serde_json::to_value(normalized).unwrap_or(Value::Null)
 }
 
 fn universal_response_to_value(resp: &UniversalResponse) -> Value {
@@ -141,7 +145,7 @@ pub fn test_request_transformation(
     }
 
     target_adapter.apply_defaults(&mut expected_universal);
-    let expected_universal_value = universal_request_to_value(&expected_universal);
+    let same_provider = source_adapter.format() == target_adapter.format();
 
     let provider_value = match target_adapter.request_from_universal(&expected_universal) {
         Ok(v) => v,
@@ -173,6 +177,19 @@ pub fn test_request_transformation(
         }
     };
 
+    if !same_provider && target_adapter.format() == ProviderFormat::Responses {
+        let strict = expected_universal.params.responses_schema_strict();
+        if let Some(schema) = expected_universal
+            .params
+            .response_format
+            .as_mut()
+            .and_then(|format| format.json_schema.as_mut())
+        {
+            schema.strict = strict;
+        }
+    }
+    let expected_universal_value = universal_request_to_value(&expected_universal, same_provider);
+
     let transformed: Value = match lingua::serde_json::to_value(&provider_value) {
         Ok(v) => v,
         Err(e) => {
@@ -192,13 +209,11 @@ pub fn test_request_transformation(
             // of the comparison match. Formats like BedrockAnthropic, Google, and
             // Converse carry model in the URL path, not the payload body, so the
             // roundtripped universal would otherwise lose the model we injected above.
-            if source_adapter.format() == target_adapter.format()
-                && model.is_some()
-                && target_universal.model.is_none()
-            {
+            if same_provider && model.is_some() && target_universal.model.is_none() {
                 target_universal.model = model.map(String::from);
             }
-            let target_universal_value = universal_request_to_value(&target_universal);
+            let target_universal_value =
+                universal_request_to_value(&target_universal, same_provider);
             let context = CompareContext::for_request(source_adapter, target_adapter, test_case);
             let roundtrip_result = compare_values(
                 &expected_universal_value,
@@ -254,7 +269,7 @@ pub fn test_response_transformation(
                 error: Some(format!("Response payload not found: {}", filename)),
                 diff: None,
                 limitation_reason: None,
-            }
+            };
         }
     };
 
@@ -646,6 +661,8 @@ fn merge_universal_stream_chunks(
                 chunk.usage.clone(),
             )
             .with_served_service_tier(chunk.served_service_tier)
+            .with_served_speed(chunk.served_speed)
+            .with_inference_geo(chunk.inference_geo.clone())
         });
 
         if target.id.is_none() {
@@ -662,6 +679,12 @@ fn merge_universal_stream_chunks(
         }
         if target.served_service_tier.is_none() {
             target.served_service_tier = chunk.served_service_tier;
+        }
+        if target.served_speed.is_none() {
+            target.served_speed = chunk.served_speed;
+        }
+        if target.inference_geo.is_none() {
+            target.inference_geo = chunk.inference_geo;
         }
 
         for mut choice in chunk.choices {
@@ -1157,6 +1180,14 @@ impl<'a> CompareContext<'a> {
                     "Target provider does not support this served service tier".to_string(),
                 );
             }
+        }
+        if matches!(field, "served_speed" | "inference_geo")
+            && !matches!(
+                self.target,
+                "Anthropic" | "Bedrock Anthropic" | "Vertex Anthropic"
+            )
+        {
+            return Some("Target provider does not report inference speed or geo".to_string());
         }
         self.is_expected(field)
     }

@@ -56,19 +56,34 @@ pub struct GoogleSchemas {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
 pub struct GenerateContentRequest {
-    /// Optional. The name of the content [cached](https://ai.google.dev/gemini-api/docs/caching)
-    /// to use as context to serve the prediction. Format: `cachedContents/{cachedContent}`
+    /// Optional. The name of the content [cached](https://aistudio.google.com/docs/caching) to
+    /// use as context to serve the prediction. Format: `cachedContents/{cachedContent}`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
     /// Required. The content of the current conversation with the model. For single-turn
     /// queries, this is a single instance. For multi-turn queries like
-    /// [chat](https://ai.google.dev/gemini-api/docs/text-generation#chat), this is a repeated
-    /// field that contains the conversation history and the latest request.
+    /// [chat](https://aistudio.google.com/docs/text-generation#multi-turn-conversations), this
+    /// is a repeated field that contains the conversation history and the latest request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contents: Option<Vec<Content>>,
+    /// Optional. An opaque continuation token used to resume generation from a previous
+    /// `GenerateContent` or `StreamGenerateContent` response that stopped with `finish_reason`
+    /// set to `CONTINUATION`. Note that `contents` is mandatory and must identically replicate
+    /// the prompt and conversation history from the initial request when continuation token is
+    /// provided in a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_token: Option<String>,
     /// Optional. Configuration options for model generation and outputs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<GenerationConfig>,
+    /// Optional. Labels with user-defined metadata for the request. Optional. Labels must follow
+    /// standard unified Cloud label requirements: - Label keys must start with a letter. - Label
+    /// keys and values can be no longer than 63 characters (Unicode codepoints) and can only
+    /// contain lowercase letters, numeric characters, underscores, and dashes. - International
+    /// characters are allowed. Usage: - Safety identifiers from aggregators: Use the key
+    /// `safety_identifier` (e.g. `{"safety_identifier": "user_session_123"}`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<HashMap<String, String>>,
     /// Required. The name of the `Model` to use for generating the completion. Format:
     /// `models/{model}`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,10 +98,10 @@ pub struct GenerateContentRequest {
     /// for that category. Harm categories HARM_CATEGORY_HATE_SPEECH,
     /// HARM_CATEGORY_SEXUALLY_EXPLICIT, HARM_CATEGORY_DANGEROUS_CONTENT,
     /// HARM_CATEGORY_HARASSMENT, HARM_CATEGORY_CIVIC_INTEGRITY, HARM_CATEGORY_JAILBREAK are
-    /// supported. Refer to the [guide](https://ai.google.dev/gemini-api/docs/safety-settings)
-    /// for detailed information on available safety settings. Also refer to the [Safety
-    /// guidance](https://ai.google.dev/gemini-api/docs/safety-guidance) to learn how to
-    /// incorporate safety considerations in your AI applications.
+    /// supported. Refer to the [guide](https://aistudio.google.com/docs/safety-settings) for
+    /// detailed information on available safety settings. Also refer to the [Safety
+    /// guidance](https://aistudio.google.com/docs/safety-guidance) to learn how to incorporate
+    /// safety considerations in your AI applications.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
     /// Optional. The service tier of the request.
@@ -97,22 +112,22 @@ pub struct GenerateContentRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     /// Optional. Developer set [system
-    /// instruction(s)](https://ai.google.dev/gemini-api/docs/system-instructions). Currently,
-    /// text only.
+    /// instruction(s)](https://aistudio.google.com/docs/text-generation#system-instructions).
+    /// Currently, text only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_instruction: Option<Content>,
     /// Optional. Tool configuration for any `Tool` specified in the request. Refer to the
     /// [Function calling
-    /// guide](https://ai.google.dev/gemini-api/docs/function-calling#function_calling_mode) for
-    /// a usage example.
+    /// guide](https://aistudio.google.com/docs/function-calling#function_calling_modes) for a
+    /// usage example.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_config: Option<ToolConfig>,
     /// Optional. A list of `Tools` the `Model` may use to generate the next response. A `Tool`
     /// is a piece of code that enables the system to interact with external systems to perform
     /// an action, or set of actions, outside of knowledge and scope of the `Model`. Supported
     /// `Tool`s are `Function` and `code_execution`. Refer to the [Function
-    /// calling](https://ai.google.dev/gemini-api/docs/function-calling) and the [Code
-    /// execution](https://ai.google.dev/gemini-api/docs/code-execution) guides to learn more.
+    /// calling](https://aistudio.google.com/docs/function-calling) and the [Code
+    /// execution](https://aistudio.google.com/docs/code-execution) guides to learn more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
 }
@@ -122,8 +137,8 @@ pub struct GenerateContentRequest {
 /// containing multi-part data that contains the content of the message turn.
 ///
 /// Optional. Developer set [system
-/// instruction(s)](https://ai.google.dev/gemini-api/docs/system-instructions). Currently,
-/// text only.
+/// instruction(s)](https://aistudio.google.com/docs/text-generation#system-instructions).
+/// Currently, text only.
 ///
 /// Output only. Generated content returned from the model.
 ///
@@ -148,6 +163,10 @@ pub struct Content {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
 pub struct Part {
+    /// Optional. Audio (input or output) transcription. This is only set when this Part contains
+    /// audio data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_transcription: Option<AudioTranscription>,
     /// Result of executing the `ExecutableCode`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_execution_result: Option<CodeExecutionResult>,
@@ -169,6 +188,11 @@ pub struct Part {
     /// Inline media bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline_data: Option<Blob>,
+    /// Optional. How the model processes this part's media for understanding. Only meaningful
+    /// for video parts (`inline_data` or `file_data` with video mime). Non-video parts ignore
+    /// this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_processing: Option<MediaProcessing>,
     /// Optional. Media resolution for the input media.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<MediaResolution>,
@@ -179,6 +203,10 @@ pub struct Part {
     #[ts(type = "unknown")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_metadata: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Optional. Metadata applied to text parts to customize how they should be spoken or
+    /// synthesized, such as specifying speaker identity or speaking style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_metadata: Option<SpeechMetadata>,
     /// Inline text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -201,6 +229,44 @@ pub struct Part {
     /// presented in inline_data or file_data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_metadata: Option<VideoMetadata>,
+}
+
+/// Optional. Audio (input or output) transcription. This is only set when this Part contains
+/// audio data.
+///
+/// The transcription of an audio part. For multi-speaker audio, each speaker segment is a
+/// separate Part with its own AudioTranscription carrying the speaker_label.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "google/")]
+pub struct AudioTranscription {
+    /// Optional. A label identifying the speaker of this audio segment (e.g. "spk_1", "spk_2").
+    /// Present when diarization is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_label: Option<String>,
+    /// Required. The transcription text of this audio segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional. Detailed word-level transcriptions and timing details. Present when
+    /// word_timestamp is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<WordInfo>>,
+}
+
+/// Information about a single recognized word.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "google/")]
+pub struct WordInfo {
+    /// Optional. End offset in time of the word relative to the start of the audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_offset: Option<String>,
+    /// Optional. Start offset in time of the word relative to the start of the audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_offset: Option<String>,
+    /// Required. Transcript of the word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
 }
 
 /// Result of executing the `ExecutableCode`.
@@ -273,6 +339,11 @@ pub enum Language {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
 pub struct FileData {
+    /// Optional. Specifies the name used to refer to this file to the model (e.g.
+    /// "my_file.pdf"). Used as the file reference identifier when `verbalization_mode` is set to
+    /// `REFERENCE_ONLY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Required. URI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_uri: Option<String>,
@@ -329,8 +400,9 @@ pub struct FunctionResponse {
     /// "result", etc. In particular, if the function call failed to execute, the response can
     /// have an "error" key to return error details to the model. Multimedia can be included by
     /// using a subobject containing a single "$ref" key whose value is the
-    /// `inline_data.display_name` of a `FunctionResponsePart` holding the multimedia. See
-    /// https://ai.google.dev/gemini-api/docs/function-calling#multimodal.
+    /// `inline_data.display_name` or `file_data.display_name` of a `FunctionResponsePart`
+    /// holding the multimedia. See [Multimodal function
+    /// responses](https://aistudio.google.com/docs/function-calling#multimodal).
     #[ts(type = "unknown")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<serde_json::Map<String, serde_json::Value>>,
@@ -352,16 +424,47 @@ pub struct FunctionResponse {
 /// A datatype containing media that is part of a `FunctionResponse` message. A
 /// `FunctionResponsePart` consists of data which has an associated datatype. A
 /// `FunctionResponsePart` can only contain one of the accepted types in
-/// `FunctionResponsePart.data`. A `FunctionResponsePart` must have a fixed IANA MIME type
-/// identifying the type and subtype of the media if the `inline_data` field is filled with
-/// raw bytes.
+/// `FunctionResponsePart.data`. Media can be passed as raw bytes (`inline_data`) or by URI
+/// (`file_data`) with an IANA MIME type identifying the type and subtype of the media.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
 pub struct FunctionResponsePart {
+    /// URI based data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_data: Option<FunctionResponseFileData>,
     /// Inline media bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline_data: Option<FunctionResponseBlob>,
+    /// Optional. How the model processes this part's media for understanding. Only meaningful
+    /// for video parts (`inline_data` or `file_data` with video mime). Non-video parts ignore
+    /// this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_processing: Option<MediaProcessing>,
+}
+
+/// URI based data.
+///
+/// URI based data for function response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "google/")]
+pub struct FunctionResponseFileData {
+    /// Optional. Display name of the file. Used to provide a label or filename to distinguish
+    /// file data, and to reference the file from `FunctionResponse.response` (for example, via
+    /// `{"$ref": "DISPLAY_NAME"}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Required. URI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_uri: Option<String>,
+    /// The IANA standard MIME type of the source data. If an unsupported MIME type is provided,
+    /// an error will be returned. For a complete list of supported types, see [Multimodal
+    /// function responses](https://aistudio.google.com/docs/function-calling#multimodal) and
+    /// [Supported file
+    /// formats](https://aistudio.google.com/docs/file-input-methods#supported-content-types).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 /// Inline media bytes.
@@ -375,12 +478,30 @@ pub struct FunctionResponseBlob {
     /// Raw bytes for media formats.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
+    /// Optional. Display name of the blob. Used to provide a label or filename to distinguish
+    /// blobs, and to reference the blob from `FunctionResponse.response` (for example, via
+    /// `{"$ref": "DISPLAY_NAME"}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// The IANA standard MIME type of the source data. Examples: - image/png - image/jpeg If an
     /// unsupported MIME type is provided, an error will be returned. For a complete list of
     /// supported types, see [Supported file
-    /// formats](https://ai.google.dev/gemini-api/docs/prompting_with_media#supported_file_formats).
+    /// formats](https://aistudio.google.com/docs/file-input-methods#supported-content-types).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+}
+
+/// Optional. How the model processes this part's media for understanding. Only meaningful
+/// for video parts (`inline_data` or `file_data` with video mime). Non-video parts ignore
+/// this field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[ts(export_to = "google/")]
+pub enum MediaProcessing {
+    Agentic,
+    #[serde(rename = "MEDIA_PROCESSING_UNSPECIFIED")]
+    MediaProcessingUnspecified,
+    Static,
 }
 
 /// Optional. Specifies how the response should be scheduled in the conversation. Only
@@ -407,6 +528,11 @@ pub struct Blob {
     /// Raw bytes for media formats.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
+    /// Optional. Specifies the name used to refer to this blob to the model (e.g.
+    /// "my_blob.png"). Used as the blob reference identifier when `verbalization_mode` is set to
+    /// `REFERENCE_ONLY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// The IANA standard MIME type of the source data. Examples of supported types: - Images:
     /// image/png, image/jpeg, image/jpg, image/webp, image/heic, image/heif, image/gif,
     /// image/avif - Audio: audio/*, video/audio/s16le, video/audio/wav - Video: video/* - Text:
@@ -415,24 +541,23 @@ pub struct Blob {
     /// application/x-javascript, application/x-typescript, application/x-python-code,
     /// application/json, application/x-ipynb+json, application/rtf, application/pdf For
     /// additional context, see [Supported file
-    /// formats](https://ai.google.dev/gemini-api/docs/file-input-methods#supported-content-types).
-    /// //
+    /// formats](https://aistudio.google.com/docs/file-input-methods#supported-content-types).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 }
 
 /// Optional. Media resolution for the input media.
 ///
-/// Media resolution for the input media.
+/// Media resolution for tokenization.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "google/")]
 pub struct MediaResolution {
-    /// The media resolution level.
+    /// The tokenization quality used for given media. for Gemini API support .
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
 }
 
-/// The media resolution level.
+/// The tokenization quality used for given media. for Gemini API support .
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(export_to = "google/")]
@@ -447,6 +572,21 @@ pub enum Level {
     MediaResolutionUltraHigh,
     #[serde(rename = "MEDIA_RESOLUTION_UNSPECIFIED")]
     MediaResolutionUnspecified,
+}
+
+/// Optional. Metadata applied to text parts to customize how they should be spoken or
+/// synthesized, such as specifying speaker identity or speaking style.
+///
+/// Speech metadata for `text` parts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "google/")]
+pub struct SpeechMetadata {
+    /// Optional. Optional speaker name for multi-speaker synthesis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// Optional. Optional style instruction for the speech synthesis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// Server-side tool call. This field is populated when the model predicts a tool invocation
@@ -470,6 +610,9 @@ pub struct ToolCall {
     /// the matching `id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Optional. The name of the tool that was called.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
     /// Required. The type of tool that was called.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_type: Option<ToolType>,
@@ -491,6 +634,8 @@ pub enum ToolType {
     GoogleSearchImage,
     #[serde(rename = "GOOGLE_SEARCH_WEB")]
     GoogleSearchWeb,
+    #[serde(rename = "MEDIA_PROCESSING")]
+    MediaProcessing,
     #[serde(rename = "TOOL_TYPE_UNSPECIFIED")]
     ToolTypeUnspecified,
     #[serde(rename = "URL_CONTEXT")]
@@ -524,8 +669,10 @@ pub struct ToolResponse {
 /// Optional. Video metadata. The metadata should only be specified while the video data is
 /// presented in inline_data or file_data.
 ///
-/// Deprecated: Use `GenerateContentRequest.processing_options` instead. Metadata describes
-/// the input video content.
+/// Metadata describes the input video content. Set this in `Part.video_metadata` or
+/// `FunctionResponsePart.video_metadata` when `inline_data` or `file_data` contains video to
+/// configure static video preprocessing (such as time clipping, frame rate, maximum frame
+/// count, or extracted content layers).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
@@ -554,6 +701,9 @@ pub struct GenerationConfig {
     #[ts(type = "unknown")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_json_schema: Option<serde_json::Value>,
+    /// Optional. Config for audio transcription (speech recognition).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_transcription_config: Option<AudioTranscriptionConfig>,
     /// Optional. Number of generated responses to return. If unset, this will default to 1.
     /// Please note that this doesn't work for previous generation models (Gemini 1.0 family)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -615,8 +765,8 @@ pub struct GenerationConfig {
     /// Optional. MIME type of the generated candidate text. Supported MIME types are:
     /// `text/plain`: (default) Text output. `application/json`: JSON response in the response
     /// candidates. `text/x.enum`: ENUM as a string response in the response candidates. Refer to
-    /// the [docs](https://ai.google.dev/gemini-api/docs/prompting_with_media#plain_text_formats)
-    /// for a list of all supported text MIME types.
+    /// the [docs](https://aistudio.google.com/docs/file-input-methods#text-file-types) for a
+    /// list of all supported text MIME types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_mime_type: Option<String>,
     /// Optional. The requested modalities of the response. Represents the set of modalities that
@@ -630,7 +780,8 @@ pub struct GenerationConfig {
     /// [OpenAPI schema](https://spec.openapis.org/oas/v3.0.3#schema) and can be objects,
     /// primitives or arrays. If set, a compatible `response_mime_type` must also be set.
     /// Compatible MIME types: `application/json`: Schema for JSON response. Refer to the [JSON
-    /// text generation guide](https://ai.google.dev/gemini-api/docs/json-mode) for more details.
+    /// text generation guide](https://aistudio.google.com/docs/structured-output) for more
+    /// details. Deprecated. Use `response_format` instead.
     pub response_schema: Box<Option<Schema>>,
     /// Optional. Seed used in decoding. If not set, the request uses a randomly generated seed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -645,7 +796,8 @@ pub struct GenerationConfig {
     pub stop_sequences: Option<Vec<String>>,
     /// Optional. Controls the randomness of the output. Note: The default value varies by model,
     /// see the `Model.temperature` attribute of the `Model` returned from the `getModel`
-    /// function. Values can range from [0.0, 2.0].
+    /// function. Values can range from [0.0, 2.0]. This field is no longer supported and is
+    /// silently ignored on Gemini 3.6 Flash and newer models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
     /// Optional. Config for thinking features. An error will be returned if this field is set
@@ -658,7 +810,8 @@ pub struct GenerationConfig {
     /// don't allow top_k setting. Note: The default value varies by `Model` and is specified by
     /// the`Model.top_p` attribute returned from the `getModel` function. An empty `top_k`
     /// attribute indicates that the model doesn't apply top-k sampling and doesn't allow setting
-    /// `top_k` on requests.
+    /// `top_k` on requests. This field is no longer supported and is silently ignored on Gemini
+    /// 3.6 Flash and newer models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_k: Option<i64>,
     /// Optional. The maximum cumulative probability of tokens to consider when sampling. The
@@ -668,12 +821,88 @@ pub struct GenerationConfig {
     /// the number of tokens based on the cumulative probability. Note: The default value varies
     /// by `Model` and is specified by the`Model.top_p` attribute returned from the `getModel`
     /// function. An empty `top_k` attribute indicates that the model doesn't apply top-k
-    /// sampling and doesn't allow setting `top_k` on requests.
+    /// sampling and doesn't allow setting `top_k` on requests. This field is no longer supported
+    /// and is silently ignored on Gemini 3.6 Flash and newer models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
     /// Optional. Config for translation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_config: Option<TranslationConfig>,
+}
+
+/// Optional. Config for audio transcription (speech recognition).
+///
+/// The audio transcription configuration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "google/")]
+pub struct AudioTranscriptionConfig {
+    /// Optional. A list of phrases used for speech adaptation, which biases the ASR model to
+    /// improve recognition of these specific terms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptation_phrases: Option<Vec<String>>,
+    /// Optional. A list of custom vocabulary phrases to bias the speech recognition model toward
+    /// recognizing specific terms (product names, proper nouns, jargon).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_vocabulary: Option<Vec<String>>,
+    /// Optional. Configures speaker diarization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diarization: Option<bool>,
+    /// Optional. The model will detect the language automatically.
+    #[ts(type = "unknown")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_auto: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Optional. BCP-47 language codes providing hints about the languages present in the audio.
+    /// If omitted or empty, defaults to automatic language detection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_codes: Option<Vec<String>>,
+    /// Optional. Specifies one or more languages in the audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_hints: Option<LanguageHints>,
+    /// Optional. Configures transcription mode. Supported values: `VERBATIM`, `SMART`. If
+    /// unspecified, defaults to `VERBATIM` transcription. In `SMART` mode, the model performs
+    /// disfluency removal (eliminating filler words, repetitions, and false starts), light
+    /// grammatical cleanup, automatic formatting (paragraphs, bullet points, numbered lists),
+    /// and minor user edits (inline self-corrections). Timestamps and diarization are
+    /// incompatible with mode `SMART`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AudioTranscriptionConfigMode>,
+    /// Optional. The source text to be edited or rewritten via voice instructions. When provided
+    /// in `SMART` mode, the model evaluates the audio input against this text and emits the
+    /// complete replacement text in the candidate response rather than appending to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
+    /// Optional. Configures word-level timestamp generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_timestamp: Option<bool>,
+}
+
+/// Optional. Specifies one or more languages in the audio.
+///
+/// Provides hints to the model about possible languages present in the audio.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "google/")]
+pub struct LanguageHints {
+    /// Required. BCP-47 language codes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_codes: Option<Vec<String>>,
+}
+
+/// Optional. Configures transcription mode. Supported values: `VERBATIM`, `SMART`. If
+/// unspecified, defaults to `VERBATIM` transcription. In `SMART` mode, the model performs
+/// disfluency removal (eliminating filler words, repetitions, and false starts), light
+/// grammatical cleanup, automatic formatting (paragraphs, bullet points, numbered lists),
+/// and minor user edits (inline self-corrections). Timestamps and diarization are
+/// incompatible with mode `SMART`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[ts(export_to = "google/")]
+pub enum AudioTranscriptionConfigMode {
+    #[serde(rename = "MODE_UNSPECIFIED")]
+    ModeUnspecified,
+    Smart,
+    Verbatim,
 }
 
 /// Optional. Config for image generation. An error will be returned if this field is set for
@@ -915,8 +1144,8 @@ pub enum ResponseModality {
 /// [OpenAPI schema](https://spec.openapis.org/oas/v3.0.3#schema) and can be objects,
 /// primitives or arrays. If set, a compatible `response_mime_type` must also be set.
 /// Compatible MIME types: `application/json`: Schema for JSON response. Refer to the [JSON
-/// text generation guide](https://ai.google.dev/gemini-api/docs/json-mode) for more
-/// details.
+/// text generation guide](https://aistudio.google.com/docs/structured-output) for more
+/// details. Deprecated. Use `response_format` instead.
 ///
 /// The `Schema` object allows the definition of input and output data types. These types can
 /// be objects, but also primitives and arrays. Represents a select subset of an [OpenAPI 3.0
@@ -1103,6 +1332,11 @@ pub struct VoiceConfig {
     /// The configuration for the prebuilt voice to use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prebuilt_voice_config: Option<PrebuiltVoiceConfig>,
+    /// Optional. The speaker identifier for synthesis. Supported formats: * Speaker name for
+    /// prebuilt voices (for example, `Orus` or `Kore`). * Voice ID for stored voices (for
+    /// example, `voice_xxx`). * Voice replication key (for example, `voicekey_xxx`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 /// The configuration for the prebuilt voice to use.
@@ -1112,7 +1346,7 @@ pub struct VoiceConfig {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
 pub struct PrebuiltVoiceConfig {
-    /// The name of the preset voice to use.
+    /// Optional. The name of the preset voice to use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_name: Option<String>,
 }
@@ -1134,7 +1368,7 @@ pub struct ThinkingConfig {
     pub thinking_budget: Option<i64>,
     /// Optional. Controls the maximum depth of the model's internal reasoning process before it
     /// produces a response. The default value is model-dependent. Refer to the [Thinking levels
-    /// guide](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels) for more details.
+    /// guide](https://aistudio.google.com/docs/thinking#thinking-levels) for more details.
     /// Recommended for Gemini 3 or later models. Use with earlier models results in an error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
@@ -1142,18 +1376,23 @@ pub struct ThinkingConfig {
 
 /// Optional. Controls the maximum depth of the model's internal reasoning process before it
 /// produces a response. The default value is model-dependent. Refer to the [Thinking levels
-/// guide](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels) for more details.
+/// guide](https://aistudio.google.com/docs/thinking#thinking-levels) for more details.
 /// Recommended for Gemini 3 or later models. Use with earlier models results in an error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(export_to = "google/")]
 pub enum ThinkingLevel {
+    #[serde(alias = "high")]
     High,
+    #[serde(alias = "low")]
     Low,
+    #[serde(alias = "medium")]
     Medium,
+    #[serde(alias = "minimal")]
     Minimal,
     #[serde(rename = "THINKING_LEVEL_UNSPECIFIED")]
     ThinkingLevelUnspecified,
+    Xhigh,
 }
 
 /// Optional. Config for translation.
@@ -1255,8 +1494,8 @@ pub enum ServiceTier {
 
 /// Optional. Tool configuration for any `Tool` specified in the request. Refer to the
 /// [Function calling
-/// guide](https://ai.google.dev/gemini-api/docs/function-calling#function_calling_mode) for
-/// a usage example.
+/// guide](https://aistudio.google.com/docs/function-calling#function_calling_modes) for a
+/// usage example.
 ///
 /// The Tool configuration containing parameters for specifying `Tool` use in the request.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -1344,7 +1583,7 @@ pub struct LatLng {
 
 /// Tool details that the model may use to generate response. A `Tool` is a piece of code
 /// that enables the system to interact with external systems to perform an action, or set of
-/// actions, outside of knowledge and scope of the model. Next ID: 16
+/// actions, outside of knowledge and scope of the model.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
@@ -1629,7 +1868,7 @@ pub enum DynamicRetrievalConfigMode {
 }
 
 /// A MCPServer is a server that can be called by the model to perform actions. It is a
-/// server that implements the MCP protocol. Next ID: 6
+/// server that implements the MCP protocol.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
@@ -1643,8 +1882,6 @@ pub struct McpServer {
 }
 
 /// A transport that can stream HTTP requests and responses.
-///
-/// A transport that can stream HTTP requests and responses. Next ID: 6
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "google/")]
@@ -1714,6 +1951,11 @@ pub struct Candidate {
     /// Output only. Generated content returned from the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Content>,
+    /// An optional opaque continuation token returned when `finish_reason` is `CONTINUATION`.
+    /// Clients can pass this token in a subsequent `GenerateContentRequest` to continue
+    /// generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_token: Option<String>,
     /// Optional. Output only. Details the reason why the model stopped generating tokens. This
     /// is populated only when `finish_reason` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1791,6 +2033,7 @@ pub struct CitationSource {
 #[ts(export_to = "google/")]
 pub enum FinishReason {
     Blocklist,
+    Continuation,
     Escalation,
     #[serde(rename = "FINISH_REASON_UNSPECIFIED")]
     FinishReasonUnspecified,
@@ -1816,6 +2059,8 @@ pub enum FinishReason {
     Other,
     #[serde(rename = "PROHIBITED_CONTENT")]
     ProhibitedContent,
+    #[serde(rename = "PUP_LIMITED_DISABLED")]
+    PupLimitedDisabled,
     Recitation,
     Safety,
     Spii,
@@ -2404,7 +2649,8 @@ pub struct UsageMetadata {
     /// Output only. List of modalities that were processed for tool-use request inputs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_use_prompt_tokens_details: Option<Vec<ModalityTokenCount>>,
-    /// Total token count for the generation request (prompt + thoughts + response candidates).
+    /// Total token count for the generation request (prompt + tool-use prompt + thoughts +
+    /// response candidates).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_token_count: Option<i64>,
 }

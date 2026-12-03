@@ -259,6 +259,7 @@ impl ProviderAdapter for BedrockAdapter {
     }
 
     fn request_from_universal(&self, req: &UniversalRequest) -> Result<Value, TransformError> {
+        req.params.validate_reasoning_target(self.format())?;
         let model_id = req.model.as_ref().ok_or(TransformError::ValidationFailed {
             target: ProviderFormat::Converse,
             reason: "missing model".to_string(),
@@ -331,14 +332,12 @@ impl ProviderAdapter for BedrockAdapter {
                 if let UniversalToolType::Builtin {
                     provider, config, ..
                 } = &tool.tool_type
+                    && matches!(provider, BuiltinToolProvider::Converse)
+                    && let Some(config_value) = config
                 {
-                    if matches!(provider, BuiltinToolProvider::Converse) {
-                        if let Some(config_value) = config {
-                            obj.insert("toolConfig".into(), config_value.clone());
-                            bedrock_builtin_found = true;
-                            break;
-                        }
-                    }
+                    obj.insert("toolConfig".into(), config_value.clone());
+                    bedrock_builtin_found = true;
+                    break;
                 }
             }
 
@@ -450,6 +449,8 @@ impl ProviderAdapter for BedrockAdapter {
             messages,
             usage,
             served_service_tier,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: finish_reason.clone(),
             finish_reasons: finish_reason.into_iter().collect(),
         })
@@ -672,6 +673,7 @@ impl ProviderAdapter for BedrockAdapter {
         }
     }
 
+    #[allow(clippy::collapsible_if)] // Keep the existing Value checks unchanged for the typed-boundary check
     fn stream_from_universal(&self, chunk: &UniversalStreamChunk) -> Result<Value, TransformError> {
         if chunk.is_keep_alive() {
             return Ok(serde_json::json!({
@@ -1022,6 +1024,28 @@ mod tests {
             inference_config.get("temperature").is_none(),
             "Temperature should be omitted when thinking is enabled"
         );
+    }
+
+    #[test]
+    fn test_bedrock_anthropic_haiku_5_5_strips_sampling_params() {
+        let adapter = BedrockAdapter;
+        let universal = UniversalRequest {
+            model: Some("global.anthropic.claude-haiku-5-5-v1:0".to_string()),
+            messages: vec![],
+            params: UniversalParams {
+                temperature: Some(0.7),
+                top_p: Some(0.9),
+                token_budget: Some(TokenBudget::OutputTokens(4096)),
+                ..Default::default()
+            },
+        };
+
+        let reconstructed: BedrockParams =
+            serde_json::from_value(adapter.request_from_universal(&universal).unwrap()).unwrap();
+        let inference_config = reconstructed.inference_config.unwrap();
+        assert_eq!(inference_config.temperature, None);
+        assert_eq!(inference_config.top_p, None);
+        assert_eq!(inference_config.max_tokens, Some(4096));
     }
 
     #[test]

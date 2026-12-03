@@ -3,8 +3,9 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 use crate::import_parse::{
-    try_convert_non_empty, try_parse, try_parse_vec_or_single, try_parsers_in_order, MessageParser,
+    MessageParser, try_convert_non_empty, try_parse, try_parse_vec_or_single, try_parsers_in_order,
 };
+use crate::import_value::ImportValue;
 use crate::providers::anthropic::generated;
 use crate::providers::anthropic::generated::{
     CreateMessageParams, CustomTool, JsonOutputFormat, JsonOutputFormatType, Tool, ToolChoice,
@@ -13,7 +14,7 @@ use crate::providers::anthropic::generated::{
 use crate::providers::anthropic::tool_discovery;
 use crate::providers::google::generated::GoogleSearch;
 use crate::serde_json;
-use crate::serde_json::{json, Value};
+use crate::serde_json::{Value, json};
 use crate::universal::request::{
     JsonSchemaConfig, ResponseFormatConfig, ResponseFormatType, ToolChoiceConfig, ToolChoiceMode,
 };
@@ -22,9 +23,9 @@ use crate::universal::tools::{
     BuiltinToolProvider, ToolAvailability, UniversalTool, UniversalToolCaller, UniversalToolType,
 };
 use crate::universal::{
-    convert::TryFromLLM, message::ProviderOptions, AssistantContent, AssistantContentPart,
-    CacheControl, Message, TextContentPart, ToolCallArguments, ToolContentPart,
-    ToolResultContentPart, UserContent, UserContentPart,
+    AssistantContent, AssistantContentPart, CacheControl, Message, TextContentPart,
+    ToolCallArguments, ToolContentPart, ToolResultContentPart, UserContent, UserContentPart,
+    convert::TryFromLLM, message::ProviderOptions,
 };
 use crate::util::media::parse_base64_data_url;
 
@@ -432,10 +433,10 @@ pub(crate) fn system_to_user_content(system: generated::System) -> UserContent {
                 .into_iter()
                 .map(|block| {
                     let mut options = serde_json::Map::new();
-                    if let Some(citations) = block.citations {
-                        if let Ok(v) = serde_json::to_value(citations) {
-                            options.insert("citations".into(), v);
-                        }
+                    if let Some(citations) = block.citations
+                        && let Ok(v) = serde_json::to_value(citations)
+                    {
+                        options.insert("citations".into(), v);
                     }
 
                     let provider_options = if options.is_empty() {
@@ -462,84 +463,82 @@ impl TryFromLLM<generated::InputMessage> for Message {
     fn try_from(input_msg: generated::InputMessage) -> Result<Self, Self::Error> {
         // Check if this is a user message that contains only tool results
         // If so, convert it to a Tool message instead
-        if let generated::MessageRole::User = input_msg.role {
-            if let generated::MessageContent::InputContentBlockArray(blocks) = &input_msg.content {
-                // Check if all blocks are tool results
-                let all_tool_results = blocks.iter().all(input_content_block_is_tool_result);
+        if let generated::MessageRole::User = input_msg.role
+            && let generated::MessageContent::InputContentBlockArray(blocks) = &input_msg.content
+        {
+            // Check if all blocks are tool results
+            let all_tool_results = blocks.iter().all(input_content_block_is_tool_result);
 
-                let has_tool_results = blocks.iter().any(input_content_block_is_tool_result);
+            let has_tool_results = blocks.iter().any(input_content_block_is_tool_result);
 
-                // If we have tool results and no other content, convert to Tool message
-                if has_tool_results && all_tool_results {
-                    // Take ownership of the content for conversion
-                    if let generated::MessageContent::InputContentBlockArray(owned_blocks) =
-                        input_msg.content
-                    {
-                        let mut tool_content_parts = Vec::new();
+            // If we have tool results and no other content, convert to Tool message
+            if has_tool_results && all_tool_results {
+                // Take ownership of the content for conversion
+                if let generated::MessageContent::InputContentBlockArray(owned_blocks) =
+                    input_msg.content
+                {
+                    let mut tool_content_parts = Vec::new();
 
-                        for block in owned_blocks {
-                            match block.input_content_block_type {
-                                generated::InputContentBlockType::ToolResult => {
-                                    if let (Some(tool_use_id), Some(content)) =
-                                        (block.tool_use_id, block.content)
-                                    {
-                                        let output = match content {
-                                            generated::InputContentBlockContent::PurpleString(
-                                                s,
-                                            ) => serde_json::from_str(&s)
-                                                .unwrap_or(serde_json::Value::String(s)),
-                                            generated::InputContentBlockContent::BlockArray(
-                                                blocks,
-                                            ) => serde_json::to_value(blocks).map_err(|e| {
+                    for block in owned_blocks {
+                        match block.input_content_block_type {
+                            generated::InputContentBlockType::ToolResult => {
+                                if let (Some(tool_use_id), Some(content)) =
+                                    (block.tool_use_id, block.content)
+                                {
+                                    let output = match content {
+                                        generated::InputContentBlockContent::PurpleString(s) => {
+                                            serde_json::from_str(&s)
+                                                .unwrap_or(serde_json::Value::String(s))
+                                        }
+                                        generated::InputContentBlockContent::BlockArray(blocks) => {
+                                            serde_json::to_value(blocks).map_err(|e| {
                                                 ConvertError::JsonSerializationFailed {
                                                     field: "BlockArray".to_string(),
                                                     error: e.to_string(),
                                                 }
-                                            })?,
-                                            generated::InputContentBlockContent::Request(err) => {
-                                                serde_json::to_value(err).map_err(|e| {
-                                                    ConvertError::JsonSerializationFailed {
-                                                        field: "RequestWebSearchToolResultError"
-                                                            .to_string(),
-                                                        error: e.to_string(),
-                                                    }
-                                                })?
-                                            }
-                                        };
+                                            })?
+                                        }
+                                        generated::InputContentBlockContent::Request(err) => {
+                                            serde_json::to_value(err).map_err(|e| {
+                                                ConvertError::JsonSerializationFailed {
+                                                    field: "RequestWebSearchToolResultError"
+                                                        .to_string(),
+                                                    error: e.to_string(),
+                                                }
+                                            })?
+                                        }
+                                    };
 
-                                        tool_content_parts.push(ToolContentPart::ToolResult(
-                                            ToolResultContentPart {
-                                                tool_call_id: tool_use_id,
-                                                tool_name: String::new(), // Anthropic doesn't provide tool name in results
-                                                output,
-                                                custom_tool_call: None,
-                                                caller: None,
-                                                provider_options: None,
-                                            },
-                                        ));
-                                    }
+                                    tool_content_parts.push(ToolContentPart::ToolResult(
+                                        ToolResultContentPart {
+                                            tool_call_id: tool_use_id,
+                                            tool_name: String::new(), // Anthropic doesn't provide tool name in results
+                                            output,
+                                            custom_tool_call: None,
+                                            caller: None,
+                                            provider_options: None,
+                                        },
+                                    ));
                                 }
-                                generated::InputContentBlockType::ToolSearchToolResult => {
-                                    if let Some(tool_use_id) = block.tool_use_id {
-                                        tool_content_parts.push(
-                                            ToolContentPart::ToolDiscoveryResult(
-                                                tool_discovery::result_from_input_content(
-                                                    tool_use_id,
-                                                    "tool_search".to_string(),
-                                                    block.content,
-                                                )?,
-                                            ),
-                                        );
-                                    }
-                                }
-                                _ => {}
                             }
+                            generated::InputContentBlockType::ToolSearchToolResult => {
+                                if let Some(tool_use_id) = block.tool_use_id {
+                                    tool_content_parts.push(ToolContentPart::ToolDiscoveryResult(
+                                        tool_discovery::result_from_input_content(
+                                            tool_use_id,
+                                            "tool_search".to_string(),
+                                            block.content,
+                                        )?,
+                                    ));
+                                }
+                            }
+                            _ => {}
                         }
-
-                        return Ok(Message::Tool {
-                            content: tool_content_parts,
-                        });
                     }
+
+                    return Ok(Message::Tool {
+                        content: tool_content_parts,
+                    });
                 }
             }
         }
@@ -819,10 +818,10 @@ impl TryFromLLM<generated::InputMessage> for Message {
                                                 "web_search_tool_result".to_string(),
                                             ),
                                         );
-                                        if let Some(content) = &block.content {
-                                            if let Ok(v) = serde_json::to_value(content) {
-                                                output.insert("content".into(), v);
-                                            }
+                                        if let Some(content) = &block.content
+                                            && let Ok(v) = serde_json::to_value(content)
+                                        {
+                                            output.insert("content".into(), v);
                                         }
 
                                         content_parts.push(AssistantContentPart::ToolResult {
@@ -883,6 +882,7 @@ impl TryFromLLM<Message> for generated::InputMessage {
 
                             let UserContentPart::File {
                                 data: Value::String(data),
+                                filename,
                                 media_type,
                                 ..
                             } = part
@@ -907,6 +907,13 @@ impl TryFromLLM<Message> for generated::InputMessage {
                             if media_type.starts_with("audio/") || media_type.starts_with("video/") {
                                 return Err(ConvertError::UnsupportedMapping {
                                     from: format!("Lingua file content with MIME type {}", media_type),
+                                    to: "Anthropic document input",
+                                });
+                            }
+
+                            if filename.is_some() {
+                                return Err(ConvertError::UnsupportedMapping {
+                                    from: "Lingua file filename".to_string(),
                                     to: "Anthropic document input",
                                 });
                             }
@@ -957,14 +964,14 @@ impl TryFromLLM<Message> for generated::InputMessage {
 
                                         // Handle text content types - decode to text block instead of document
                                         // Anthropic's Document block only accepts PDFs, not text files
-                                        if !is_url {
-                                            if let Some(mt) = &media_type {
-                                                if mt.starts_with("text/") {
+                                        if !is_url
+                                            && let Some(mt) = &media_type
+                                                && mt.starts_with("text/") {
                                                     // Parse data URL and decode base64 to text
                                                     if let Some(media_block) = parse_base64_data_url(&image_data) {
                                                         use base64::Engine;
-                                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&media_block.data) {
-                                                            if let Ok(text) = String::from_utf8(bytes) {
+                                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&media_block.data)
+                                                            && let Ok(text) = String::from_utf8(bytes) {
                                                                 return Some(generated::InputContentBlock {
                                                                     cache_control: None,
                                                                     citations: None,
@@ -986,13 +993,10 @@ impl TryFromLLM<Message> for generated::InputMessage {
                                                                     file_id: None,
                                                                 });
                                                             }
-                                                        }
                                                     }
                                                     // Skip if can't decode text
                                                     return None;
                                                 }
-                                            }
-                                        }
 
                                         let (source_type, source_url, source_data, anthropic_media_type) = if is_url {
                                             (
@@ -1131,6 +1135,8 @@ impl TryFromLLM<Message> for generated::InputMessage {
                                                 },
                                                 source_type: if is_url {
                                                     generated::Base64ImageSourceType::Url
+                                                } else if media_type == "application/pdf" {
+                                                    generated::Base64ImageSourceType::Base64
                                                 } else {
                                                     generated::Base64ImageSourceType::Text
                                                 },
@@ -1844,8 +1850,8 @@ fn split_mixed_tool_discovery_message(message: Message) -> Vec<Message> {
     ]
 }
 
-pub(crate) fn try_parse_content_blocks_for_import(
-    data: &serde_json::Value,
+pub(crate) fn try_parse_content_blocks_for_import<V: ImportValue>(
+    data: &V,
 ) -> Option<Vec<Message>> {
     let blocks = try_parse_vec_or_single::<generated::ContentBlock>(data)?;
     try_convert_non_empty(blocks)
@@ -1875,29 +1881,29 @@ fn try_messages_from_anthropic_response(response: generated::Message) -> Option<
     try_convert_non_empty(response.content)
 }
 
-fn try_parse_input_messages_for_import(data: &serde_json::Value) -> Option<Vec<Message>> {
-    let messages = try_parse::<Vec<generated::InputMessage>>(data)?;
+fn try_parse_input_messages_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
+    let messages = try_parse_vec_or_single::<generated::InputMessage>(data)?;
     anthropic_input_messages_to_universal_messages(messages).ok()
 }
 
-fn try_parse_anthropic_request_for_import(data: &serde_json::Value) -> Option<Vec<Message>> {
+fn try_parse_anthropic_request_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     let request = try_parse::<CreateMessageParams>(data)?;
     try_messages_from_anthropic_request(request)
 }
 
-fn try_parse_anthropic_response_for_import(data: &serde_json::Value) -> Option<Vec<Message>> {
+fn try_parse_anthropic_response_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     let response = try_parse::<generated::Message>(data)?;
     try_messages_from_anthropic_response(response)
 }
 
-pub(crate) fn try_parse_anthropic_for_import(data: &serde_json::Value) -> Option<Vec<Message>> {
-    const PARSERS: &[MessageParser] = &[
+pub(crate) fn try_parse_anthropic_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
+    let parsers: &[MessageParser<V>] = &[
         try_parse_content_blocks_for_import,
         try_parse_input_messages_for_import,
         try_parse_anthropic_request_for_import,
         try_parse_anthropic_response_for_import,
     ];
-    try_parsers_in_order(data, PARSERS)
+    try_parsers_in_order(data, parsers)
 }
 
 // Convert from Anthropic response ContentBlock to Universal Message
@@ -2012,10 +2018,10 @@ impl TryFromLLM<Vec<generated::ContentBlock>> for Vec<Message> {
                             "anthropic_type".into(),
                             serde_json::Value::String("web_search_tool_result".to_string()),
                         );
-                        if let Some(content) = &block.content {
-                            if let Ok(v) = serde_json::to_value(content) {
-                                output.insert("content".into(), v);
-                            }
+                        if let Some(content) = &block.content
+                            && let Ok(v) = serde_json::to_value(content)
+                        {
+                            output.insert("content".into(), v);
                         }
 
                         content_parts.push(AssistantContentPart::ToolResult {
@@ -2949,8 +2955,8 @@ mod tests {
     }
 
     #[test]
-    fn universal_messages_to_anthropic_response_blocks_rejects_preserved_unknown_tool_search_result(
-    ) {
+    fn universal_messages_to_anthropic_response_blocks_rejects_preserved_unknown_tool_search_result()
+     {
         let messages = vec![Message::Tool {
             content: vec![ToolContentPart::ToolDiscoveryResult(
                 crate::universal::ToolDiscoveryResultContentPart {
@@ -3423,7 +3429,7 @@ mod tests {
 
         let file_part = UserContentPart::File {
             data: serde_json::Value::String("base64encodeddata".to_string()),
-            filename: Some("test.pdf".to_string()),
+            filename: None,
             media_type: "application/pdf".to_string(),
             provider_options: Some(ProviderOptions { options: opts }),
         };
@@ -3455,6 +3461,24 @@ mod tests {
             assert_eq!(block.title, Some("Test Document".to_string()));
         } else {
             panic!("Expected InputContentBlockArray");
+        }
+    }
+
+    #[test]
+    fn test_named_file_to_anthropic_is_unsupported() {
+        for filename in ["report.pdf", ""] {
+            let message = Message::User {
+                content: UserContent::Array(vec![UserContentPart::File {
+                    data: Value::String("c2FtcGxl".to_string()),
+                    filename: Some(filename.to_string()),
+                    media_type: "application/pdf".to_string(),
+                    provider_options: None,
+                }]),
+            };
+            let error = <generated::InputMessage as TryFromLLM<Message>>::try_from(message)
+                .expect_err("Anthropic must not silently discard a file's filename");
+            assert!(matches!(error, ConvertError::UnsupportedMapping { .. }));
+            assert!(error.to_string().contains("Lingua file filename"));
         }
     }
 
@@ -3495,7 +3519,7 @@ mod tests {
         // Create a regular File content part (no anthropic_type marker)
         let file_part = UserContentPart::File {
             data: serde_json::Value::String("base64encodeddata".to_string()),
-            filename: Some("test.pdf".to_string()),
+            filename: None,
             media_type: "application/pdf".to_string(),
             provider_options: None, // No anthropic_type marker
         };
@@ -3520,7 +3544,7 @@ mod tests {
             if let Some(generated::SourceUnion::Source(source)) = &block.source {
                 assert!(matches!(
                     source.source_type,
-                    generated::Base64ImageSourceType::Text
+                    generated::Base64ImageSourceType::Base64
                 ));
                 assert_eq!(source.data.as_deref(), Some("base64encodeddata"));
                 assert!(source.url.is_none());
@@ -3528,6 +3552,33 @@ mod tests {
                 panic!("Expected SourceSource");
             }
         }
+    }
+
+    #[test]
+    fn test_plain_text_document_keeps_text_source() {
+        let message = Message::User {
+            content: UserContent::Array(vec![UserContentPart::File {
+                data: serde_json::Value::String("Sample text.".into()),
+                filename: None,
+                media_type: "text/plain".into(),
+                provider_options: None,
+            }]),
+        };
+        let input_msg = <generated::InputMessage as TryFromLLM<Message>>::try_from(message)
+            .expect("text document should convert");
+        let generated::MessageContent::InputContentBlockArray(blocks) = input_msg.content else {
+            panic!("expected content blocks");
+        };
+        let Some(generated::SourceUnion::Source(source)) = &blocks[0].source else {
+            panic!("expected document source");
+        };
+        assert_eq!(source.source_type, generated::Base64ImageSourceType::Text);
+        assert_eq!(
+            source.media_type,
+            Some(generated::Base64ImageSourceMediaType::TextPlain)
+        );
+        assert_eq!(source.data.as_deref(), Some("Sample text."));
+        assert!(source.url.is_none());
     }
 
     #[test]

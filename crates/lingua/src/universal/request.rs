@@ -41,6 +41,7 @@ use crate::error::ConvertError;
 use crate::processing::transform::TransformError;
 use crate::serde_json::{Map, Value};
 use crate::universal::message::Message;
+use crate::universal::response_format::to_openai_responses_text;
 use crate::universal::tools::UniversalTool;
 
 /// Universal request envelope for LLM API calls.
@@ -91,7 +92,7 @@ pub enum TokenBudget {
 ///
 /// Uses canonical names - adapters handle mapping to provider-specific names.
 /// Provider-specific fields without canonical mappings are stored in `extras`.
-#[derive(Debug, Clone, Default, Serialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UniversalParams {
     // === Sampling parameters ===
@@ -216,8 +217,10 @@ pub struct UniversalParams {
     ///
     /// Keyed by source `ProviderFormat` - only restored when converting back to
     /// the same provider (no cross-provider contamination).
-    #[serde(skip)]
-    #[ts(skip)]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[ts(
+        type = r#"Partial<Record<import("./ProviderFormat").ProviderFormat, Record<string, unknown>>>"#
+    )]
     pub extras: HashMap<ProviderFormat, Map<String, Value>>,
 }
 
@@ -264,6 +267,15 @@ impl UniversalParams {
             .flatten()
     }
 
+    pub(crate) fn validate_reasoning_target(
+        &self,
+        provider: ProviderFormat,
+    ) -> Result<(), TransformError> {
+        self.reasoning
+            .as_ref()
+            .map_or(Ok(()), |reasoning| reasoning.validate_target(provider))
+    }
+
     /// Get reasoning config for a provider.
     ///
     /// This helper reduces boilerplate in adapters by handling the common pattern:
@@ -296,9 +308,22 @@ impl UniversalParams {
         &self,
         provider: ProviderFormat,
     ) -> Result<Option<Value>, TransformError> {
-        self.response_format
-            .as_ref()
-            .map_or(Ok(None), |rf| rf.to_provider(provider))
+        let Some(format) = &self.response_format else {
+            return Ok(None);
+        };
+        match provider {
+            ProviderFormat::Responses => Ok(to_openai_responses_text(
+                format,
+                self.responses_schema_strict().unwrap_or(false),
+            )?),
+            _ => format.to_provider(provider),
+        }
+    }
+
+    /// Effective Responses strictness, inferred only for Anthropic structured output.
+    pub fn responses_schema_strict(&self) -> Option<bool> {
+        let schema = self.response_format.as_ref()?.json_schema.as_ref()?;
+        Some(schema.responses_strict(self.extras.contains_key(&ProviderFormat::Anthropic)))
     }
 }
 
@@ -444,6 +469,8 @@ pub enum ReasoningCanonical {
     GoogleThinkingBudget,
     /// Google `thinkingConfig.includeThoughts` was provided without budget/level.
     GoogleIncludeThoughts,
+    /// Reasoning is scheduled between tool calls, with effort provided independently.
+    BetweenTools,
 }
 
 /// Summary mode for reasoning output.
@@ -509,7 +536,7 @@ impl AsRef<str> for SummaryMode {
 /// - OpenAI Chat: `"auto"` | `"none"` | `"required"` | `{ type: "function", function: { name } }`
 /// - OpenAI Responses: `"auto"` | `{ type: "function", name }`
 /// - Anthropic: `{ type: "auto" | "any" | "none" | "tool", name?, disable_parallel_tool_use? }`
-#[derive(Debug, Clone, Default, Serialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ToolChoiceConfig {
     /// Selection mode - the semantic intent of the tool choice
@@ -520,7 +547,7 @@ pub struct ToolChoiceConfig {
 }
 
 /// Tool selection mode (portable across providers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub enum ToolChoiceMode {
     /// Provider decides whether to use tools
@@ -595,7 +622,7 @@ impl AsRef<str> for ToolChoiceMode {
 /// - OpenAI Responses: nested under `text.format`
 /// - Google: `response_mime_type` + `response_schema`
 /// - Anthropic: `{ type: "json_schema", schema, name?, strict?, description? }`
-#[derive(Debug, Clone, Default, Serialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ResponseFormatConfig {
     /// Output format type
@@ -615,7 +642,7 @@ impl ResponseFormatConfig {
 }
 
 /// Response format type (portable across providers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub enum ResponseFormatType {
     /// Plain text output (default)
@@ -666,7 +693,7 @@ impl AsRef<str> for ResponseFormatType {
 }
 
 /// JSON schema configuration for structured output.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct JsonSchemaConfig {
     /// Schema name (required by OpenAI)

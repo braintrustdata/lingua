@@ -2,12 +2,14 @@ use crate::error::ConvertError;
 use crate::import_parse::{
     non_empty_messages, try_convert_non_empty, try_parse, try_parse_vec_or_single,
 };
+use crate::import_value::{ImportValue, InputKind};
 use crate::providers::openai::generated as openai;
 use crate::providers::openai::params::OpenAIResponsesExtrasView;
 use crate::providers::openai::tool_discovery;
 use crate::serde_json;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::defaults::{EMPTY_OBJECT_STR, PLACEHOLDER_ID, REFUSAL_TEXT};
+use crate::universal::trajectory::OpaqueItemKind;
 use crate::universal::{
     AssistantContent, AssistantContentPart, AudioFormat, CacheControl, Message, ProviderOptions,
     TextContentPart, ToolCallArguments, ToolCaller, ToolCallerType, ToolContentPart,
@@ -397,7 +399,7 @@ fn chat_completion_prompt_cache_breakpoint_from_cache_control(
     )
 }
 
-fn validate_openai_prompt_cache_ttl(
+pub(crate) fn validate_openai_prompt_cache_ttl(
     cache_control: Option<&CacheControl>,
     target: &'static str,
 ) -> Result<(), ConvertError> {
@@ -625,7 +627,7 @@ fn parse_builtin_field<T: serde::de::DeserializeOwned>(
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum ResponsesImportKnownType {
     // Some SDK/frontend traces use compatibility shapes (`function_call_result`,
     // camelCase `callId`, JSON-valued `output`/`result`) that are not in the
@@ -646,15 +648,15 @@ enum ResponsesImportKnownType {
     ProgramOutput,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum ResponsesImportItemType {
     Known(ResponsesImportKnownType),
     Other(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ResponsesImportCompatItem {
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct ResponsesImportCompatFields {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     item_type: Option<ResponsesImportItemType>,
     #[serde(default, alias = "callId", skip_serializing_if = "Option::is_none")]
@@ -675,6 +677,12 @@ struct ResponsesImportCompatItem {
     fingerprint: Option<String>,
     status: Option<String>,
     caller: Option<OpenAIProgramCaller>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResponsesImportCompatItem {
+    #[serde(flatten)]
+    fields: ResponsesImportCompatFields,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -691,7 +699,16 @@ where
     }
 }
 
-fn normalize_responses_items_for_import(data: &serde_json::Value) -> Option<serde_json::Value> {
+fn normalize_responses_items_for_import(data: &impl ImportValue) -> Option<serde_json::Value> {
+    let fields = try_parse_vec_or_single::<ResponsesImportCompatFields>(data)?;
+    if fields
+        .iter()
+        .all(|fields| *fields == ResponsesImportCompatFields::default())
+    {
+        return None;
+    }
+    let value = data.to_value();
+    let data = value.as_ref();
     let wrapped;
     let candidate = if data.is_object() {
         wrapped = serde_json::Value::Array(vec![data.clone()]);
@@ -700,8 +717,7 @@ fn normalize_responses_items_for_import(data: &serde_json::Value) -> Option<serd
         data
     };
 
-    let compat_items =
-        serde_json::from_value::<Vec<ResponsesImportCompatItem>>(candidate.clone()).ok()?;
+    let compat_items = Vec::<ResponsesImportCompatItem>::deserialize(candidate).ok()?;
     let normalized = serde_json::to_value(compat_items).ok()?;
 
     if normalized == *candidate {
@@ -766,7 +782,7 @@ struct OpenAIToolCallProviderOptionsView {
     namespace: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 struct OpenAIProgramCaller {
     #[serde(rename = "type")]
@@ -774,7 +790,7 @@ struct OpenAIProgramCaller {
     caller_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum OpenAIProgramCallerType {
     Program,
@@ -868,6 +884,21 @@ fn provider_options_from_openai_tool_call(namespace: Option<String>) -> Option<P
         );
     }
     Some(ProviderOptions { options })
+}
+
+/// `namespace` on a function call output names the OpenAI-side tool registry
+/// scope that produced the output, so it has no provider-neutral meaning.
+/// Reject it explicitly rather than dropping it when the tool result enters the
+/// universal model; same-format requests and responses keep it byte-for-byte
+/// through the passthrough path instead of being re-serialized.
+fn reject_function_call_output_namespace(namespace: Option<&str>) -> Result<(), ConvertError> {
+    match namespace {
+        Some(namespace) if !namespace.is_empty() => Err(ConvertError::UnsupportedMapping {
+            from: format!("OpenAI Responses function_call_output namespace '{namespace}'"),
+            to: "Lingua tool result (tool namespaces are provider-scoped registry state)",
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn non_completed_function_call_status_to_string(
@@ -1057,7 +1088,7 @@ fn openai_file_payload_from_data(
                     "File data must be string-backed for OpenAI, got: {:?}",
                     other
                 ),
-            })
+            });
         }
     };
 
@@ -1072,11 +1103,55 @@ fn openai_file_payload_from_data(
         return Ok(OpenAIFilePayload::FileUrl(data));
     }
 
+    if media_type.eq_ignore_ascii_case("application/pdf") {
+        return Ok(OpenAIFilePayload::FileData(format!(
+            "data:application/pdf;base64,{}",
+            data
+        )));
+    }
+
     Ok(OpenAIFilePayload::FileData(format!(
         "data:{};base64,{}",
         media_type,
         base64::engine::general_purpose::STANDARD.encode(data.as_bytes())
     )))
+}
+
+/// Universal image data and media type for an OpenAI image URL. A base64 data URL
+/// splits into its data and media type; any other URL is kept without one.
+pub(crate) fn universal_image_from_openai_url(image_url: String) -> (String, Option<String>) {
+    match parse_base64_data_url(&image_url) {
+        Some(block) => (block.data, Some(block.media_type)),
+        None => (image_url, None),
+    }
+}
+
+/// The OpenAI image URL for universal image data. URLs are kept as is; raw base64
+/// data becomes a data URL with `media_type`, or JPEG when it is unset.
+pub(crate) fn openai_image_url(image: String, media_type: Option<&str>) -> String {
+    if image.starts_with("data:") || image.starts_with("http://") || image.starts_with("https://") {
+        return image;
+    }
+    format!("data:{};base64,{image}", media_type.unwrap_or("image/jpeg"))
+}
+
+/// Provider options that keep an OpenAI image `detail` on a universal image.
+pub(crate) fn image_detail_options<T: Serialize>(
+    detail: Option<&T>,
+) -> Result<Option<ProviderOptions>, ConvertError> {
+    detail
+        .map(|detail| {
+            let detail = serde_json::to_value(detail).map_err(|error| {
+                ConvertError::JsonSerializationFailed {
+                    field: "detail".to_string(),
+                    error: error.to_string(),
+                }
+            })?;
+            let mut options = serde_json::Map::new();
+            options.insert("detail".to_string(), detail);
+            Ok(ProviderOptions { options })
+        })
+        .transpose()
 }
 
 fn universal_file_payload_from_openai(
@@ -1113,7 +1188,8 @@ fn universal_file_payload_from_openai(
             let decoded_text = base64::engine::general_purpose::STANDARD
                 .decode(&block.data)
                 .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok());
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .filter(|_| !block.media_type.eq_ignore_ascii_case("application/pdf"));
             let has_known_extension = filename
                 .as_deref()
                 .and_then(|name| name.rsplit('.').next())
@@ -1244,24 +1320,24 @@ fn merge_adjacent_reasoning_assistant_messages(messages: Vec<Message>) -> Vec<Me
     merged
 }
 
-fn try_from_responses_items_candidate(candidate: &serde_json::Value) -> Option<Vec<Message>> {
-    if let Some(provider_messages) = try_parse_vec_or_single::<openai::InputItem>(candidate) {
-        if let Some(messages) = try_convert_non_empty(provider_messages) {
-            return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
-        }
+fn try_from_responses_items_candidate<V: ImportValue>(candidate: &V) -> Option<Vec<Message>> {
+    if let Some(provider_messages) = try_parse_vec_or_single::<openai::InputItem>(candidate)
+        && let Some(messages) = try_convert_non_empty(provider_messages)
+    {
+        return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
     }
 
-    if let Some(provider_messages) = try_parse_vec_or_single::<openai::OutputItem>(candidate) {
-        if let Some(messages) = try_convert_non_empty(provider_messages) {
-            return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
-        }
+    if let Some(provider_messages) = try_parse_vec_or_single::<openai::OutputItem>(candidate)
+        && let Some(messages) = try_convert_non_empty(provider_messages)
+    {
+        return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
     }
 
     None
 }
 
-pub(crate) fn try_parse_responses_items_for_import(
-    data: &serde_json::Value,
+pub(crate) fn try_parse_responses_items_for_import<V: ImportValue>(
+    data: &V,
 ) -> Option<Vec<Message>> {
     if let Some(messages) = try_from_responses_items_candidate(data) {
         return Some(messages);
@@ -1269,6 +1345,67 @@ pub(crate) fn try_parse_responses_items_for_import(
 
     let normalized = normalize_responses_items_for_import(data)?;
     try_from_responses_items_candidate(&normalized)
+}
+
+pub(crate) fn opaque_item_kind_for_import<V: ImportValue>(data: &V) -> Option<OpaqueItemKind> {
+    if data.kind() != InputKind::Object {
+        return None;
+    }
+    let item = try_parse::<openai::InputItem>(data)?;
+    (item.input_item_type == Some(openai::InputItemType::Compaction)
+        && item.id.is_some()
+        && item.encrypted_content.is_some())
+    .then_some(OpaqueItemKind::Compaction)
+}
+
+#[derive(Deserialize)]
+struct ResponsesItemWithOpaqueTools {
+    tools: Option<Vec<serde::de::IgnoredAny>>,
+    #[serde(flatten)]
+    item: openai::InputItem,
+}
+
+pub(crate) fn try_parse_responses_with_opaque_metadata_for_import(
+    data: &impl ImportValue,
+) -> Option<(Vec<Message>, &'static str)> {
+    let ResponsesItemWithOpaqueTools { tools, mut item } =
+        data.parse::<ResponsesItemWithOpaqueTools>()?;
+    if item.input_item_type == Some(openai::InputItemType::AdditionalTools) {
+        return (tools.is_some() && item.role == Some(openai::InputItemRole::Developer)).then(
+            || {
+                (
+                    Vec::new(),
+                    "Unsupported additional_tools definitions omitted from imported messages",
+                )
+            },
+        );
+    }
+    if tools.is_some() {
+        return None;
+    }
+    let openai::InputItemContent::InputContentArray(parts) = item.content.as_mut()? else {
+        return None;
+    };
+    let mut preserved_cache_metadata = false;
+    for part in parts {
+        if matches!(
+            part.input_content_type,
+            openai::InputItemContentListType::InputFile
+                | openai::InputItemContentListType::InputImage
+                | openai::InputItemContentListType::InputAudio
+        ) {
+            preserved_cache_metadata |= part.prompt_cache_breakpoint.take().is_some();
+        }
+    }
+    if !preserved_cache_metadata {
+        return None;
+    }
+    let messages =
+        <Vec<Message> as TryFromLLM<Vec<openai::InputItem>>>::try_from(vec![item]).ok()?;
+    Some((
+        messages,
+        "Media prompt_cache_breakpoint omitted from imported messages",
+    ))
 }
 
 fn try_messages_from_openai_instructions(input: openai::Instructions) -> Option<Vec<Message>> {
@@ -1284,19 +1421,20 @@ fn try_messages_from_openai_instructions(input: openai::Instructions) -> Option<
     }
 }
 
-fn extract_instructions_from_openai_metadata_value(metadata: &serde_json::Value) -> Option<String> {
-    let typed = match metadata {
-        serde_json::Value::String(metadata_json) => {
-            let parsed = serde_json::from_str::<serde_json::Value>(metadata_json).ok()?;
+fn extract_instructions_from_openai_metadata_value(metadata: &impl ImportValue) -> Option<String> {
+    let typed = match metadata.kind() {
+        InputKind::String => {
+            let parsed =
+                serde_json::from_str::<serde_json::Value>(&metadata.parse::<String>()?).ok()?;
             serde_json::from_value::<OpenAIResponsesExtrasView>(parsed).ok()?
         }
-        _ => serde_json::from_value::<OpenAIResponsesExtrasView>(metadata.clone()).ok()?,
+        _ => metadata.parse::<OpenAIResponsesExtrasView>()?,
     };
     typed.instructions
 }
 
 pub(crate) fn try_system_message_from_openai_metadata(
-    metadata: &serde_json::Value,
+    metadata: &impl ImportValue,
 ) -> Option<Message> {
     let instructions = extract_instructions_from_openai_metadata_value(metadata)?;
     if instructions.is_empty() {
@@ -1307,36 +1445,34 @@ pub(crate) fn try_system_message_from_openai_metadata(
     })
 }
 
-pub(crate) fn try_parse_openai_for_import(data: &serde_json::Value) -> Option<Vec<Message>> {
+pub(crate) fn try_parse_openai_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     // Prefer chat-completions request messages before Responses InputItem parsing.
     // Chat-completions arrays can deserialize as InputItems, but that path drops
     // assistant `tool_calls` arguments and is lossy for import.
     if let Some(provider_messages) =
         try_parse_vec_or_single::<ChatCompletionRequestMessageExt>(data)
+        && let Some(messages) = try_convert_non_empty(provider_messages)
     {
-        if let Some(messages) = try_convert_non_empty(provider_messages) {
-            return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
-        }
+        return non_empty_messages(merge_adjacent_reasoning_assistant_messages(messages));
     }
 
     if let Some(messages) = try_parse_responses_items_for_import(data) {
         return Some(messages);
     }
 
-    if let Some(request) = try_parse::<openai::CreateResponseClass>(data) {
-        if let Some(input) = request.input {
-            if let Some(mut messages) = try_messages_from_openai_instructions(input) {
-                if let Some(instructions) = request.instructions.filter(|text| !text.is_empty()) {
-                    messages.insert(
-                        0,
-                        Message::System {
-                            content: UserContent::String(instructions),
-                        },
-                    );
-                }
-                return non_empty_messages(messages);
-            }
+    if let Some(request) = try_parse::<openai::CreateResponseClass>(data)
+        && let Some(input) = request.input
+        && let Some(mut messages) = try_messages_from_openai_instructions(input)
+    {
+        if let Some(instructions) = request.instructions.filter(|text| !text.is_empty()) {
+            messages.insert(
+                0,
+                Message::System {
+                    content: UserContent::String(instructions),
+                },
+            );
         }
+        return non_empty_messages(messages);
     }
 
     if let Some(response) = try_parse::<openai::TheResponseObject>(data) {
@@ -1703,6 +1839,8 @@ impl TryFromLLM<Vec<openai::InputItem>> for Vec<Message> {
                                 field: "function call output call_id".to_string(),
                             })?;
 
+                    reject_function_call_output_namespace(input.namespace.as_deref())?;
+
                     let output = input
                         .output
                         .map(openai_output_to_string)
@@ -1820,36 +1958,12 @@ impl TryFromLLM<openai::InputContent> for UserContentPart {
                             field: "image_url".to_string(),
                         })?;
 
-                // Preserve detail in provider_options
-                let provider_options = if let Some(detail) = &value.detail {
-                    let mut options = serde_json::Map::new();
-                    options.insert(
-                        "detail".to_string(),
-                        serde_json::to_value(detail).map_err(|e| {
-                            ConvertError::JsonSerializationFailed {
-                                field: "detail".to_string(),
-                                error: e.to_string(),
-                            }
-                        })?,
-                    );
-                    Some(crate::universal::message::ProviderOptions { options })
-                } else {
-                    None
-                };
-
-                // Parse data URLs to extract raw base64, keep HTTP URLs as-is
-                let (image_data, media_type) =
-                    if let Some(block) = parse_base64_data_url(&image_url) {
-                        // Data URL: extract raw base64 and media type
-                        (block.data, Some(block.media_type))
-                    } else {
-                        // HTTP URL or other: keep as-is with default media type
-                        (image_url.clone(), Some("image/jpeg".to_string()))
-                    };
+                let provider_options = image_detail_options(value.detail.as_ref())?;
+                let (image_data, media_type) = universal_image_from_openai_url(image_url);
 
                 UserContentPart::Image {
                     image: serde_json::Value::String(image_data),
-                    media_type,
+                    media_type: media_type.or_else(|| Some("image/jpeg".to_string())),
                     provider_options,
                 }
             }
@@ -1970,21 +2084,11 @@ impl TryFromLLM<UserContentPart> for openai::InputContent {
                     _ => {
                         return Err(ConvertError::UnsupportedInputType {
                             type_info: format!("Image type must be string URL, got: {:?}", image),
-                        })
+                        });
                     }
                 };
 
-                // If we have raw base64 data (not a URL) and media_type, create a proper data URL
-                let image_url = if !image_str.starts_with("data:")
-                    && !image_str.starts_with("http://")
-                    && !image_str.starts_with("https://")
-                {
-                    // Assume raw base64 data - create data URL with media_type
-                    let mt = media_type.as_deref().unwrap_or("image/jpeg");
-                    format!("data:{};base64,{}", mt, image_str)
-                } else {
-                    image_str
-                };
+                let image_url = openai_image_url(image_str, media_type.as_deref());
 
                 // Extract detail from provider_options if present
                 let detail = provider_options
@@ -2205,31 +2309,31 @@ impl TryFromLLM<openai::InputContent> for AssistantContentPart {
                 // Build provider_options to preserve annotations and logprobs
                 let provider_options = {
                     let mut options = serde_json::Map::new();
-                    if let Some(annotations) = &value.annotations {
-                        if !annotations.is_empty() {
-                            options.insert(
-                                "annotations".to_string(),
-                                serde_json::to_value(annotations).map_err(|e| {
-                                    ConvertError::JsonSerializationFailed {
-                                        field: "annotations".to_string(),
-                                        error: e.to_string(),
-                                    }
-                                })?,
-                            );
-                        }
+                    if let Some(annotations) = &value.annotations
+                        && !annotations.is_empty()
+                    {
+                        options.insert(
+                            "annotations".to_string(),
+                            serde_json::to_value(annotations).map_err(|e| {
+                                ConvertError::JsonSerializationFailed {
+                                    field: "annotations".to_string(),
+                                    error: e.to_string(),
+                                }
+                            })?,
+                        );
                     }
-                    if let Some(logprobs) = &value.logprobs {
-                        if !logprobs.is_empty() {
-                            options.insert(
-                                "logprobs".to_string(),
-                                serde_json::to_value(logprobs).map_err(|e| {
-                                    ConvertError::JsonSerializationFailed {
-                                        field: "logprobs".to_string(),
-                                        error: e.to_string(),
-                                    }
-                                })?,
-                            );
-                        }
+                    if let Some(logprobs) = &value.logprobs
+                        && !logprobs.is_empty()
+                    {
+                        options.insert(
+                            "logprobs".to_string(),
+                            serde_json::to_value(logprobs).map_err(|e| {
+                                ConvertError::JsonSerializationFailed {
+                                    field: "logprobs".to_string(),
+                                    error: e.to_string(),
+                                }
+                            })?,
+                        );
                     }
                     if options.is_empty() {
                         None
@@ -3231,6 +3335,12 @@ impl TryFromLLM<openai::OutputItem> for openai::InputItem {
             Some(openai::OutputItemType::CustomToolCall) => {
                 Some(openai::InputItemType::CustomToolCall)
             }
+            Some(openai::OutputItemType::FunctionCallOutput) => {
+                Some(openai::InputItemType::FunctionCallOutput)
+            }
+            Some(openai::OutputItemType::CustomToolCallOutput) => {
+                Some(openai::InputItemType::CustomToolCallOutput)
+            }
             Some(openai::OutputItemType::Program) => Some(openai::InputItemType::Program),
             Some(openai::OutputItemType::ProgramOutput) => {
                 Some(openai::InputItemType::ProgramOutput)
@@ -3581,22 +3691,22 @@ impl TryFromLLM<Vec<openai::OutputItem>> for Vec<Message> {
                                 // stored back to keep the universal representation clean.
                                 let non_empty_annotations = c.annotations.filter(|a| !a.is_empty());
                                 let mut options = serde_json::Map::new();
-                                if let Some(annotations) = non_empty_annotations {
-                                    if let Ok(value) = serde_json::to_value(&annotations) {
-                                        options.insert("annotations".to_string(), value);
-                                    }
+                                if let Some(annotations) = non_empty_annotations
+                                    && let Ok(value) = serde_json::to_value(&annotations)
+                                {
+                                    options.insert("annotations".to_string(), value);
                                 }
-                                if let Some(logprobs) = c.logprobs {
-                                    if let Ok(value) = serde_json::to_value(&logprobs) {
-                                        options.insert("logprobs".to_string(), value);
-                                    }
+                                if let Some(logprobs) = c.logprobs
+                                    && let Ok(value) = serde_json::to_value(&logprobs)
+                                {
+                                    options.insert("logprobs".to_string(), value);
                                 }
                                 if !phase_stored {
                                     phase_stored = true;
-                                    if let Some(ref phase) = item_phase {
-                                        if let Ok(value) = serde_json::to_value(phase) {
-                                            options.insert("_output_item_phase".to_string(), value);
-                                        }
+                                    if let Some(ref phase) = item_phase
+                                        && let Ok(value) = serde_json::to_value(phase)
+                                    {
+                                        options.insert("_output_item_phase".to_string(), value);
                                     }
                                 }
                                 let provider_options = if options.is_empty() {
@@ -3873,6 +3983,20 @@ impl TryFromLLM<Vec<openai::OutputItem>> for Vec<Message> {
                 }
                 Some(openai::OutputItemType::AdditionalTools) => {
                     messages.push(tool_discovery::message_from_output_additional_tools(item)?);
+                    continue;
+                }
+                Some(openai::OutputItemType::FunctionCallOutput)
+                | Some(openai::OutputItemType::CustomToolCallOutput) => {
+                    // Tool results carry no output-only fields, so reuse the
+                    // request-side input item conversion instead of duplicating
+                    // it; that keeps both directions in step.
+                    let input_item =
+                        <openai::InputItem as TryFromLLM<openai::OutputItem>>::try_from(item)?;
+                    messages.extend(
+                        <Vec<Message> as TryFromLLM<Vec<openai::InputItem>>>::try_from(vec![
+                            input_item,
+                        ])?,
+                    );
                     continue;
                 }
                 _ => {
@@ -4769,7 +4893,7 @@ impl TryFromLLM<ChatCompletionRequestMessageExt> for Message {
                     None => {
                         return Err(ConvertError::MissingRequiredField {
                             field: "content".to_string(),
-                        })
+                        });
                     }
                 };
 
@@ -4859,15 +4983,7 @@ impl TryFromLLM<openai::ChatCompletionRequestMessageContentPart> for UserContent
                 }
 
                 if let Some(image_url) = part.image_url {
-                    // Parse data URLs to extract raw base64, keep HTTP URLs as-is
-                    let (image_data, media_type) =
-                        if let Some(block) = parse_base64_data_url(&image_url.url) {
-                            // Data URL: extract raw base64 and media type
-                            (block.data, Some(block.media_type))
-                        } else {
-                            // HTTP URL or other: keep as-is, no media type
-                            (image_url.url.clone(), None)
-                        };
+                    let (image_data, media_type) = universal_image_from_openai_url(image_url.url);
 
                     Ok(UserContentPart::Image {
                         image: serde_json::Value::String(image_data),
@@ -4963,12 +5079,7 @@ impl TryFromLLM<ChatCompletionRequestMessageContentPartExt> for UserContentPart 
                 }
 
                 if let Some(image_url) = part.base.image_url {
-                    let (image_data, media_type) =
-                        if let Some(block) = parse_base64_data_url(&image_url.url) {
-                            (block.data, Some(block.media_type))
-                        } else {
-                            (image_url.url.clone(), None)
-                        };
+                    let (image_data, media_type) = universal_image_from_openai_url(image_url.url);
 
                     Ok(UserContentPart::Image {
                         image: serde_json::Value::String(image_data),
@@ -5313,21 +5424,11 @@ fn convert_user_content_part_to_chat_completion_part(
                             "Image must be string URL for ChatCompletion, got: {:?}",
                             image
                         ),
-                    })
+                    });
                 }
             };
 
-            // If we have raw base64 data (not a URL) and media_type, create a proper data URL
-            let url = if !image_str.starts_with("data:")
-                && !image_str.starts_with("http://")
-                && !image_str.starts_with("https://")
-            {
-                // Assume raw base64 data - create data URL with media_type
-                let mt = media_type.as_deref().unwrap_or("image/jpeg");
-                format!("data:{};base64,{}", mt, image_str)
-            } else {
-                image_str
-            };
+            let url = openai_image_url(image_str, media_type.as_deref());
 
             Ok(openai::ChatCompletionRequestMessageContentPart {
                 text: None,
@@ -5340,27 +5441,51 @@ fn convert_user_content_part_to_chat_completion_part(
             })
         }
         UserContentPart::File {
+            data: serde_json::Value::String(data),
+            filename,
             media_type,
-            ..
-        } => {
-            Err(ConvertError::UnsupportedInputType {
-                type_info: format!(
-                    "UserContentPart::File (media_type: {}) is not supported by OpenAI ChatCompletions. \
-OpenAI ChatCompletions file inputs require provider-specific file payloads (for example PDF data URLs), \
-and Anthropic document blocks do not map safely.",
-                    media_type
-                ),
+            provider_options: None,
+        } if media_type.eq_ignore_ascii_case("application/pdf") && !is_remote_media_uri(&data) => {
+            let OpenAIFilePayload::FileData(file_data) =
+                openai_file_payload_from_data(serde_json::Value::String(data), &media_type)?
+            else {
+                return Err(ConvertError::UnsupportedInputType {
+                    type_info: "Remote PDF URLs are not supported by OpenAI ChatCompletions; provide PDF data instead".into(),
+                });
+            };
+            Ok(openai::ChatCompletionRequestMessageContentPart {
+                text: None,
+                content_part_type: openai::PurpleType::File,
+                prompt_cache_breakpoint: None,
+                image_url: None,
+                input_audio: None,
+                file: Some(openai::File {
+                    file_data: Some(file_data),
+                    file_id: None,
+                    filename: openai_filename_for_file(filename, &media_type, &None),
+                }),
+                refusal: None,
             })
         }
-        UserContentPart::Audio { data, format } => Ok(openai::ChatCompletionRequestMessageContentPart {
-            text: None,
-            content_part_type: openai::PurpleType::InputAudio,
-            prompt_cache_breakpoint: None,
-            image_url: None,
-            input_audio: Some(openai_audio_from_universal(data, format)),
-            file: None,
-            refusal: None,
+        UserContentPart::File { media_type, .. } => Err(ConvertError::UnsupportedInputType {
+            type_info: format!(
+                "UserContentPart::File (media_type: {}) is not supported by OpenAI ChatCompletions. \
+OpenAI ChatCompletions file inputs require provider-specific file payloads (for example PDF data URLs), \
+and Anthropic document blocks do not map safely.",
+                media_type
+            ),
         }),
+        UserContentPart::Audio { data, format } => {
+            Ok(openai::ChatCompletionRequestMessageContentPart {
+                text: None,
+                content_part_type: openai::PurpleType::InputAudio,
+                prompt_cache_breakpoint: None,
+                image_url: None,
+                input_audio: Some(openai_audio_from_universal(data, format)),
+                file: None,
+                refusal: None,
+            })
+        }
     }
 }
 
@@ -5583,15 +5708,15 @@ impl TryFromLLM<ChatCompletionResponseMessageExt> for Message {
                 }
 
                 // Add text content if present
-                if let Some(text) = &msg.base.content {
-                    if !text.is_empty() {
-                        content_parts.push(AssistantContentPart::Text(TextContentPart {
-                            text: text.clone(),
-                            encrypted_content: None,
-                            cache_control: None,
-                            provider_options: None,
-                        }));
-                    }
+                if let Some(text) = &msg.base.content
+                    && !text.is_empty()
+                {
+                    content_parts.push(AssistantContentPart::Text(TextContentPart {
+                        text: text.clone(),
+                        encrypted_content: None,
+                        cache_control: None,
+                        provider_options: None,
+                    }));
                 }
 
                 // Add tool calls if present
@@ -5746,6 +5871,7 @@ impl TryFromLLM<&Message> for ChatCompletionResponseMessageExt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TransformResult;
     use crate::capabilities::ProviderFormat;
     use crate::processing::transform::transform_request;
     use crate::serde_json::json;
@@ -5917,9 +6043,11 @@ mod tests {
         )
         .expect_err("router-only audio URL should fail direct conversion");
 
-        assert!(error
-            .to_string()
-            .contains("input_audio.data must be base64"));
+        assert!(
+            error
+                .to_string()
+                .contains("input_audio.data must be base64")
+        );
     }
 
     #[test]
@@ -7259,9 +7387,11 @@ mod tests {
             error,
             ConvertError::ContentConversionFailed { .. }
         ));
-        assert!(error
-            .to_string()
-            .contains("attached only to function tool calls"));
+        assert!(
+            error
+                .to_string()
+                .contains("attached only to function tool calls")
+        );
     }
 
     #[test]
@@ -7619,9 +7749,11 @@ mod tests {
             .expect_err("file should be rejected");
 
         assert!(matches!(error, ConvertError::UnsupportedInputType { .. }));
-        assert!(error
-            .to_string()
-            .contains("is not supported by OpenAI ChatCompletions"));
+        assert!(
+            error
+                .to_string()
+                .contains("is not supported by OpenAI ChatCompletions")
+        );
     }
 
     #[test]
@@ -7709,9 +7841,11 @@ mod tests {
             .expect_err("object payload should fail");
 
         assert!(matches!(error, ConvertError::UnsupportedInputType { .. }));
-        assert!(error
-            .to_string()
-            .contains("File data must be string-backed for OpenAI"));
+        assert!(
+            error
+                .to_string()
+                .contains("File data must be string-backed for OpenAI")
+        );
     }
 
     #[test]
@@ -7727,9 +7861,57 @@ mod tests {
             .expect_err("url-backed file should fail");
 
         assert!(matches!(error, ConvertError::UnsupportedInputType { .. }));
-        assert!(error
-            .to_string()
-            .contains("is not supported by OpenAI ChatCompletions"));
+        assert!(
+            error
+                .to_string()
+                .contains("is not supported by OpenAI ChatCompletions")
+        );
+    }
+
+    #[test]
+    fn chat_completions_pdf_rejects_remote_urls_and_provider_options() {
+        for (data, provider_options) in [
+            ("https://example.com/document.pdf", None),
+            (
+                "JVBERi0xLjQ=",
+                Some(ProviderOptions {
+                    options: serde_json::from_str(r#"{"citations":{"enabled":true}}"#).unwrap(),
+                }),
+            ),
+        ] {
+            let input = UserContentPart::File {
+                data: serde_json::Value::String(data.into()),
+                filename: Some("document.pdf".into()),
+                media_type: "application/pdf".into(),
+                provider_options,
+            };
+            let error = convert_user_content_part_to_chat_completion_part(input).unwrap_err();
+            assert!(matches!(error, ConvertError::UnsupportedInputType { .. }));
+        }
+    }
+
+    #[test]
+    fn responses_input_pdf_preserves_utf8_compatible_bytes() {
+        let input = openai::InputContent {
+            input_content_type: openai::InputItemContentListType::InputFile,
+            file_data: Some("data:application/pdf;base64,JVBERi0xLjQ=".to_string()),
+            filename: Some("document.pdf".to_string()),
+            ..Default::default()
+        };
+        let converted = <UserContentPart as TryFromLLM<openai::InputContent>>::try_from(input)
+            .expect("PDF should import");
+        let UserContentPart::File {
+            data,
+            filename,
+            media_type,
+            ..
+        } = converted
+        else {
+            panic!("expected file content");
+        };
+        assert_eq!(data, serde_json::Value::String("JVBERi0xLjQ=".to_string()));
+        assert_eq!(filename.as_deref(), Some("document.pdf"));
+        assert_eq!(media_type, "application/pdf");
     }
 
     #[test]
@@ -8504,6 +8686,216 @@ mod tests {
         assert_eq!(
             input_item.input_item_type,
             Some(openai::InputItemType::AdditionalTools)
+        );
+    }
+
+    fn function_call_output_item(
+        output_item_type: openai::OutputItemType,
+        name: Option<&str>,
+    ) -> openai::OutputItem {
+        openai::OutputItem {
+            output_item_type: Some(output_item_type),
+            call_id: Some("call_list_databases".to_string()),
+            name: name.map(str::to_string),
+            output: Some(openai::OutputUnion::String(
+                r#"{"databases":["admin"]}"#.to_string(),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn single_tool_result(messages: &[Message]) -> &ToolResultContentPart {
+        let [Message::Tool { content }] = messages else {
+            panic!("expected exactly one tool message, got {messages:?}");
+        };
+        let [ToolContentPart::ToolResult(result)] = content.as_slice() else {
+            panic!("expected exactly one tool result, got {content:?}");
+        };
+        result
+    }
+
+    #[test]
+    fn responses_response_import_maps_function_call_output_to_tool_result() {
+        let messages = <Vec<Message> as TryFromLLM<Vec<openai::OutputItem>>>::try_from(vec![
+            function_call_output_item(
+                openai::OutputItemType::FunctionCallOutput,
+                Some("list_databases"),
+            ),
+        ])
+        .expect("function_call_output output item should import");
+
+        let result = single_tool_result(&messages);
+        assert_eq!(result.tool_call_id, "call_list_databases");
+        assert_eq!(result.tool_name, "list_databases");
+        assert_eq!(result.output, json!({"databases": ["admin"]}));
+        assert_eq!(result.custom_tool_call, None);
+    }
+
+    #[test]
+    fn responses_response_import_maps_custom_tool_call_output_to_tool_result() {
+        let messages = <Vec<Message> as TryFromLLM<Vec<openai::OutputItem>>>::try_from(vec![
+            function_call_output_item(
+                openai::OutputItemType::CustomToolCallOutput,
+                Some("list_databases"),
+            ),
+        ])
+        .expect("custom_tool_call_output output item should import");
+
+        let result = single_tool_result(&messages);
+        assert_eq!(result.tool_name, "list_databases");
+        assert_eq!(result.custom_tool_call, Some(true));
+    }
+
+    #[test]
+    fn responses_response_function_call_output_without_call_id_is_rejected() {
+        let item = openai::OutputItem {
+            call_id: None,
+            ..function_call_output_item(
+                openai::OutputItemType::FunctionCallOutput,
+                Some("list_databases"),
+            )
+        };
+
+        let error = <Vec<Message> as TryFromLLM<Vec<openai::OutputItem>>>::try_from(vec![item])
+            .expect_err("function_call_output without call_id should be rejected");
+        assert!(
+            matches!(error, ConvertError::MissingRequiredField { ref field }
+                if field == "function call output call_id"),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn responses_response_function_call_output_tool_name_round_trips() {
+        for name in [Some("list_databases"), None] {
+            let item = function_call_output_item(openai::OutputItemType::FunctionCallOutput, name);
+            let messages =
+                <Vec<Message> as TryFromLLM<Vec<openai::OutputItem>>>::try_from(vec![item.clone()])
+                    .expect("function_call_output output item should import");
+            let exported =
+                <Vec<openai::OutputItem> as TryFromLLM<Vec<Message>>>::try_from(messages)
+                    .expect("tool result should export as an output item");
+
+            let [exported_item] = exported.as_slice() else {
+                panic!("expected exactly one output item, got {exported:?}");
+            };
+            // An absent name must stay absent rather than becoming the empty
+            // string, which the spec rejects via `minLength: 1`.
+            assert_eq!(exported_item.name, item.name);
+            assert_eq!(exported_item.call_id, item.call_id);
+            assert_eq!(
+                exported_item.output_item_type,
+                Some(openai::OutputItemType::FunctionCallOutput)
+            );
+        }
+    }
+
+    fn responses_request_with_function_call_output(namespace: Option<&str>) -> serde_json::Value {
+        let mut output_item = json!({
+            "type": "function_call_output",
+            "call_id": "call_list_databases",
+            "name": "list_databases",
+            "output": r#"{"databases":["admin"]}"#
+        });
+        if let Some(namespace) = namespace {
+            output_item["namespace"] = json!(namespace);
+        }
+
+        json!({
+            "model": "gpt-5.1",
+            "input": [
+                {"role": "user", "content": "Which databases exist?"},
+                {
+                    "type": "function_call",
+                    "call_id": "call_list_databases",
+                    "name": "list_databases",
+                    "arguments": "{}"
+                },
+                output_item
+            ]
+        })
+    }
+
+    #[test]
+    fn function_call_output_namespace_survives_same_format_passthrough() {
+        let request = responses_request_with_function_call_output(Some("mongodb"));
+        let bytes = Bytes::from(serde_json::to_vec(&request).unwrap());
+
+        let transformed = transform_request(bytes.clone(), ProviderFormat::Responses, None)
+            .expect("same-format Responses request should transform");
+
+        match transformed.result {
+            TransformResult::PassThrough(passed) => assert_eq!(passed, bytes),
+            other => panic!("expected byte-preserving passthrough, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn function_call_output_namespace_is_rejected_on_cross_provider_import() {
+        let with_namespace = responses_request_with_function_call_output(Some("mongodb"));
+        let error = transform_request(
+            Bytes::from(serde_json::to_vec(&with_namespace).unwrap()),
+            ProviderFormat::Anthropic,
+            None,
+        )
+        .expect_err("function_call_output namespace should not convert cross-provider");
+        let message = error.to_string();
+        assert!(
+            message.contains("namespace") && message.contains("function_call_output"),
+            "error should name the unsupported field and item kind: {message}"
+        );
+
+        let without_namespace = responses_request_with_function_call_output(None);
+        transform_request(
+            Bytes::from(serde_json::to_vec(&without_namespace).unwrap()),
+            ProviderFormat::Anthropic,
+            None,
+        )
+        .expect("the same item without a namespace should still convert");
+    }
+
+    #[test]
+    fn function_call_output_namespace_is_not_smuggled_into_the_tool_result() {
+        let input_item = openai::InputItem {
+            input_item_type: Some(openai::InputItemType::FunctionCallOutput),
+            call_id: Some("call_list_databases".to_string()),
+            name: Some("list_databases".to_string()),
+            output: Some(openai::Output::String("ok".to_string())),
+            ..Default::default()
+        };
+
+        let messages =
+            <Vec<Message> as TryFromLLM<Vec<openai::InputItem>>>::try_from(vec![input_item])
+                .expect("function_call_output input item should import");
+
+        // Pinning the serialized shape guards against reintroducing the opaque
+        // round-trip carrier used by the tool-call arm: any extra key here means
+        // provider-scoped state slipped into the universal model.
+        assert_eq!(
+            serde_json::to_value(single_tool_result(&messages)).unwrap(),
+            json!({
+                "tool_call_id": "call_list_databases",
+                "tool_name": "list_databases",
+                "output": "ok",
+            })
+        );
+    }
+
+    #[test]
+    fn response_function_call_output_namespace_is_rejected_on_import() {
+        let item = openai::OutputItem {
+            namespace: Some("mongodb".to_string()),
+            ..function_call_output_item(
+                openai::OutputItemType::FunctionCallOutput,
+                Some("list_databases"),
+            )
+        };
+
+        let error = <Vec<Message> as TryFromLLM<Vec<openai::OutputItem>>>::try_from(vec![item])
+            .expect_err("response-side namespace should not enter the universal model");
+        assert!(
+            matches!(error, ConvertError::UnsupportedMapping { .. }),
+            "unexpected error: {error:?}"
         );
     }
 }

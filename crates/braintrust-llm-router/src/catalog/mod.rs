@@ -3,9 +3,9 @@ mod resolver;
 pub mod spec;
 
 pub use fallback::OverlayModelCatalog;
-pub(crate) use resolver::is_gemini_api_model;
 pub use resolver::ModelResolver;
-pub use spec::{ModelFlavor, ModelSpec};
+pub(crate) use resolver::is_gemini_api_model;
+pub use spec::{ModelFlavor, ModelSpec, PricingRate, ProviderMetadata, TierPricing};
 
 use lingua::ProviderFormat;
 
@@ -131,7 +131,7 @@ impl ModelCatalog {
         self.by_format.get(&format).map(Vec::as_slice)
     }
 
-    pub fn child_models<'a>(&'a self, parent: &str) -> impl Iterator<Item = &'a String> + 'a {
+    pub fn child_models<'a>(&'a self, parent: &str) -> impl Iterator<Item = &'a String> + use<'a> {
         self.by_parent
             .get(parent)
             .map(|entries| entries.iter())
@@ -193,6 +193,30 @@ pub fn load_catalog_from_disk<P: AsRef<Path>>(path: P) -> Result<Arc<ModelCatalo
 mod tests {
     use super::*;
     use crate::error::Error;
+
+    #[test]
+    fn unknown_flavor_does_not_fail_whole_catalog_parse() {
+        let catalog = ModelCatalog::from_json_str(
+            r#"{
+  "gpt-5-mini": {
+    "format": "openai",
+    "flavor": "chat"
+  },
+  "some-future-model": {
+    "format": "openai",
+    "flavor": "some-future-flavor"
+  }
+}"#,
+        )
+        .expect("catalog with an unknown flavor parses");
+
+        assert_eq!(catalog.len(), 2);
+        assert!(catalog.get("gpt-5-mini").is_some());
+        assert_eq!(
+            catalog.get("some-future-model").expect("present").flavor,
+            ModelFlavor::Unknown
+        );
+    }
 
     #[test]
     fn fallback_models_are_available_from_any_member() {
@@ -396,6 +420,10 @@ mod tests {
                 input_cost_per_mil_tokens: None,
                 output_cost_per_mil_tokens: None,
                 input_cache_read_cost_per_mil_tokens: None,
+                input_cache_write_cost_per_mil_tokens: None,
+                input_cache_write_5m_cost_per_mil_tokens: None,
+                input_cache_write_1h_cost_per_mil_tokens: None,
+                pricing: None,
                 multimodal: None,
                 reasoning: None,
                 max_input_tokens: None,
@@ -403,6 +431,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                providers: None,
             },
         );
         custom
@@ -467,6 +496,10 @@ mod tests {
                 input_cost_per_mil_tokens: None,
                 output_cost_per_mil_tokens: None,
                 input_cache_read_cost_per_mil_tokens: None,
+                input_cache_write_cost_per_mil_tokens: None,
+                input_cache_write_5m_cost_per_mil_tokens: None,
+                input_cache_write_1h_cost_per_mil_tokens: None,
+                pricing: None,
                 multimodal: None,
                 reasoning: None,
                 max_input_tokens: None,
@@ -474,6 +507,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                providers: None,
             },
         );
 

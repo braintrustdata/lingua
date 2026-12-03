@@ -36756,6 +36756,7 @@
         "title": "SignatureContentBlockDelta",
         "type": "object"
       },
+      "Speed": { "enum": ["standard", "fast"], "type": "string" },
       "SucceededResult": {
         "properties": {
           "message": { "$ref": "#/components/schemas/Message" },
@@ -37353,6 +37354,11 @@
             "default": null,
             "description": "If the request used the priority, standard, or batch tier.",
             "title": "Service Tier"
+          },
+          "speed": {
+            "anyOf": [{ "$ref": "#/components/schemas/Speed" }, { "type": "null" }],
+            "default": null,
+            "description": "The inference speed mode used for this request."
           }
         },
         "required": [
@@ -37364,7 +37370,8 @@
           "output_tokens",
           "output_tokens_details",
           "server_tool_use",
-          "service_tier"
+          "service_tier",
+          "speed"
         ],
         "title": "Usage",
         "type": "object"
@@ -38160,11 +38167,26 @@
           }
         ]
       },
+      "BetaThinkingConfigBetweenTools": {
+        "description": "Skip up-front thinking and provide progress updates between tool calls.",
+        "properties": { "type": { "type": "string", "enum": ["between_tools"] } },
+        "required": ["type"],
+        "title": "ThinkingConfigBetweenTools",
+        "type": "object"
+      },
+      "ThinkingConfigBetweenTools": {
+        "description": "Skip up-front thinking and provide progress updates between tool calls.",
+        "properties": { "type": { "type": "string", "enum": ["between_tools"] } },
+        "required": ["type"],
+        "title": "ThinkingConfigBetweenTools",
+        "type": "object"
+      },
       "ThinkingConfigParam": {
         "description": "Configuration for enabling Claude's extended thinking.\n\nWhen enabled, responses include `thinking` content blocks showing Claude's thinking process before the final answer. Requires a minimum budget of 1,024 tokens and counts towards your `max_tokens` limit.\n\nSee [extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for details.",
         "discriminator": {
           "mapping": {
             "adaptive": "#/components/schemas/ThinkingConfigAdaptive",
+            "between_tools": "#/components/schemas/ThinkingConfigBetweenTools",
             "disabled": "#/components/schemas/ThinkingConfigDisabled",
             "enabled": "#/components/schemas/ThinkingConfigEnabled"
           },
@@ -38174,7 +38196,8 @@
         "oneOf": [
           { "$ref": "#/components/schemas/ThinkingConfigEnabled" },
           { "$ref": "#/components/schemas/ThinkingConfigDisabled" },
-          { "$ref": "#/components/schemas/ThinkingConfigAdaptive" }
+          { "$ref": "#/components/schemas/ThinkingConfigAdaptive" },
+          { "$ref": "#/components/schemas/ThinkingConfigBetweenTools" }
         ],
         "title": "Thinking"
       },
@@ -38183,6 +38206,7 @@
         "discriminator": {
           "mapping": {
             "adaptive": "#/components/schemas/BetaThinkingConfigAdaptive",
+            "between_tools": "#/components/schemas/BetaThinkingConfigBetweenTools",
             "disabled": "#/components/schemas/BetaThinkingConfigDisabled",
             "enabled": "#/components/schemas/BetaThinkingConfigEnabled"
           },
@@ -38192,7 +38216,8 @@
         "oneOf": [
           { "$ref": "#/components/schemas/BetaThinkingConfigEnabled" },
           { "$ref": "#/components/schemas/BetaThinkingConfigDisabled" },
-          { "$ref": "#/components/schemas/BetaThinkingConfigAdaptive" }
+          { "$ref": "#/components/schemas/BetaThinkingConfigAdaptive" },
+          { "$ref": "#/components/schemas/BetaThinkingConfigBetweenTools" }
         ],
         "title": "Thinking"
       },

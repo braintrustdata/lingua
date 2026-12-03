@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use braintrust_llm_router::{
-    serde_json::{json, Value},
     AuthConfig, ClientHeaders, Error, ModelCatalog, ModelFlavor, ModelSpec, Provider,
     ProviderFormat, RawResponseStream, RetryPolicy, Router, RouterBuilder,
+    serde_json::{Value, json},
 };
 use bytes::Bytes;
 
@@ -116,6 +116,10 @@ async fn router_routes_to_stub_provider() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -123,6 +127,7 @@ async fn router_routes_to_stub_provider() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let catalog = Arc::new(catalog);
@@ -184,6 +189,10 @@ async fn router_resolves_provider_alias_in_metadata() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -191,6 +200,7 @@ async fn router_resolves_provider_alias_in_metadata() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let catalog = Arc::new(catalog);
@@ -236,6 +246,10 @@ fn fallback_alias_resolution_skips_aliases_not_eligible_for_model() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -243,6 +257,7 @@ fn fallback_alias_resolution_skips_aliases_not_eligible_for_model() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["eligible".to_string()],
+            providers: None,
         },
     );
     let catalog = Arc::new(catalog);
@@ -299,6 +314,10 @@ async fn router_requires_auth_for_provider() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -306,6 +325,7 @@ async fn router_requires_auth_for_provider() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let catalog = Arc::new(catalog);
@@ -361,6 +381,10 @@ async fn router_reports_missing_provider() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -368,6 +392,7 @@ async fn router_reports_missing_provider() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
 
@@ -648,6 +673,10 @@ async fn anthropic_openai_catalog_format_resolves_to_chat_completions() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -655,6 +684,7 @@ async fn anthropic_openai_catalog_format_resolves_to_chat_completions() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let (router, recorded_format) = anthropic_router(Arc::new(catalog));
@@ -700,6 +730,10 @@ async fn anthropic_native_catalog_format_resolves_to_anthropic() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -707,6 +741,7 @@ async fn anthropic_native_catalog_format_resolves_to_anthropic() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let (router, recorded_format) = anthropic_router(Arc::new(catalog));
@@ -813,14 +848,11 @@ fn openai_router(catalog: Arc<ModelCatalog>) -> (Router, Arc<Mutex<Option<Provid
 
 #[tokio::test]
 async fn reasoning_effort_with_tools_upgrades_format_to_responses() {
-    // Use gpt-5.2-mini (minor version 2 < 3) so model_requires_responses_api() returns
-    // false. Only the body-level detection (reasoning_effort + tools) should trigger the
-    // upgrade from ChatCompletions to Responses.
     let mut catalog = ModelCatalog::empty();
     catalog.insert(
-        "gpt-5.2-mini".into(),
+        "@openai/gpt-5.6-luna".into(),
         ModelSpec {
-            model: "gpt-5.2-mini".into(),
+            model: "@openai/gpt-5.6-luna".into(),
             format: ProviderFormat::ChatCompletions,
             flavor: ModelFlavor::Chat,
             display_name: None,
@@ -828,6 +860,10 @@ async fn reasoning_effort_with_tools_upgrades_format_to_responses() {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -835,12 +871,13 @@ async fn reasoning_effort_with_tools_upgrades_format_to_responses() {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let (router, recorded_format) = openai_router(Arc::new(catalog));
 
     let body = to_body(json!({
-        "model": "gpt-5.2-mini",
+        "model": "@openai/gpt-5.6-luna",
         "messages": [{"role": "user", "content": "Tokyo weather?"}],
         "reasoning_effort": "medium",
         "tools": [{
@@ -860,7 +897,7 @@ async fn reasoning_effort_with_tools_upgrades_format_to_responses() {
     let (request, metadata) = create_request(
         &router,
         body,
-        "gpt-5.2-mini",
+        "@openai/gpt-5.6-luna",
         ProviderFormat::ChatCompletions,
     )
     .await
@@ -892,12 +929,16 @@ async fn responses_required_model_uses_responses_for_anthropic_messages_output()
         ModelSpec {
             model: "gpt-5.5".into(),
             format: ProviderFormat::ChatCompletions,
-            flavor: ModelFlavor::Chat,
+            flavor: ModelFlavor::Responses,
             display_name: None,
             parent: None,
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -905,6 +946,7 @@ async fn responses_required_model_uses_responses_for_anthropic_messages_output()
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     let (router, _recorded_format) = openai_router(Arc::new(catalog));
@@ -949,6 +991,10 @@ fn retry_model_catalog() -> Arc<ModelCatalog> {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -956,6 +1002,7 @@ fn retry_model_catalog() -> Arc<ModelCatalog> {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         },
     );
     Arc::new(catalog)

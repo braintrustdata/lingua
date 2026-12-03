@@ -26,6 +26,7 @@ import {
   ANTHROPIC_OPUS_MODEL,
   GOOGLE_MODEL,
   GOOGLE_GEMINI_3_MODEL,
+  GOOGLE_GEMINI_4_MODEL,
   GOOGLE_IMAGE_MODEL,
   GOOGLE_TTS_MODEL,
   BEDROCK_MODEL,
@@ -96,10 +97,43 @@ const openAIMultipleReasoningSignaturesReplayAssistantMessage: ChatCompletionAss
     reasoning_signature: openAIMultipleReasoningSignatures,
   };
 
+const chatCompletionsVertexLabelsRequest = {
+  model: OPENAI_CHAT_COMPLETIONS_MODEL,
+  messages: [{ role: "user", content: "Hello" }],
+  labels: { bt_project: "openai-format", team: "cx" },
+} satisfies OpenAI.Chat.Completions.ChatCompletionCreateParams & {
+  labels: Record<string, string>;
+};
+
+const gemini4ReasoningBudgetRequest = {
+  model: OPENAI_CHAT_COMPLETIONS_MODEL,
+  messages: [{ role: "user", content: "Say ok." }],
+  reasoning_enabled: true,
+  reasoning_budget: 1024,
+} satisfies OpenAI.Chat.Completions.ChatCompletionCreateParams & {
+  reasoning_enabled: boolean;
+  reasoning_budget: number;
+};
+
+const sonnet55BetweenToolsThinking: NonNullable<
+  AnthropicMessageCreateParams["thinking"]
+> = {
+  type: "between_tools",
+};
+
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
 export const paramsCases: TestCaseCollection = {
+  chatCompletionsVertexLabelsParam: {
+    "chat-completions": chatCompletionsVertexLabelsRequest,
+    responses: null,
+    anthropic: null,
+    google: null,
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
   googleInlineAudioParam: {
     "chat-completions": null,
     responses: null,
@@ -679,6 +713,109 @@ export const paramsCases: TestCaseCollection = {
     bedrock: null,
   },
 
+  // Capture a text-only response when Sonnet 5.5 has no tools to call.
+  anthropicSonnet55BetweenToolsLowEffortParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-sonnet-5-5",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+      thinking: sonnet55BetweenToolsThinking,
+      output_config: { effort: "low" },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["anthropic"],
+  },
+
+  // Capture a tool call and follow-up with between-tools thinking at high effort.
+  anthropicSonnet55BetweenToolsHighEffortParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-sonnet-5-5",
+      max_tokens: 4096,
+      messages: [
+        {
+          role: "user",
+          content: "Call get_weather for Tokyo, then report the temperature.",
+        },
+      ],
+      thinking: sonnet55BetweenToolsThinking,
+      output_config: { effort: "high" },
+      tools: [
+        {
+          name: "get_weather",
+          description: "Get the temperature for a location.",
+          input_schema: {
+            type: "object",
+            properties: { location: { type: "string" } },
+            required: ["location"],
+          },
+        },
+      ],
+      tool_choice: { type: "auto" },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["anthropic"],
+  },
+
+  anthropicSonnet5AdaptiveThinkingDisplaySummarizedParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-sonnet-5",
+      max_tokens: 4096,
+      messages: [
+        {
+          role: "user",
+          content:
+            "A fair coin is flipped until either HHT or HTH first appears. What is the probability that HHT appears first, and what is the expected number of flips until stopping? Derive both results using state equations.",
+        },
+      ],
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+    },
+    google: null,
+    bedrock: null,
+    "bedrock-anthropic": {
+      model: "us.anthropic.claude-sonnet-5",
+      max_tokens: 4096,
+      messages: [
+        {
+          role: "user",
+          content:
+            "A fair coin is flipped until either HHT or HTH first appears. What is the probability that HHT appears first, and what is the expected number of flips until stopping? Derive both results using state equations.",
+        },
+      ],
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+    },
+  },
+
+  anthropicOpus5AdaptiveThinkingDisplaySummarizedParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-opus-5",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+    },
+    google: null,
+    bedrock: null,
+    "bedrock-anthropic": {
+      model: "us.anthropic.claude-opus-5",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+    },
+  },
+
   anthropicOpus5DisabledThinkingHighEffortParam: {
     "chat-completions": null,
     responses: null,
@@ -690,6 +827,49 @@ export const paramsCases: TestCaseCollection = {
       output_config: { effort: "high" },
     },
     google: null,
+    bedrock: null,
+  },
+
+  chatCompletionsFileFilenameToGoogleDisplayNameParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What does the attached document say?" },
+            {
+              type: "file",
+              file: {
+                filename: "greeting.pdf",
+                file_data:
+                  "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggNDkgPj4Kc3RyZWFtCkJUIC9GMSAxMiBUZiAyMCAxMDAgVGQgKEhlbGxvIGZyb20gTGluZ3VhLikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMxMSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQxMAolJUVPRgo=",
+              },
+            },
+          ],
+        },
+      ],
+    },
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_MODEL,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: "What does the attached document say?" },
+            {
+              inlineData: {
+                mimeType: "application/pdf",
+                data: "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggNDkgPj4Kc3RyZWFtCkJUIC9GMSAxMiBUZiAyMCAxMDAgVGQgKEhlbGxvIGZyb20gTGluZ3VhLikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMxMSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQxMAolJUVPRgo=",
+                displayName: "greeting.pdf",
+              },
+            },
+          ],
+        },
+      ],
+    },
     bedrock: null,
   },
 
@@ -839,12 +1019,61 @@ export const paramsCases: TestCaseCollection = {
           call_id: "6k7x6c84",
           name: "list_databases",
           arguments: "{}",
+          status: "completed",
         },
         {
           type: "function_call_output",
           call_id: "6k7x6c84",
           output:
             '[{"type":"text","text":"{\\"databases\\":[\\"admin\\",\\"config\\",\\"local\\"]}"}]',
+        },
+      ],
+      tools: [
+        {
+          type: "function",
+          name: "list_databases",
+          description: "List databases in the connected MongoDB instance.",
+          parameters: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+          strict: false,
+        },
+      ],
+      tool_choice: "auto",
+    },
+    anthropic: null,
+    google: null,
+    bedrock: null,
+  },
+
+  responsesFunctionCallOutputToolNameParam: {
+    "chat-completions": null,
+    responses: {
+      model: OPENAI_RESPONSES_MODEL,
+      input: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "What databases exist in the connected MongoDB instance? Use the list_databases tool.",
+            },
+          ],
+        },
+        {
+          type: "function_call",
+          call_id: "6k7x6c84",
+          name: "list_databases",
+          arguments: "{}",
+        },
+        {
+          type: "function_call_output",
+          call_id: "6k7x6c84",
+          name: "list_databases",
+          output:
+            '[{"text":"{\\"databases\\":[\\"admin\\",\\"config\\",\\"local\\"]}","type":"text"}]',
         },
       ],
       tools: [
@@ -968,6 +1197,70 @@ export const paramsCases: TestCaseCollection = {
           format: { type: "text" },
         },
       ],
+    },
+    anthropic: null,
+    google: null,
+    bedrock: null,
+  },
+
+  responsesFinalAnswerStreamingParam: {
+    "chat-completions": null,
+    responses: {
+      model: OPENAI_MINI_REASONING_MODEL,
+      input: [
+        {
+          role: "user",
+          content:
+            "What are you shopping for today? Reply in one short sentence.",
+        },
+      ],
+      instructions:
+        "If you send a progress message, mark it as commentary. Send the answer as a final answer.",
+      reasoning: { effort: "low" },
+      max_output_tokens: 100,
+      store: false,
+      stream: true,
+    },
+    anthropic: null,
+    google: null,
+    bedrock: null,
+  },
+
+  // A commentary message followed by a tool call and no final answer: the
+  // model stops to wait for the tool result. Responses -> Chat Completions
+  // streaming must complete the tool-call turn instead of aborting.
+  responsesCommentaryToolCallStreamingParam: {
+    "chat-completions": null,
+    responses: {
+      model: OPENAI_MINI_REASONING_MODEL,
+      input: [
+        {
+          role: "user",
+          content:
+            "Generate a SQL WHERE expression for traces where metadata.session_id contains 'afd' and metrics.latency is greater than 5.",
+        },
+      ],
+      instructions:
+        "You generate SQL filters using the sql_query tool. Before calling the tool, send a brief commentary progress message explaining what you will do. Then call sql_query exactly once. Do not provide a final answer before receiving the tool result. Stop and wait for the tool result.",
+      tools: [
+        {
+          type: "function",
+          name: "sql_query",
+          description: "Submit a SQL filter for validation.",
+          strict: true,
+          parameters: {
+            type: "object",
+            properties: { query: { type: "string" } },
+            required: ["query"],
+            additionalProperties: false,
+          },
+        },
+      ],
+      parallel_tool_calls: false,
+      reasoning: { effort: "low" },
+      max_output_tokens: 300,
+      store: false,
+      stream: true,
     },
     anthropic: null,
     google: null,
@@ -1936,6 +2229,35 @@ export const paramsCases: TestCaseCollection = {
     bedrock: null,
   },
 
+  toolSchemaPropertyOrderParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [{ role: "user", content: "Select Clear and explain why." }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "select_choice",
+            parameters: {
+              type: "object",
+              properties: {
+                reasons: { type: "string" },
+                choice: { type: "string", enum: ["Hold", "Clear"] },
+              },
+              required: ["reasons", "choice"],
+              additionalProperties: false,
+            },
+          },
+        },
+      ],
+      tool_choice: { type: "function", function: { name: "select_choice" } },
+    },
+    responses: null,
+    anthropic: null,
+    google: null,
+    bedrock: null,
+  },
+
   toolChoiceRequiredParam: {
     "chat-completions": {
       model: OPENAI_CHAT_COMPLETIONS_MODEL,
@@ -2483,6 +2805,28 @@ export const paramsCases: TestCaseCollection = {
     },
     google: null,
     bedrock: null,
+  },
+
+  haiku55SamplingParams: {
+    "chat-completions": {
+      model: OPENAI_NON_REASONING_MODEL,
+      messages: [{ role: "user", content: "Say hi." }],
+      temperature: 0.7,
+      top_p: 0.9,
+    },
+    responses: null,
+    anthropic: {
+      model: "claude-haiku-5-5",
+      max_tokens: 1024,
+      messages: [{ role: "user", content: "Say hi." }],
+    },
+    "vertex-anthropic": null,
+    google: null,
+    bedrock: {
+      modelId: "global.anthropic.claude-haiku-5-5",
+      messages: [{ role: "user", content: [{ text: "Say hi." }] }],
+      inferenceConfig: { maxTokens: 1024 },
+    },
   },
 
   bedrockAnthropicOpus48SamplingParam: {
@@ -3092,6 +3436,33 @@ export const paramsCases: TestCaseCollection = {
 
   // === Output Config (structured output) ===
 
+  outputFormatOptionalJsonSchemaParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: ANTHROPIC_MODEL,
+      max_tokens: 1024,
+      messages: [
+        { role: "user", content: "Return JSON with answer set to hello." },
+      ],
+      output_format: {
+        type: "json_schema",
+        schema: {
+          type: "object",
+          properties: {
+            answer: { type: "string" },
+            reasoning: { type: "string" },
+          },
+          required: ["answer"],
+          additionalProperties: false,
+        },
+      },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["responses"],
+  },
+
   outputFormatJsonSchemaParam: {
     "chat-completions": null,
     responses: null,
@@ -3170,6 +3541,135 @@ export const paramsCases: TestCaseCollection = {
   },
 
   // === Google-Specific Parameters ===
+
+  // GATE-123: Gemini 4 rejects thinkingBudget on Vertex and MINIMAL everywhere,
+  // so Chat Completions reasoning params must become a supported thinkingLevel.
+  gemini4ReasoningEffortHighParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [{ role: "user", content: "Say ok." }],
+      reasoning_effort: "high",
+    },
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.HIGH,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
+  gemini4ReasoningEffortMinimalParam: {
+    "chat-completions": {
+      model: OPENAI_CHAT_COMPLETIONS_MODEL,
+      messages: [{ role: "user", content: "Say ok." }],
+      reasoning_effort: "minimal",
+    },
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
+  // The playground default (reasoning enabled + budget 1024) saved on a Gemini 4 prompt.
+  gemini4ReasoningBudgetParam: {
+    "chat-completions": gemini4ReasoningBudgetRequest,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+          includeThoughts: true,
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
+  },
+
+  thinkingLevelLowercaseLowParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_3_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "low",
+        },
+      },
+    },
+    bedrock: null,
+  },
+
+  thinkingLevelLowercaseMediumParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_3_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "medium",
+        },
+      },
+    },
+    bedrock: null,
+  },
+
+  thinkingLevelLowercaseHighParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_3_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "high",
+        },
+      },
+    },
+    bedrock: null,
+  },
+
+  thinkingLevelLowercaseMinimalParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_3_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "minimal",
+        },
+      },
+    },
+    bedrock: null,
+  },
 
   thinkingLevelParam: {
     "chat-completions": null,

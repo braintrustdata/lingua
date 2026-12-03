@@ -10,7 +10,7 @@ use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 
 use crate::processing::adapters::{
-    insert_opt_bool, insert_opt_f64, insert_opt_i64, insert_opt_value, ProviderAdapter,
+    ProviderAdapter, insert_opt_bool, insert_opt_f64, insert_opt_i64, insert_opt_value,
 };
 use crate::processing::transform::TransformError;
 use crate::providers::openai::capabilities::{
@@ -19,8 +19,8 @@ use crate::providers::openai::capabilities::{
     supports_prompt_cache_breakpoint,
 };
 use crate::providers::openai::convert::{
-    messages_to_chat_completion_messages, ChatCompletionRequestMessageExt,
-    ChatCompletionResponseMessageExt,
+    ChatCompletionRequestMessageExt, ChatCompletionResponseMessageExt,
+    messages_to_chat_completion_messages,
 };
 use crate::providers::openai::generated::{ServiceTier, WebSearch};
 use crate::providers::openai::params::{
@@ -39,12 +39,14 @@ use crate::universal::reasoning::effort_to_budget;
 use crate::universal::request::{
     ReasoningConfig, ReasoningEffort, TokenBudget, UniversalMetadataUserView,
 };
-use crate::universal::tools::{tools_to_openai_chat_value, BuiltinToolProvider, UniversalTool};
+use crate::universal::response::OpenAIChatUsageView;
+use crate::universal::tools::{BuiltinToolProvider, UniversalTool, tools_to_openai_chat_value};
 use crate::universal::{
-    parse_stop_sequences, ServedServiceTier, UniversalParams, UniversalRequest, UniversalResponse,
-    UniversalStreamChoice, UniversalStreamChunk, UniversalUsage, PLACEHOLDER_MODEL,
+    PLACEHOLDER_MODEL, ServedServiceTier, UniversalParams, UniversalRequest, UniversalResponse,
+    UniversalStreamChoice, UniversalStreamChunk, UniversalUsage, parse_stop_sequences,
 };
-use serde::{de::IgnoredAny, Deserialize};
+use serde::{Deserialize, de::IgnoredAny};
+use serde_with::{DefaultOnError, serde_as};
 use std::collections::BTreeMap;
 use std::convert::TryInto;
 
@@ -61,23 +63,15 @@ enum OpenAICompatibleServiceTier {
 #[serde(rename_all = "snake_case")]
 enum OpenAICompatibleServiceTierExtension {
     OnDemand,
+    Standard,
 }
 
-fn attach_stream_service_tier(
-    payload: &Value,
-    mut chunk: UniversalStreamChunk,
-) -> Result<UniversalStreamChunk, TransformError> {
-    #[derive(Deserialize)]
-    struct OpenAIStreamServiceTierView {
-        service_tier: Option<OpenAICompatibleServiceTier>,
-    }
-
-    chunk.served_service_tier =
-        serde_json::from_value::<OpenAIStreamServiceTierView>(payload.clone())
-            .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?
-            .service_tier
-            .map(served_service_tier_from_openai_compatible);
-    Ok(chunk)
+#[serde_as]
+#[derive(Deserialize)]
+struct OpenAIChatStreamMetadata {
+    service_tier: Option<OpenAICompatibleServiceTier>,
+    #[serde_as(as = "Option<DefaultOnError>")]
+    usage: Option<OpenAIChatUsageView>,
 }
 
 fn served_service_tier_from_openai_compatible(
@@ -89,6 +83,9 @@ fn served_service_tier_from_openai_compatible(
         }
         OpenAICompatibleServiceTier::Extension(OpenAICompatibleServiceTierExtension::OnDemand) => {
             ServedServiceTier::OnDemand
+        }
+        OpenAICompatibleServiceTier::Extension(OpenAICompatibleServiceTierExtension::Standard) => {
+            ServedServiceTier::Standard
         }
     }
 }
@@ -245,7 +242,14 @@ impl ProviderAdapter for OpenAIAdapter {
     }
 
     fn detect_passthrough_request(&self, payload: &Value) -> bool {
+        #[derive(serde::Deserialize)]
+        struct ReasoningModeView {
+            reasoning_mode: Option<super::params::ChatReasoningMode>,
+        }
+
         try_parse_openai(payload).is_ok()
+            && ReasoningModeView::deserialize(payload)
+                .is_ok_and(|view| view.reasoning_mode.is_none())
     }
 
     fn request_requires_json_response(&self, payload: &Value) -> Result<bool, TransformError> {
@@ -302,12 +306,27 @@ impl ProviderAdapter for OpenAIAdapter {
 
         // Build ReasoningConfig from all reasoning-related fields
         // Priority: reasoning_enabled: false takes precedence, then reasoning_budget, then reasoning_effort
-        let reasoning = build_reasoning_config(
-            typed_params.reasoning_enabled,
-            typed_params.reasoning_budget,
-            typed_params.reasoning_effort,
-            max_tokens,
-        );
+        let reasoning = match typed_params.reasoning_mode {
+            Some(super::params::ChatReasoningMode::BetweenTools)
+                if typed_params.reasoning_budget.is_some() =>
+            {
+                return Err(TransformError::ToUniversalFailed(
+                    "between_tools thinking does not support reasoning_budget".to_string(),
+                ));
+            }
+            Some(super::params::ChatReasoningMode::BetweenTools) => Some(ReasoningConfig {
+                enabled: Some(true),
+                effort: typed_params.reasoning_effort.map(Into::into),
+                canonical: Some(crate::universal::ReasoningCanonical::BetweenTools),
+                ..Default::default()
+            }),
+            None => build_reasoning_config(
+                typed_params.reasoning_enabled,
+                typed_params.reasoning_budget,
+                typed_params.reasoning_effort,
+                max_tokens,
+            ),
+        };
 
         // Build canonical params from typed fields
         let canonical_metadata = typed_params.metadata.clone().or_else(|| {
@@ -436,6 +455,7 @@ impl ProviderAdapter for OpenAIAdapter {
     }
 
     fn request_from_universal(&self, req: &UniversalRequest) -> Result<Value, TransformError> {
+        req.params.validate_reasoning_target(self.format())?;
         let model = req.model.as_ref().ok_or(TransformError::ValidationFailed {
             target: ProviderFormat::ChatCompletions,
             reason: "missing model".to_string(),
@@ -500,21 +520,21 @@ impl ProviderAdapter for OpenAIAdapter {
         // Output stop sequences as array (OpenAI accepts both string and array)
         if let Some(raw_stop) = openai_extras_view.stop.as_ref() {
             obj.insert("stop".into(), raw_stop.clone());
-        } else if let Some(ref stop) = req.params.stop {
-            if !stop.is_empty() {
-                obj.insert(
-                    "stop".into(),
-                    Value::Array(stop.iter().map(|s| Value::String(s.clone())).collect()),
-                );
-            }
+        } else if let Some(ref stop) = req.params.stop
+            && !stop.is_empty()
+        {
+            obj.insert(
+                "stop".into(),
+                Value::Array(stop.iter().map(|s| Value::String(s.clone())).collect()),
+            );
         }
         // Convert tools to OpenAI Chat format
         if let Some(raw_tools) = openai_extras_view.tools.as_ref() {
             obj.insert("tools".into(), raw_tools.clone());
-        } else if let Some(tools) = &req.params.tools {
-            if let Some(tools_value) = tools_to_openai_chat_value(tools)? {
-                obj.insert("tools".into(), tools_value);
-            }
+        } else if let Some(tools) = &req.params.tools
+            && let Some(tools_value) = tools_to_openai_chat_value(tools)?
+        {
+            obj.insert("tools".into(), tools_value);
         }
         if let Some(raw_web_search_options) = openai_extras_view.web_search_options.as_ref() {
             obj.insert("web_search_options".into(), raw_web_search_options.clone());
@@ -726,6 +746,8 @@ impl ProviderAdapter for OpenAIAdapter {
             messages,
             usage,
             served_service_tier,
+            served_speed: None,
+            inference_geo: None,
             finish_reason,
             finish_reasons,
         })
@@ -803,6 +825,7 @@ impl ProviderAdapter for OpenAIAdapter {
     // Streaming response handling
     // =========================================================================
 
+    #[allow(clippy::collapsible_if)] // Keep the existing Value checks unchanged for the typed-boundary check
     fn detect_stream_response(&self, payload: &Value) -> bool {
         // OpenAI streaming chunk has object="chat.completion.chunk"
         // or has choices array with delta field
@@ -849,10 +872,9 @@ impl ProviderAdapter for OpenAIAdapter {
             })
             .unwrap_or_default();
 
-        // Extract usage if present (usually only on final chunk)
-        let usage = UniversalUsage::extract_from_response(&payload, self.format());
-
-        let result = Ok(Some(UniversalStreamChunk::new(
+        let metadata = OpenAIChatStreamMetadata::deserialize(&payload)
+            .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
+        let mut chunk = UniversalStreamChunk::new(
             payload.get("id").and_then(Value::as_str).map(String::from),
             payload
                 .get("model")
@@ -860,14 +882,12 @@ impl ProviderAdapter for OpenAIAdapter {
                 .map(String::from),
             choices,
             payload.get("created").and_then(Value::as_u64),
-            usage,
-        )));
-
-        result.and_then(|chunk| {
-            chunk
-                .map(|chunk| attach_stream_service_tier(&payload, chunk))
-                .transpose()
-        })
+            metadata.usage.map(UniversalUsage::from),
+        );
+        chunk.served_service_tier = metadata
+            .service_tier
+            .map(served_service_tier_from_openai_compatible);
+        Ok(Some(chunk))
     }
 
     fn stream_from_universal(&self, chunk: &UniversalStreamChunk) -> Result<Value, TransformError> {
@@ -979,8 +999,8 @@ fn build_reasoning_config(
     reasoning_effort: Option<OpenAIReasoningEffort>,
     max_tokens: Option<i64>,
 ) -> Option<ReasoningConfig> {
-    use crate::universal::reasoning::budget_to_effort;
     use crate::universal::ReasoningCanonical;
+    use crate::universal::reasoning::budget_to_effort;
 
     if reasoning_enabled.is_none() && reasoning_budget.is_none() && reasoning_effort.is_none() {
         return None;
@@ -1056,6 +1076,16 @@ mod tests {
         ));
     }
 
+    fn assert_service_tier_omitted(value: Value) {
+        #[derive(Deserialize)]
+        struct ServiceTierView {
+            service_tier: Option<ServiceTier>,
+        }
+
+        let output: ServiceTierView = serde_json::from_value(value).unwrap();
+        assert!(output.service_tier.is_none());
+    }
+
     #[test]
     fn test_openai_detect_request() {
         let adapter = OpenAIAdapter;
@@ -1093,6 +1123,26 @@ mod tests {
         assert_eq!(request["messages"][0]["content"][0]["type"], "input_audio");
     }
 
+    // Compatible providers may omit total_tokens or send malformed usage; retain the existing tolerance.
+    #[test]
+    fn test_openai_chat_stream_accepts_compatible_usage() {
+        let adapter = OpenAIAdapter;
+        let partial = adapter
+            .stream_to_universal(json!({
+                "choices": [],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1}
+            }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial.usage.unwrap().total_tokens, Some(6));
+
+        let malformed = adapter
+            .stream_to_universal(json!({"choices": [], "usage": "invalid"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(malformed.usage.unwrap().total_tokens, None);
+    }
+
     #[test]
     fn test_openai_stream_preserves_service_tier() {
         #[derive(Deserialize)]
@@ -1118,6 +1168,69 @@ mod tests {
         let output: StreamChunkView =
             serde_json::from_value(adapter.stream_from_universal(&universal).unwrap()).unwrap();
         assert_eq!(output.service_tier, Some(ServiceTier::Priority));
+    }
+
+    #[test]
+    fn test_openai_rejects_unknown_service_tier() {
+        let adapter = OpenAIAdapter;
+        let payload = json!({"service_tier": "unknown_tier", "choices": []});
+        for error in [
+            adapter.response_to_universal(payload.clone()).unwrap_err(),
+            adapter.stream_to_universal(payload).unwrap_err(),
+        ] {
+            assert!(matches!(error, TransformError::ToUniversalFailed(_)));
+            assert!(error.to_string().contains("OpenAICompatibleServiceTier"));
+        }
+    }
+
+    #[test]
+    fn test_openai_response_accepts_standard_service_tier() {
+        let adapter = OpenAIAdapter;
+        let payload = json!({
+            "id": "chatcmpl_standard_tier",
+            "object": "chat.completion",
+            "created": 1722960000,
+            "model": "gemini-3.1-flash-lite",
+            "service_tier": "standard",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "hello" },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6 }
+        });
+        let universal = adapter.response_to_universal(payload).unwrap();
+        assert_eq!(
+            universal.served_service_tier,
+            Some(ServedServiceTier::Standard)
+        );
+        let output = adapter.response_from_universal(&universal).unwrap();
+        assert_service_tier_omitted(output);
+    }
+
+    #[test]
+    fn test_openai_stream_accepts_standard_service_tier() {
+        let adapter = OpenAIAdapter;
+        for choices in [
+            json!([{"index": 0, "delta": {"content": "hello"}, "finish_reason": null}]),
+            json!([]),
+        ] {
+            let payload = json!({
+                "id": "chatcmpl_standard_tier",
+                "object": "chat.completion.chunk",
+                "model": "gemini-3.1-flash-lite",
+                "service_tier": "standard",
+                "choices": choices,
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+            });
+            let universal = adapter.stream_to_universal(payload).unwrap().unwrap();
+            assert_eq!(
+                universal.served_service_tier,
+                Some(ServedServiceTier::Standard)
+            );
+            let output = adapter.stream_from_universal(&universal).unwrap();
+            assert_service_tier_omitted(output);
+        }
     }
 
     #[test]
@@ -1200,11 +1313,13 @@ mod tests {
             universal.params.prompt_cache_key,
             Some("cache-key-1".to_string())
         );
-        assert!(!universal
-            .params
-            .extras
-            .get(&ProviderFormat::ChatCompletions)
-            .is_some_and(|extras| extras.contains_key("prompt_cache_key")));
+        assert!(
+            !universal
+                .params
+                .extras
+                .get(&ProviderFormat::ChatCompletions)
+                .is_some_and(|extras| extras.contains_key("prompt_cache_key"))
+        );
     }
 
     #[test]
@@ -1358,6 +1473,8 @@ mod tests {
             ],
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: None,
             finish_reasons: Vec::new(),
         };
@@ -2126,9 +2243,11 @@ mod tests {
         };
 
         let error = adapter.request_from_universal(&req).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Tool 'web_search' of type 'allowed_domains' is not supported by openai"));
+        assert!(
+            error
+                .to_string()
+                .contains("Tool 'web_search' of type 'allowed_domains' is not supported by openai")
+        );
     }
 
     #[test]

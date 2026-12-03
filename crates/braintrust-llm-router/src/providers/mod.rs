@@ -7,8 +7,10 @@ mod databricks;
 mod google;
 mod json_selection;
 mod mistral;
+mod nace;
 mod openai;
 mod remote_media;
+mod typesafe;
 mod vertex;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider};
@@ -19,19 +21,23 @@ pub(crate) use body_model::rewrite_body_model_if_required;
 pub use databricks::{DatabricksConfig, DatabricksProvider};
 pub use google::{GoogleConfig, GoogleProvider};
 pub use mistral::{MistralConfig, MistralProvider};
+pub use nace::{NaceConfig, NaceProvider};
 pub use openai::{
-    is_openai_compatible, openai_compatible_endpoint, OpenAICompatibleEndpoint, OpenAIConfig,
-    OpenAIProvider,
+    OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider, is_openai_compatible,
+    openai_compatible_endpoint,
 };
 pub(crate) use remote_media::{
-    prepare_request_with_remote_media, reject_remote_responses_audio, RemoteMediaPolicy,
+    RemoteMediaPolicy, prepare_request_with_remote_media, reject_remote_responses_audio,
 };
+pub(crate) use typesafe::typesafe_client_headers;
+pub use typesafe::{TypeSafeConfig, TypeSafeProvider};
 pub use vertex::{VertexConfig, VertexProvider};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::serde_json::{self, Value};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::Url;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -40,6 +46,26 @@ use crate::catalog::ModelSpec;
 use crate::error::{Error, Result};
 use crate::streaming::RawResponseStream;
 use lingua::ProviderFormat;
+
+/// Preserve an optional proxy prefix and avoid appending `/v1` twice.
+fn v1_api_url(endpoint: &Url, path: &str) -> Result<Url> {
+    let mut url = endpoint.clone();
+    let has_version = url
+        .path_segments()
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
+        == Some("v1");
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
+        segments.pop_if_empty();
+        if !has_version {
+            segments.push("v1");
+        }
+        segments.push(path);
+    }
+    Ok(url)
+}
 
 /// Header prefixes blocked from forwarding to upstream LLM providers.
 pub const BLOCKED_HEADER_PREFIXES: &[&str] = &["x-amzn", "x-bt", "sec-", "cf-"];
@@ -109,6 +135,10 @@ impl ClientHeaders {
         self.user_configured
             .insert(header_name.as_str().to_string(), value);
         Ok(())
+    }
+
+    pub(crate) fn user_configured_headers(&self) -> &HashMap<String, String> {
+        &self.user_configured
     }
 
     fn apply_inner(&self, headers: &mut HeaderMap) {
@@ -210,6 +240,8 @@ pub(crate) fn enable_streaming_payload(payload: Bytes, format: ProviderFormat) -
         | ProviderFormat::Converse
         | ProviderFormat::BedrockAnthropic
         | ProviderFormat::VertexAnthropic
+        | ProviderFormat::Decisions
+        | ProviderFormat::TypeSafe
         | ProviderFormat::Unknown => return payload,
     }
 
@@ -227,6 +259,10 @@ pub(crate) fn enable_streaming_payload(payload: Bytes, format: ProviderFormat) -
 /// Providers are pure HTTP clients - they receive pre-transformed payloads
 /// as bytes, forward them to the upstream API, and return raw bytes responses.
 /// All format transformations happen in the Router layer via lingua.
+#[allow(
+    clippy::double_must_use,
+    reason = "async_trait adds #[must_use] to methods that already return must-use futures"
+)]
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Provider identifier (e.g., "openai", "anthropic").
@@ -316,6 +352,20 @@ impl dyn Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_api_url_preserves_proxy_prefixes_and_appends_version_once() {
+        for (path, expected) in [
+            ("", "/v1/models"),
+            ("/", "/v1/models"),
+            ("/v1", "/v1/models"),
+            ("/proxy", "/proxy/v1/models"),
+            ("/proxy/v1/", "/proxy/v1/models"),
+        ] {
+            let endpoint = Url::parse(&format!("https://example.com{path}")).unwrap();
+            assert_eq!(v1_api_url(&endpoint, "models").unwrap().path(), expected);
+        }
+    }
 
     #[test]
     fn disable_streaming_payload_removes_stream_fields() {

@@ -3,23 +3,23 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
-    sign, SignableBody, SignableRequest, SigningParams, SigningSettings,
+    SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
 };
 use aws_sigv4::sign::v4;
 use aws_smithy_runtime_api::client::identity::Identity;
 use bytes::Bytes;
 use http::Request as HttpRequest;
 use lingua::serde_json::Value;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::Url;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
 
 use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
-use crate::client::{build_middleware_client, ClientSettings};
+use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
 use crate::providers::ClientHeaders;
-use crate::streaming::{bedrock_event_stream, sse_stream, RawResponseStream};
+use crate::streaming::{RawResponseStream, bedrock_event_stream, sse_stream};
 use lingua::ProviderFormat;
 
 /// Percent-encode a Bedrock model identifier for use as a single URL path
@@ -185,6 +185,21 @@ impl BedrockProvider {
             return self.mantle_openai_url("chat/completions");
         }
 
+        self.openai_url("chat/completions")
+    }
+
+    fn responses_url(&self, model: &str) -> Result<Url> {
+        let is_inference_profile = model.split_once('.').is_some_and(|(prefix, _)| {
+            matches!(prefix, "global" | "us" | "eu" | "apac" | "au" | "jp" | "in")
+        });
+        if self.is_aws_managed_endpoint() && !is_inference_profile {
+            return self.mantle_openai_url("responses");
+        }
+
+        self.openai_url("responses")
+    }
+
+    fn openai_url(&self, suffix: &str) -> Result<Url> {
         let mut url = self.config.endpoint.clone();
         // The AWS-managed `bedrock-runtime` host serves the OpenAI API under
         // `/openai/v1`; a custom api_base uses a plain `/v1/chat/completions`.
@@ -206,32 +221,7 @@ impl BedrockProvider {
             if !has_v1 {
                 segments.push("v1");
             }
-            segments.push("chat");
-            segments.push("completions");
-        }
-        Ok(url)
-    }
-
-    fn responses_url(&self) -> Result<Url> {
-        // AWS serves the Responses API on the `bedrock-mantle` host; a custom
-        // api_base is honored as-is with `v1/responses` appended.
-        if self.is_aws_managed_endpoint() {
-            return self.mantle_openai_url("responses");
-        }
-
-        let mut url = self.config.endpoint.clone();
-        let has_v1 = url
-            .path_segments()
-            .is_some_and(|segments| segments.into_iter().any(|segment| segment == "v1"));
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
-            segments.pop_if_empty();
-            if !has_v1 {
-                segments.push("v1");
-            }
-            segments.push("responses");
+            segments.extend(suffix.split('/'));
         }
         Ok(url)
     }
@@ -279,6 +269,17 @@ impl BedrockProvider {
             .ok_or_else(|| Error::InvalidRequest("Bedrock endpoint missing host".into()))?;
         builder = builder.header("host", host_header_value.as_str());
         header_pairs.push(("host".to_string(), host_header_value));
+        for (name, value) in client_headers.user_configured_headers() {
+            if matches!(
+                name.as_str(),
+                "content-type" | "host" | "authorization" | "x-amz-date"
+            ) || (name == "x-amz-security-token" && session_token.is_some())
+            {
+                continue;
+            }
+            builder = builder.header(name.as_str(), value.as_str());
+            header_pairs.push((name.clone(), value.clone()));
+        }
         let request = builder
             .body(body.to_vec())
             .map_err(|e| Error::InvalidRequest(format!("failed to build http request: {e}")))?;
@@ -411,7 +412,7 @@ impl crate::providers::Provider for BedrockProvider {
         let url = match format {
             ProviderFormat::BedrockAnthropic => self.invoke_model_url(&spec.model, false)?,
             ProviderFormat::ChatCompletions => self.chat_completions_url(&spec.model)?,
-            ProviderFormat::Responses => self.responses_url()?,
+            ProviderFormat::Responses => self.responses_url(&spec.model)?,
             _ => self.converse_url(&spec.model, false)?,
         };
         let response = self.send_signed(url, payload, auth, client_headers).await?;
@@ -435,7 +436,7 @@ impl crate::providers::Provider for BedrockProvider {
         let url = match format {
             ProviderFormat::BedrockAnthropic => self.invoke_model_url(&spec.model, true)?,
             ProviderFormat::ChatCompletions => self.chat_completions_url(&spec.model)?,
-            ProviderFormat::Responses => self.responses_url()?,
+            ProviderFormat::Responses => self.responses_url(&spec.model)?,
             _ => self.converse_url(&spec.model, true)?,
         };
 
@@ -486,13 +487,13 @@ mod tests {
     use super::*;
     use crate::catalog::{ModelFlavor, ModelSpec};
     use crate::providers::remote_media::{
-        inline_remote_media_with_fetch, prepare_request_with_remote_media_and_fetch,
-        RemoteMediaPolicy,
+        RemoteMediaPolicy, inline_remote_media_with_fetch,
+        prepare_request_with_remote_media_and_fetch,
     };
     use lingua::universal::message::Message;
     use lingua::util::media::MediaBlock;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn provider() -> BedrockProvider {
         let config = BedrockConfig {
@@ -514,6 +515,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -521,6 +526,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -546,6 +552,48 @@ mod tests {
         assert_eq!(
             headers.get("x-api-key"),
             Some(&HeaderValue::from_static("test-api-key"))
+        );
+    }
+
+    #[test]
+    fn build_headers_signs_configured_bedrock_request_metadata() {
+        let provider = provider();
+        let url = provider
+            .invoke_model_url("anthropic.claude-3-haiku-20240307-v1:0", false)
+            .unwrap();
+        let auth = AuthConfig::AwsSignatureV4 {
+            access_key: "test-access-key".into(),
+            secret_key: "test-secret-key".into(),
+            session_token: None,
+            region: "us-east-1".into(),
+            service: "bedrock".into(),
+        };
+        let metadata = r#"{"bt_project":"project-123","team":"cx"}"#;
+        let mut client_headers = ClientHeaders::new();
+        client_headers
+            .insert_user_configured("x-amzn-bedrock-request-metadata", metadata)
+            .unwrap();
+
+        let headers = provider
+            .build_headers(&url, b"{}", &auth, &client_headers)
+            .expect("signed headers");
+        assert_eq!(
+            headers.get("x-amzn-bedrock-request-metadata").unwrap(),
+            metadata
+        );
+
+        let authorization = headers.get("authorization").unwrap().to_str().unwrap();
+        let signed_headers = authorization
+            .split_once("SignedHeaders=")
+            .unwrap()
+            .1
+            .split(',')
+            .next()
+            .unwrap();
+        assert!(
+            signed_headers
+                .split(';')
+                .any(|name| name == "x-amzn-bedrock-request-metadata")
         );
     }
 
@@ -713,7 +761,7 @@ mod tests {
     #[test]
     fn responses_url_uses_bedrock_mantle_host_for_aws_runtime() {
         let provider = provider();
-        let url = provider.responses_url().unwrap();
+        let url = provider.responses_url("openai.gpt-5.4").unwrap();
         assert_eq!(
             url.as_str(),
             "https://bedrock-mantle.us-east-1.api.aws/openai/v1/responses"
@@ -729,7 +777,7 @@ mod tests {
             timeout: None,
         };
         let provider = BedrockProvider::new(config).unwrap();
-        let url = provider.responses_url().unwrap();
+        let url = provider.responses_url("openai.gpt-5.4").unwrap();
         assert_eq!(
             url.as_str(),
             "https://bedrock-mantle.us-west-2.api.aws/openai/v1/responses"
@@ -745,8 +793,46 @@ mod tests {
             timeout: None,
         };
         let provider = BedrockProvider::new(config).unwrap();
-        let url = provider.responses_url().unwrap();
+        let url = provider.responses_url("openai.gpt-5.4").unwrap();
         assert_eq!(url.as_str(), "https://my-proxy.example.com/v1/responses");
+    }
+
+    #[test]
+    fn responses_url_keeps_cross_region_profiles_on_runtime() {
+        for model in [
+            "global.openai.gpt-5.6-terra",
+            "us.openai.gpt-6-astra",
+            "in.openai.gpt-5.6-luna",
+        ] {
+            let provider = provider();
+            let url = provider.responses_url(model).unwrap();
+            assert_eq!(
+                url.as_str(),
+                "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/responses",
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn responses_url_preserves_existing_openai_v1_path() {
+        for endpoint in [
+            "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1/",
+            "https://my-proxy.example.com/openai/v1/",
+        ] {
+            let provider = BedrockProvider::new(BedrockConfig {
+                endpoint: Url::parse(endpoint).unwrap(),
+                ..BedrockConfig::default()
+            })
+            .unwrap();
+            assert_eq!(
+                provider
+                    .responses_url("global.openai.gpt-5.6-terra")
+                    .unwrap()
+                    .as_str(),
+                format!("{endpoint}responses")
+            );
+        }
     }
 
     #[tokio::test]
@@ -966,7 +1052,7 @@ mod tests {
             params: Default::default(),
         };
 
-        inline_remote_media_with_fetch(&mut request, RemoteMediaPolicy::BEDROCK, |_url| {
+        inline_remote_media_with_fetch(&mut request, RemoteMediaPolicy::BEDROCK, |_url, _| {
             Box::pin(async {
                 panic!("fetch should not be called for additional_tools messages");
             })
@@ -1035,10 +1121,12 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("base64")
         );
-        assert!(value
-            .pointer("/messages/0/content/1/source/data")
-            .and_then(|v| v.as_str())
-            .is_some_and(|v| !v.is_empty()));
+        assert!(
+            value
+                .pointer("/messages/0/content/1/source/data")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| !v.is_empty())
+        );
         assert_eq!(value.pointer("/messages/0/content/1/source/url"), None);
     }
 

@@ -3,16 +3,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::serde_json::Value;
-use rand::Rng;
-use reqwest::header::HeaderMap;
+use rand::RngExt;
 use reqwest::Url;
+use reqwest::header::HeaderMap;
 
 use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
-use crate::client::{build_middleware_client, ClientSettings};
+use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
 use crate::providers::ClientHeaders;
-use crate::streaming::{sse_stream, RawResponseStream};
+use crate::streaming::{RawResponseStream, sse_stream};
 use lingua::ProviderFormat;
 use reqwest_middleware::ClientWithMiddleware;
 
@@ -122,11 +122,10 @@ impl VertexProvider {
         // Precedence: model spec locations > secret metadata location > default.
         if let Ok(extra) = ::serde_json::from_value::<VertexModelExtra>(
             ::serde_json::Value::Object(spec.extra.clone()),
-        ) {
-            if !extra.locations.is_empty() {
-                let idx = rand::rng().random_range(0..extra.locations.len());
-                return extra.locations[idx].clone();
-            }
+        ) && !extra.locations.is_empty()
+        {
+            let idx = rand::rng().random_range(0..extra.locations.len());
+            return extra.locations[idx].clone();
         }
         if !self.config.location.is_empty() {
             return self.config.location.clone();
@@ -606,6 +605,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -622,6 +625,7 @@ mod tests {
                 map
             },
             available_providers: vec![],
+            providers: None,
         };
         assert_eq!(provider.resolve_location(&spec), "europe-west4");
     }
@@ -638,6 +642,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -645,6 +653,7 @@ mod tests {
             supports_streaming: true,
             extra: ::serde_json::Map::new(),
             available_providers: vec![],
+            providers: None,
         };
         assert_eq!(provider.resolve_location(&spec), "us-central1");
     }

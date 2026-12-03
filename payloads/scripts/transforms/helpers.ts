@@ -20,7 +20,7 @@ import {
   validate_google_response,
   validate_responses_request,
   validate_responses_response,
-} from "@braintrust/lingua-wasm";
+} from "@braintrust/lingua-wasm/full";
 import { allTestCases, getCaseNames, getCaseForProvider } from "../../cases";
 import {
   ANTHROPIC_MODEL,
@@ -368,6 +368,19 @@ function getTransformCandidateCases(
     if (filter && !caseName.includes(filter)) return false;
     const sourceCase = getCaseForProvider(allTestCases, caseName, pair.source);
     const testCase = allTestCases[caseName];
+    if (
+      testCase?.transformTargets &&
+      !testCase.transformTargets.includes(pair.target)
+    ) {
+      return false;
+    }
+    // An explicit null opts out of Vertex capture; absent entries use the default model.
+    if (
+      pair.target === "vertex-anthropic" &&
+      testCase?.["vertex-anthropic"] === null
+    ) {
+      return false;
+    }
     return sourceCase != null && !testCase?.expect;
   });
 }
@@ -395,6 +408,14 @@ export function getTransformableCases(
 }
 
 export const STREAMING_PAIRS: TransformPair[] = [
+  {
+    source: "responses",
+    target: "chat-completions",
+    wasmSource: "OpenAI",
+    wasmTarget: "Responses",
+    captureProvider: "responses",
+    explicitStreamingOnly: true,
+  },
   {
     source: "chat-completions",
     target: "anthropic",

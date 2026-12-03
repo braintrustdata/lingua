@@ -8,6 +8,7 @@ use tool_generator::{generate_all_tool_code, replace_tool_struct_with_enum};
 
 mod schema_converter;
 mod tool_generator;
+mod typesafe;
 
 fn quicktype_binary() -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Some(binary) = std::env::var_os("LINGUA_QUICKTYPE_BIN") {
@@ -48,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &args[1]
     } else {
         println!("Usage: {} [provider]", args[0]);
-        println!("Providers: openai, anthropic, google, all");
+        println!("Providers: openai, openai-decisions, anthropic, google, typesafe, all");
         std::process::exit(1);
     };
 
@@ -56,16 +57,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match provider.as_str() {
         "openai" => generate_openai_types()?,
+        "openai-decisions" => generate_openai_decisions_types(args.get(2).map(String::as_str))?,
         "anthropic" => generate_anthropic_types()?,
         "google" => generate_google_discovery_types()?,
+        "typesafe" => typesafe::generate()?,
         "all" => {
             generate_openai_types()?;
+            generate_openai_decisions_types(None)?;
             generate_anthropic_types()?;
             generate_google_discovery_types()?;
+            typesafe::generate()?;
         }
         _ => {
             println!("❌ Unknown provider: {}", provider);
-            println!("Available providers: openai, anthropic, google, all");
+            println!(
+                "Available providers: openai, openai-decisions, anthropic, google, typesafe, all"
+            );
             std::process::exit(1);
         }
     }
@@ -82,7 +89,7 @@ fn generate_openai_types() -> Result<(), Box<dyn std::error::Error>> {
     let openai_spec = match std::fs::read_to_string(spec_file_path) {
         Ok(content) => content,
         Err(e) => {
-            return Err(format!("failed to read OpenAPI spec at {spec_file_path}: {e}").into())
+            return Err(format!("failed to read OpenAPI spec at {spec_file_path}: {e}").into());
         }
     };
 
@@ -106,6 +113,168 @@ fn generate_openai_types() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+const OPENAI_DECISIONS_SPEC_PATH: &str = "specs/openai/decisions.yml";
+const OPENAI_DECISIONS_PATH: &str = "/decisions";
+const OPENAI_DECISIONS_ROOT_TYPES: [&str; 2] = ["DecisionRequest", "DecisionResponse"];
+
+/// Generate OpenAI Decisions API types from `specs/openai/decisions.yml`.
+///
+/// With `source_spec`, first refresh that file from a full OpenAI OpenAPI spec by
+/// copying the `/decisions` path and the schemas its request and response use.
+fn generate_openai_decisions_types(
+    source_spec: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(source_spec) = source_spec {
+        write_openai_decisions_spec(source_spec)?;
+    }
+    println!("📦 Generating OpenAI Decisions types from {OPENAI_DECISIONS_SPEC_PATH}...");
+    let spec: serde_json::Value =
+        yaml_serde::from_str(&std::fs::read_to_string(OPENAI_DECISIONS_SPEC_PATH)?)?;
+    let schemas = decisions_schema_closure(&spec)?;
+    let definitions: serde_json::Map<String, serde_json::Value> = schemas
+        .into_iter()
+        .map(|(name, schema)| (name, fix_openai_schema_refs(&schema)))
+        .collect();
+    let root_schema = serde_json::json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "OpenaiDecisionsSchemas",
+        "type": "object",
+        "properties": {
+            "decision_request": {"$ref": "#/definitions/DecisionRequest"},
+            "decision_response": {"$ref": "#/definitions/DecisionResponse"}
+        },
+        "definitions": definitions
+    });
+
+    let schema_file = tempfile::Builder::new()
+        .prefix("openai_decisions_schemas")
+        .suffix(".json")
+        .tempfile()?;
+    std::fs::write(
+        schema_file.path(),
+        serde_json::to_string_pretty(&root_schema)?,
+    )?;
+    let output = std::process::Command::new(quicktype_binary()?)
+        .args([
+            "--src-lang",
+            "schema",
+            "--lang",
+            "rust",
+            "--derive-debug",
+            "--derive-clone",
+            "--derive-partial-eq",
+            "--visibility",
+            "public",
+            "--density",
+            "dense",
+            "--top-level",
+            "OpenaiDecisionsSchemas",
+        ])
+        .arg(schema_file.path())
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "quicktype failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+
+    let dest_path = "crates/lingua/src/providers/openai/decisions_generated.rs";
+    std::fs::write(
+        dest_path,
+        post_process_quicktype_output_for_openai_decisions(&String::from_utf8(output.stdout)?),
+    )?;
+    let _ = std::process::Command::new("cargo")
+        .args(["fmt", "--", dest_path])
+        .output();
+    println!("📝 Generated OpenAI Decisions types to: {dest_path}");
+    Ok(())
+}
+
+fn decisions_schema_closure(
+    spec: &serde_json::Value,
+) -> Result<serde_json::Map<String, serde_json::Value>, Box<dyn std::error::Error>> {
+    let all_schemas = spec
+        .get("components")
+        .and_then(|components| components.get("schemas"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or("no components/schemas section found in OpenAPI spec")?;
+    let mut schemas = serde_json::Map::new();
+    let mut processed = std::collections::HashSet::new();
+    for root in OPENAI_DECISIONS_ROOT_TYPES {
+        if !all_schemas.contains_key(root) {
+            return Err(format!("OpenAPI spec has no {root} schema").into());
+        }
+        add_openai_schema_with_dependencies(root, all_schemas, &mut schemas, &mut processed);
+    }
+    let mut sorted: Vec<_> = schemas.into_iter().collect();
+    sorted.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(sorted.into_iter().collect())
+}
+
+fn write_openai_decisions_spec(source_spec: &str) -> Result<(), Box<dyn std::error::Error>> {
+    println!("✂️  Extracting the Decisions API from {source_spec}...");
+    let spec: serde_json::Value = yaml_serde::from_str(&std::fs::read_to_string(source_spec)?)?;
+    let path_item = spec
+        .get("paths")
+        .and_then(|paths| paths.get(OPENAI_DECISIONS_PATH))
+        .ok_or("OpenAPI spec has no /decisions path")?;
+    let excerpt = serde_json::json!({
+        "openapi": spec.get("openapi"),
+        "info": spec.get("info"),
+        "servers": spec.get("servers"),
+        "paths": { OPENAI_DECISIONS_PATH: path_item },
+        "components": { "schemas": decisions_schema_closure(&spec)? }
+    });
+    let excerpt: ::serde_json::Value = ::serde_json::from_str(&serde_json::to_string(&excerpt)?)?;
+    std::fs::write(OPENAI_DECISIONS_SPEC_PATH, yaml_serde::to_string(&excerpt)?)?;
+    println!("📝 Wrote {OPENAI_DECISIONS_SPEC_PATH}");
+    Ok(())
+}
+
+fn post_process_quicktype_output_for_openai_decisions(quicktype_output: &str) -> String {
+    let mut processed = quicktype_output.replace(
+        "use serde::{Serialize, Deserialize};",
+        "use serde::{Deserialize, Serialize};\nuse ts_rs::TS;",
+    );
+    processed = format!(
+        "// Generated OpenAI Decisions API types using quicktype\n// Source: specs/openai/decisions.yml\n#![allow(clippy::large_enum_variant)]\n#![allow(clippy::doc_lazy_continuation)]\n\n{processed}"
+    );
+    processed = ensure_serde_json_imports(&processed);
+    processed = processed.replace(
+        "#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]",
+        "#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]",
+    );
+    processed = add_export_path_to_all_ts_types(&processed, "openai/");
+    processed = add_ts_type_annotations(&processed);
+    processed = processed.replace(
+        "HashMap<String, Option<serde_json::Value>>",
+        "serde_json::Map<String, serde_json::Value>",
+    );
+    processed = processed.replace(
+        "AnythingMap(serde_json::Map<String, serde_json::Value>)",
+        "#[ts(type = \"Record<string, unknown>\")]\n    AnythingMap(serde_json::Map<String, serde_json::Value>)",
+    );
+    processed = processed.replace(
+        "AnythingMapArray(Vec<serde_json::Map<String, serde_json::Value>>)",
+        "#[ts(type = \"Array<Record<string, unknown>>\")]\n    AnythingMapArray(Vec<serde_json::Map<String, serde_json::Value>>)",
+    );
+    if !processed.contains("HashMap<") {
+        processed = processed.replace("use std::collections::HashMap;\n", "");
+    }
+    processed = add_serde_skip_if_none(&processed);
+    processed = processed.replace(
+        "pub struct PromptCacheOptions {",
+        "#[ts(optional_fields)]\npub struct PromptCacheOptions {",
+    );
+    // Answers always carry `name`, which is null for unnamed questions.
+    processed.replace(
+        "pub struct AnswerResource {\n    #[serde(skip_serializing_if = \"Option::is_none\")]\n    pub name: Option<String>,",
+        "pub struct AnswerResource {\n    pub name: Option<String>,",
+    )
 }
 
 fn generate_anthropic_types() -> Result<(), Box<dyn std::error::Error>> {
@@ -400,12 +569,11 @@ fn extract_schema_refs(value: &serde_json::Value, refs: &mut std::collections::H
     match value {
         serde_json::Value::Object(obj) => {
             // Check for $ref
-            if let Some(ref_value) = obj.get("$ref") {
-                if let Some(ref_str) = ref_value.as_str() {
-                    if let Some(type_name) = extract_type_name_from_ref(ref_str) {
-                        refs.insert(type_name);
-                    }
-                }
+            if let Some(ref_value) = obj.get("$ref")
+                && let Some(ref_str) = ref_value.as_str()
+                && let Some(type_name) = extract_type_name_from_ref(ref_str)
+            {
+                refs.insert(type_name);
             }
 
             // Recurse into all object values
@@ -610,45 +778,33 @@ fn analyze_anthropic_endpoints(spec: &serde_json::Value) -> (Vec<String>, Vec<St
     let mut response_schemas = Vec::new();
 
     // Analyze the /v1/messages endpoint
-    if let Some(paths) = spec.get("paths") {
-        if let Some(messages_path) = paths.get("/v1/messages") {
-            if let Some(post_op) = messages_path.get("post") {
-                // Extract request schema from requestBody
-                if let Some(request_body) = post_op.get("requestBody") {
-                    if let Some(content) = request_body.get("content") {
-                        if let Some(json_content) = content.get("application/json") {
-                            if let Some(schema) = json_content.get("schema") {
-                                if let Some(schema_ref) = schema.get("$ref") {
-                                    if let Some(schema_name) = extract_schema_name_from_ref(
-                                        schema_ref.as_str().unwrap_or(""),
-                                    ) {
-                                        request_schemas.push(schema_name);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    if let Some(paths) = spec.get("paths")
+        && let Some(messages_path) = paths.get("/v1/messages")
+        && let Some(post_op) = messages_path.get("post")
+    {
+        // Extract request schema from requestBody
+        if let Some(request_body) = post_op.get("requestBody")
+            && let Some(content) = request_body.get("content")
+            && let Some(json_content) = content.get("application/json")
+            && let Some(schema) = json_content.get("schema")
+            && let Some(schema_ref) = schema.get("$ref")
+            && let Some(schema_name) =
+                extract_schema_name_from_ref(schema_ref.as_str().unwrap_or(""))
+        {
+            request_schemas.push(schema_name);
+        }
 
-                // Extract response schemas from responses
-                if let Some(responses) = post_op.get("responses") {
-                    if let Some(success_response) = responses.get("200") {
-                        if let Some(content) = success_response.get("content") {
-                            if let Some(json_content) = content.get("application/json") {
-                                if let Some(schema) = json_content.get("schema") {
-                                    if let Some(schema_ref) = schema.get("$ref") {
-                                        if let Some(schema_name) = extract_schema_name_from_ref(
-                                            schema_ref.as_str().unwrap_or(""),
-                                        ) {
-                                            response_schemas.push(schema_name);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        // Extract response schemas from responses
+        if let Some(responses) = post_op.get("responses")
+            && let Some(success_response) = responses.get("200")
+            && let Some(content) = success_response.get("content")
+            && let Some(json_content) = content.get("application/json")
+            && let Some(schema) = json_content.get("schema")
+            && let Some(schema_ref) = schema.get("$ref")
+            && let Some(schema_name) =
+                extract_schema_name_from_ref(schema_ref.as_str().unwrap_or(""))
+        {
+            response_schemas.push(schema_name);
         }
     }
 
@@ -682,25 +838,25 @@ fn remove_response_fields_from_schema(schema: &serde_json::Value) -> serde_json:
         "type",
     ];
 
-    if let Some(properties) = cleaned_schema.get_mut("properties") {
-        if let Some(props_obj) = properties.as_object_mut() {
-            for field_name in &response_only_fields {
-                props_obj.remove(*field_name);
-            }
+    if let Some(properties) = cleaned_schema.get_mut("properties")
+        && let Some(props_obj) = properties.as_object_mut()
+    {
+        for field_name in &response_only_fields {
+            props_obj.remove(*field_name);
         }
     }
 
     // Remove response fields from required array
-    if let Some(required) = cleaned_schema.get_mut("required") {
-        if let Some(required_array) = required.as_array_mut() {
-            required_array.retain(|item| {
-                if let Some(field_name) = item.as_str() {
-                    !response_only_fields.contains(&field_name)
-                } else {
-                    true
-                }
-            });
-        }
+    if let Some(required) = cleaned_schema.get_mut("required")
+        && let Some(required_array) = required.as_array_mut()
+    {
+        required_array.retain(|item| {
+            if let Some(field_name) = item.as_str() {
+                !response_only_fields.contains(&field_name)
+            } else {
+                true
+            }
+        });
     }
 
     cleaned_schema
@@ -727,25 +883,25 @@ fn remove_request_fields_from_schema(schema: &serde_json::Value) -> serde_json::
         "user",
     ];
 
-    if let Some(properties) = cleaned_schema.get_mut("properties") {
-        if let Some(props_obj) = properties.as_object_mut() {
-            for field_name in &request_only_fields {
-                props_obj.remove(*field_name);
-            }
+    if let Some(properties) = cleaned_schema.get_mut("properties")
+        && let Some(props_obj) = properties.as_object_mut()
+    {
+        for field_name in &request_only_fields {
+            props_obj.remove(*field_name);
         }
     }
 
     // Remove request fields from required array
-    if let Some(required) = cleaned_schema.get_mut("required") {
-        if let Some(required_array) = required.as_array_mut() {
-            required_array.retain(|item| {
-                if let Some(field_name) = item.as_str() {
-                    !request_only_fields.contains(&field_name)
-                } else {
-                    true
-                }
-            });
-        }
+    if let Some(required) = cleaned_schema.get_mut("required")
+        && let Some(required_array) = required.as_array_mut()
+    {
+        required_array.retain(|item| {
+            if let Some(field_name) = item.as_str() {
+                !request_only_fields.contains(&field_name)
+            } else {
+                true
+            }
+        });
     }
 
     cleaned_schema
@@ -1262,15 +1418,14 @@ fn add_openai_compatibility_aliases(processed: &str) -> String {
         }
     }
 
-    if !contains_rust_type_definition(processed, "OutputItemType") {
-        if let Some(output_item_type) =
+    if !contains_rust_type_definition(processed, "OutputItemType")
+        && let Some(output_item_type) =
             find_struct_field_type(processed, "OutputItem", "output_item_type")
-        {
-            aliases.push(format!(
-                "pub type OutputItemType = {};",
-                strip_option_type(&output_item_type)
-            ));
-        }
+    {
+        aliases.push(format!(
+            "pub type OutputItemType = {};",
+            strip_option_type(&output_item_type)
+        ));
     }
 
     if !contains_rust_type_definition(processed, "Instructions") {
@@ -1288,14 +1443,13 @@ fn add_openai_compatibility_aliases(processed: &str) -> String {
             aliases.push(format!("pub type InputContent = {input_content};"));
         }
     }
-    if !contains_rust_type_definition(processed, "InputItemContentListType") {
-        if let Some(content_list_type_name) =
+    if !contains_rust_type_definition(processed, "InputItemContentListType")
+        && let Some(content_list_type_name) =
             find_enum_with_variants(processed, &["InputText", "OutputText"])
-        {
-            aliases.push(format!(
-                "pub type InputItemContentListType = {content_list_type_name};"
-            ));
-        }
+    {
+        aliases.push(format!(
+            "pub type InputItemContentListType = {content_list_type_name};"
+        ));
     }
     if !contains_rust_type_definition(processed, "FunctionCallItemStatus") {
         aliases.push("pub type FunctionCallItemStatus = Status;".to_string());
@@ -1801,20 +1955,20 @@ fn rewrite_google_schema_refs(
 ) {
     match value {
         serde_json::Value::Object(object) => {
-            if let Some(reference) = object.get_mut("$ref") {
-                if let Some(reference_value) = reference.as_str() {
-                    let rewritten_reference = if reference_value.starts_with('#') {
-                        extract_type_name_from_ref(reference_value).and_then(|source_name| {
-                            public_names
-                                .get(&source_name)
-                                .map(|public_name| format!("#/definitions/{public_name}"))
-                        })
-                    } else {
-                        public_names.get(reference_value).cloned()
-                    };
-                    if let Some(rewritten_reference) = rewritten_reference {
-                        *reference = serde_json::Value::String(rewritten_reference);
-                    }
+            if let Some(reference) = object.get_mut("$ref")
+                && let Some(reference_value) = reference.as_str()
+            {
+                let rewritten_reference = if reference_value.starts_with('#') {
+                    extract_type_name_from_ref(reference_value).and_then(|source_name| {
+                        public_names
+                            .get(&source_name)
+                            .map(|public_name| format!("#/definitions/{public_name}"))
+                    })
+                } else {
+                    public_names.get(reference_value).cloned()
+                };
+                if let Some(rewritten_reference) = rewritten_reference {
+                    *reference = serde_json::Value::String(rewritten_reference);
                 }
             }
             for child in object.values_mut() {
@@ -1910,15 +2064,15 @@ fn google_missing_discovery_schema(type_name: &str) -> Option<serde_json::Value>
 fn extract_discovery_refs(value: &serde_json::Value, refs: &mut std::collections::HashSet<String>) {
     match value {
         serde_json::Value::Object(obj) => {
-            if let Some(ref_value) = obj.get("$ref") {
-                if let Some(ref_str) = ref_value.as_str() {
-                    // Discovery refs are bare type names (e.g., "Part", "Content")
-                    // not paths like "#/components/schemas/Part"
-                    if !ref_str.starts_with('#') {
-                        refs.insert(ref_str.to_string());
-                    } else if let Some(type_name) = extract_type_name_from_ref(ref_str) {
-                        refs.insert(type_name);
-                    }
+            if let Some(ref_value) = obj.get("$ref")
+                && let Some(ref_str) = ref_value.as_str()
+            {
+                // Discovery refs are bare type names (e.g., "Part", "Content")
+                // not paths like "#/components/schemas/Part"
+                if !ref_str.starts_with('#') {
+                    refs.insert(ref_str.to_string());
+                } else if let Some(type_name) = extract_type_name_from_ref(ref_str) {
+                    refs.insert(type_name);
                 }
             }
             for (_, v) in obj {
@@ -2106,6 +2260,7 @@ fn post_process_quicktype_output_for_google(quicktype_output: &str) -> String {
     // Add lowercase serde aliases to the Type enum so it accepts both
     // "STRING" (Google native) and "string" (OpenAI JSON Schema) during deserialization
     processed = add_type_enum_lowercase_aliases(&processed);
+    processed = add_enum_lowercase_aliases(&processed, "ThinkingLevel");
 
     // Preserve established public Rust variant names when quicktype disambiguates them.
     processed = preserve_google_public_enum_variant_names(&processed);
@@ -2126,26 +2281,31 @@ fn post_process_quicktype_output_for_google(quicktype_output: &str) -> String {
 /// Adding aliases lets the enum accept both casings during deserialization while
 /// still serializing as uppercase for outgoing Google requests.
 fn add_type_enum_lowercase_aliases(content: &str) -> String {
+    add_enum_lowercase_aliases(content, "Type")
+}
+
+fn add_enum_lowercase_aliases(content: &str, enum_name: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let mut result_lines: Vec<String> = Vec::new();
-    let mut in_type_enum = false;
+    let mut in_target_enum = false;
+    let declaration = format!("pub enum {enum_name} {{");
 
     for line in &lines {
         let trimmed = line.trim();
 
-        if trimmed == "pub enum Type {" || trimmed.ends_with("pub enum Type {") {
-            in_type_enum = true;
+        if trimmed.ends_with(&declaration) {
+            in_target_enum = true;
             result_lines.push(line.to_string());
             continue;
         }
 
-        if in_type_enum && trimmed == "}" {
-            in_type_enum = false;
+        if in_target_enum && trimmed == "}" {
+            in_target_enum = false;
             result_lines.push(line.to_string());
             continue;
         }
 
-        if in_type_enum {
+        if in_target_enum {
             // quicktype renames variants that collide with Rust prelude names (e.g. the
             // `String` variant becomes `TypeString`) and emits an explicit
             // `#[serde(rename = "STRING")]`. Those renamed lines are skipped by the

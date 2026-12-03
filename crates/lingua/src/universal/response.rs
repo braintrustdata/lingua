@@ -9,8 +9,10 @@ use crate::capabilities::ProviderFormat;
 use crate::serde_json::{self, Value};
 use crate::universal::defaults::PLACEHOLDER_ID;
 use crate::universal::message::{AssistantContent, AssistantContentPart, Message};
+use crate::util::number::deserialize_optional_integer;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
+use ts_rs::TS;
 
 /// Universal response envelope for LLM API responses.
 ///
@@ -37,6 +39,14 @@ pub struct UniversalResponse {
     /// Service tier that served the response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub served_service_tier: Option<ServedServiceTier>,
+
+    /// Inference speed mode that served the response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub served_speed: Option<ServedSpeed>,
+
+    /// Geographic region where inference ran, as reported by the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
 
     /// Why the model stopped generating
     pub finish_reason: Option<FinishReason>,
@@ -79,7 +89,7 @@ impl ParsableResponseInfo {
 }
 
 /// A provider-independent token modality.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenModality {
     Unspecified,
@@ -91,70 +101,104 @@ pub enum TokenModality {
 }
 
 /// Token count for one modality.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ModalityTokenCount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub modality: Option<TokenModality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
     pub token_count: Option<i64>,
 }
 
 /// A token subset with an optional modality breakdown.
 #[skip_serializing_none]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TokenBreakdown {
+    #[ts(optional, type = "number")]
     pub total_tokens: Option<i64>,
+    #[ts(optional)]
     pub by_modality: Option<Vec<ModalityTokenCount>>,
 }
 
 /// Detailed subsets of inclusive prompt/input usage.
 #[skip_serializing_none]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct InputTokenDetails {
     /// User/request content tokens by modality. Provider-generated tool prompts are separate.
+    #[ts(optional)]
     pub content_by_modality: Option<Vec<ModalityTokenCount>>,
     /// Cache-read tokens, which are included in `UniversalUsage::prompt_tokens`.
+    #[ts(optional)]
     pub cached: Option<TokenBreakdown>,
     /// Cache-write tokens, which are included in `UniversalUsage::prompt_tokens` when reported.
+    #[ts(optional)]
     pub cache_creation: Option<TokenBreakdown>,
     /// Provider-generated tool prompt tokens included in `UniversalUsage::prompt_tokens`.
+    #[ts(optional)]
     pub tool_prompt: Option<TokenBreakdown>,
 }
 
 /// Detailed subsets of inclusive completion/output usage.
 #[skip_serializing_none]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct OutputTokenDetails {
     /// Returned candidate content tokens by modality. Reasoning tokens are separate.
+    #[ts(optional)]
     pub content_by_modality: Option<Vec<ModalityTokenCount>>,
     /// Reasoning/thinking tokens included in `UniversalUsage::completion_tokens`.
+    #[ts(optional)]
     pub reasoning: Option<TokenBreakdown>,
 }
 
 /// Token usage statistics.
 #[skip_serializing_none]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UniversalUsage {
     /// Tokens in the prompt/input, including provider-generated tool prompts when reported.
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub prompt_tokens: Option<i64>,
 
     /// Tokens in the completion/output
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub completion_tokens: Option<i64>,
 
     /// Total tokens. Preserves a provider-reported value or falls back to prompt plus completion.
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub total_tokens: Option<i64>,
 
     /// Cached tokens in the prompt (from prompt caching)
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub prompt_cached_tokens: Option<i64>,
 
     /// Tokens written to cache during this request
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub prompt_cache_creation_tokens: Option<i64>,
 
     /// Tokens written to the 5-minute-TTL cache (Anthropic split cache writes)
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub prompt_cache_creation_5m_tokens: Option<i64>,
 
     /// Tokens written to the 1-hour-TTL cache (Anthropic split cache writes)
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub prompt_cache_creation_1h_tokens: Option<i64>,
+
+    /// Tokens written to the 30-minute-TTL cache (OpenAI split cache writes)
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
+    pub prompt_cache_creation_30m_tokens: Option<i64>,
+
+    /// Tokens written to the 12-hour-TTL cache (OpenAI split cache writes)
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
+    pub prompt_cache_creation_12h_tokens: Option<i64>,
 
     /// True when `prompt_tokens` excludes the cache read/creation buckets.
     /// Anthropic-style usage reports `input_tokens` exclusive of cache
@@ -165,16 +209,21 @@ pub struct UniversalUsage {
     /// Anthropic-style exclusive input count must subtract the cache buckets
     /// when this is not set; see [`UniversalUsage::exclusive_prompt_tokens`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
     pub prompt_tokens_exclude_cache: bool,
 
     /// Reasoning/thinking tokens used in the completion.
     /// `Some(n)` only when `n > 0`; otherwise `None`.
+    #[ts(optional, type = "number")]
+    #[serde(default, deserialize_with = "deserialize_optional_integer")]
     pub completion_reasoning_tokens: Option<i64>,
 
     /// Detailed prompt/input token subsets and modality breakdowns.
+    #[ts(optional)]
     pub input_details: Option<InputTokenDetails>,
 
     /// Detailed completion/output token subsets and modality breakdowns.
+    #[ts(optional)]
     pub output_details: Option<OutputTokenDetails>,
 }
 
@@ -212,6 +261,37 @@ impl ServedServiceTier {
             Self::Reserved => "reserved",
             Self::Unspecified => "unspecified",
         }
+    }
+}
+
+/// Inference speed mode reported by the provider that served a response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServedSpeed {
+    Standard,
+    Fast,
+}
+
+impl ServedSpeed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Fast => "fast",
+        }
+    }
+}
+
+/// How the provider served a response: its service tier, speed, and inference geo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServedInfo {
+    pub service_tier: Option<ServedServiceTier>,
+    pub speed: Option<ServedSpeed>,
+    pub inference_geo: Option<String>,
+}
+
+impl ServedInfo {
+    pub fn is_empty(&self) -> bool {
+        self.service_tier.is_none() && self.speed.is_none() && self.inference_geo.is_none()
     }
 }
 
@@ -365,13 +445,21 @@ impl FinishReason {
             (Self::Stop, ProviderFormat::Responses) => "completed",
             (
                 Self::Stop,
-                ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown,
+                ProviderFormat::ChatCompletions
+                | ProviderFormat::Mistral
+                | ProviderFormat::Decisions
+                | ProviderFormat::TypeSafe
+                | ProviderFormat::Unknown,
             ) => "stop",
 
             // Length variants
             (
                 Self::Length,
-                ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown,
+                ProviderFormat::ChatCompletions
+                | ProviderFormat::Mistral
+                | ProviderFormat::Decisions
+                | ProviderFormat::TypeSafe
+                | ProviderFormat::Unknown,
             ) => "length",
             (Self::Length, ProviderFormat::Responses) => "incomplete",
             (Self::Length, ProviderFormat::Google) => "MAX_TOKENS",
@@ -395,7 +483,11 @@ impl FinishReason {
             (Self::ToolCalls, ProviderFormat::Responses) => "completed", // Tool calls also complete
             (
                 Self::ToolCalls,
-                ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown,
+                ProviderFormat::ChatCompletions
+                | ProviderFormat::Mistral
+                | ProviderFormat::Decisions
+                | ProviderFormat::TypeSafe
+                | ProviderFormat::Unknown,
             ) => "tool_calls",
 
             // ContentFilter variants
@@ -410,7 +502,11 @@ impl FinishReason {
             (Self::ContentFilter, ProviderFormat::Responses) => "incomplete",
             (
                 Self::ContentFilter,
-                ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown,
+                ProviderFormat::ChatCompletions
+                | ProviderFormat::Mistral
+                | ProviderFormat::Decisions
+                | ProviderFormat::TypeSafe
+                | ProviderFormat::Unknown,
             ) => "content_filter",
 
             // Other - pass through as-is
@@ -420,6 +516,15 @@ impl FinishReason {
 }
 
 impl UniversalResponse {
+    /// How the provider served this response.
+    pub fn served(&self) -> ServedInfo {
+        ServedInfo {
+            service_tier: self.served_service_tier,
+            speed: self.served_speed,
+            inference_geo: self.inference_geo.clone(),
+        }
+    }
+
     /// Return the response ID to use when serializing to a given provider format.
     ///
     /// If the stored ID originated from the same format, it is returned as-is so
@@ -463,10 +568,10 @@ impl UniversalResponse {
                 _ => None,
             })
             .collect();
-        if contents.is_empty() {
-            if let Some(text) = self.messages.last().and_then(message_text) {
-                contents.push(text);
-            }
+        if contents.is_empty()
+            && let Some(text) = self.messages.last().and_then(message_text)
+        {
+            contents.push(text);
         }
         contents
     }
@@ -484,9 +589,11 @@ impl UniversalResponse {
             ProviderFormat::Anthropic => "msg_",
             ProviderFormat::BedrockAnthropic => "msg_bdrk_",
             ProviderFormat::VertexAnthropic => "msg_vrtx_",
-            ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown => {
-                "chatcmpl-"
-            }
+            ProviderFormat::ChatCompletions
+            | ProviderFormat::Mistral
+            | ProviderFormat::Decisions
+            | ProviderFormat::TypeSafe
+            | ProviderFormat::Unknown => "chatcmpl-",
             ProviderFormat::Responses => "resp_",
             ProviderFormat::Google => "resp_",
             ProviderFormat::Converse => "msg_",
@@ -628,7 +735,7 @@ enum TypedUsageDetails<T> {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct OpenAIChatUsageView {
+pub(crate) struct OpenAIChatUsageView {
     #[serde(default, deserialize_with = "deserialize_optional_i64")]
     prompt_tokens: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_optional_i64")]
@@ -639,8 +746,59 @@ struct OpenAIChatUsageView {
     completion_tokens_details: Option<TypedUsageDetails<OpenAIChatUsageDetailsView>>,
 }
 
-fn openai_chat_usage_view(usage: &Value) -> OpenAIChatUsageView {
-    serde_json::from_value::<OpenAIChatUsageView>(usage.clone()).unwrap_or_default()
+impl From<OpenAIChatUsageView> for UniversalUsage {
+    fn from(usage: OpenAIChatUsageView) -> Self {
+        let prompt_details = match usage.prompt_tokens_details {
+            Some(TypedUsageDetails::Valid(details)) => details,
+            Some(TypedUsageDetails::Malformed(value)) => {
+                drop(value);
+                OpenAIChatUsageDetailsView::default()
+            }
+            None => OpenAIChatUsageDetailsView::default(),
+        };
+        let completion_details = match usage.completion_tokens_details {
+            Some(TypedUsageDetails::Valid(details)) => details,
+            Some(TypedUsageDetails::Malformed(value)) => {
+                drop(value);
+                OpenAIChatUsageDetailsView::default()
+            }
+            None => OpenAIChatUsageDetailsView::default(),
+        };
+        let reasoning_tokens = completion_details.reasoning_tokens.filter(|&v| v > 0);
+        let total_tokens = usage
+            .total_tokens
+            .or_else(|| sum_usage_counts(usage.prompt_tokens, usage.completion_tokens));
+        Self {
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            total_tokens,
+            prompt_cached_tokens: prompt_details.cached_tokens,
+            prompt_cache_creation_tokens: None,
+            prompt_cache_creation_5m_tokens: None,
+            prompt_cache_creation_1h_tokens: None,
+            prompt_cache_creation_30m_tokens: None,
+            prompt_cache_creation_12h_tokens: None,
+            // OpenAI's prompt_tokens already includes cached tokens
+            prompt_tokens_exclude_cache: false,
+            completion_reasoning_tokens: reasoning_tokens,
+            input_details: optional_input_details(InputTokenDetails {
+                content_by_modality: single_modality_count(
+                    TokenModality::Audio,
+                    prompt_details.audio_tokens,
+                ),
+                cached: usage_token_breakdown(prompt_details.cached_tokens, None),
+                cache_creation: None,
+                tool_prompt: None,
+            }),
+            output_details: optional_output_details(OutputTokenDetails {
+                content_by_modality: single_modality_count(
+                    TokenModality::Audio,
+                    completion_details.audio_tokens,
+                ),
+                reasoning: usage_token_breakdown(reasoning_tokens, None),
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -649,8 +807,19 @@ struct OpenAIResponsesUsageDetailsView {
     cached_tokens: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_optional_i64")]
     cache_write_tokens: Option<i64>,
+    cache_write_tokens_details: Option<TypedUsageDetails<OpenAICacheWriteTokensDetailsView>>,
     #[serde(default, deserialize_with = "deserialize_optional_i64")]
     reasoning_tokens: Option<i64>,
+}
+
+/// Responses cache writes split by minimum cache lifetime. The buckets sum to
+/// `cache_write_tokens`.
+#[derive(Debug, Default, Deserialize)]
+struct OpenAICacheWriteTokensDetailsView {
+    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    ttl_30m_tokens: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    ttl_12h_tokens: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -786,7 +955,8 @@ impl UniversalUsage {
     ///
     /// Different providers use different field names:
     /// - OpenAI Chat: prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens
-    /// - OpenAI Responses: input_tokens, output_tokens, input_tokens_details.cached_tokens
+    /// - OpenAI Responses and Decisions: input_tokens, output_tokens, input_tokens_details.cached_tokens
+    /// - TypeSafe: input_tokens, output_tokens
     /// - Anthropic: input_tokens, output_tokens, cache_read_input_tokens
     /// - Bedrock: inputTokens, outputTokens, cacheReadInputTokens
     /// - Mistral: uses OpenAI format
@@ -794,57 +964,11 @@ impl UniversalUsage {
         match provider {
             // OpenAI, Mistral, and Unknown use OpenAI format
             ProviderFormat::ChatCompletions | ProviderFormat::Mistral | ProviderFormat::Unknown => {
-                let usage = openai_chat_usage_view(usage);
-                let prompt_details = match usage.prompt_tokens_details {
-                    Some(TypedUsageDetails::Valid(details)) => details,
-                    Some(TypedUsageDetails::Malformed(value)) => {
-                        drop(value);
-                        OpenAIChatUsageDetailsView::default()
-                    }
-                    None => OpenAIChatUsageDetailsView::default(),
-                };
-                let completion_details = match usage.completion_tokens_details {
-                    Some(TypedUsageDetails::Valid(details)) => details,
-                    Some(TypedUsageDetails::Malformed(value)) => {
-                        drop(value);
-                        OpenAIChatUsageDetailsView::default()
-                    }
-                    None => OpenAIChatUsageDetailsView::default(),
-                };
-                let reasoning_tokens = completion_details.reasoning_tokens.filter(|&v| v > 0);
-                let total_tokens = usage
-                    .total_tokens
-                    .or_else(|| sum_usage_counts(usage.prompt_tokens, usage.completion_tokens));
-                Self {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    total_tokens,
-                    prompt_cached_tokens: prompt_details.cached_tokens,
-                    prompt_cache_creation_tokens: None,
-                    prompt_cache_creation_5m_tokens: None,
-                    prompt_cache_creation_1h_tokens: None,
-                    // OpenAI's prompt_tokens already includes cached tokens
-                    prompt_tokens_exclude_cache: false,
-                    completion_reasoning_tokens: reasoning_tokens,
-                    input_details: optional_input_details(InputTokenDetails {
-                        content_by_modality: single_modality_count(
-                            TokenModality::Audio,
-                            prompt_details.audio_tokens,
-                        ),
-                        cached: usage_token_breakdown(prompt_details.cached_tokens, None),
-                        cache_creation: None,
-                        tool_prompt: None,
-                    }),
-                    output_details: optional_output_details(OutputTokenDetails {
-                        content_by_modality: single_modality_count(
-                            TokenModality::Audio,
-                            completion_details.audio_tokens,
-                        ),
-                        reasoning: usage_token_breakdown(reasoning_tokens, None),
-                    }),
-                }
+                serde_json::from_value::<OpenAIChatUsageView>(usage.clone())
+                    .unwrap_or_default()
+                    .into()
             }
-            ProviderFormat::Responses => {
+            ProviderFormat::Responses | ProviderFormat::Decisions | ProviderFormat::TypeSafe => {
                 let usage = openai_responses_usage_view(usage);
                 let input_details = match usage.input_tokens_details {
                     Some(TypedUsageDetails::Valid(details)) => details,
@@ -862,6 +986,20 @@ impl UniversalUsage {
                     }
                     None => OpenAIResponsesUsageDetailsView::default(),
                 };
+                let cache_write_ttl = match input_details.cache_write_tokens_details {
+                    Some(TypedUsageDetails::Valid(details)) => details,
+                    Some(TypedUsageDetails::Malformed(value)) => {
+                        drop(value);
+                        OpenAICacheWriteTokensDetailsView::default()
+                    }
+                    None => OpenAICacheWriteTokensDetailsView::default(),
+                };
+                let cache_write_tokens = input_details.cache_write_tokens.or_else(|| {
+                    sum_usage_counts(
+                        cache_write_ttl.ttl_30m_tokens,
+                        cache_write_ttl.ttl_12h_tokens,
+                    )
+                });
                 let reasoning_tokens = output_details.reasoning_tokens.filter(|&v| v > 0);
                 let total_tokens = usage
                     .total_tokens
@@ -871,9 +1009,11 @@ impl UniversalUsage {
                     completion_tokens: usage.output_tokens,
                     total_tokens,
                     prompt_cached_tokens: input_details.cached_tokens,
-                    prompt_cache_creation_tokens: input_details.cache_write_tokens,
+                    prompt_cache_creation_tokens: cache_write_tokens,
                     prompt_cache_creation_5m_tokens: None,
                     prompt_cache_creation_1h_tokens: None,
+                    prompt_cache_creation_30m_tokens: cache_write_ttl.ttl_30m_tokens,
+                    prompt_cache_creation_12h_tokens: cache_write_ttl.ttl_12h_tokens,
                     // OpenAI's input_tokens already includes cached tokens
                     prompt_tokens_exclude_cache: false,
                     // Treat 0 as None: 0 reasoning tokens means "no reasoning" = semantically None
@@ -881,10 +1021,7 @@ impl UniversalUsage {
                     input_details: optional_input_details(InputTokenDetails {
                         content_by_modality: None,
                         cached: usage_token_breakdown(input_details.cached_tokens, None),
-                        cache_creation: usage_token_breakdown(
-                            input_details.cache_write_tokens,
-                            None,
-                        ),
+                        cache_creation: usage_token_breakdown(cache_write_tokens, None),
                         tool_prompt: None,
                     }),
                     output_details: optional_output_details(OutputTokenDetails {
@@ -925,6 +1062,8 @@ impl UniversalUsage {
                     prompt_cache_creation_tokens: cache_creation_tokens,
                     prompt_cache_creation_5m_tokens: cache_creation.ephemeral_5m_input_tokens,
                     prompt_cache_creation_1h_tokens: cache_creation.ephemeral_1h_input_tokens,
+                    prompt_cache_creation_30m_tokens: None,
+                    prompt_cache_creation_12h_tokens: None,
                     // Anthropic's input_tokens excludes cache read/creation tokens
                     prompt_tokens_exclude_cache: true,
                     completion_reasoning_tokens: reasoning_tokens,
@@ -956,6 +1095,8 @@ impl UniversalUsage {
                     prompt_cache_creation_tokens: usage.cache_write_input_tokens,
                     prompt_cache_creation_5m_tokens: None,
                     prompt_cache_creation_1h_tokens: None,
+                    prompt_cache_creation_30m_tokens: None,
+                    prompt_cache_creation_12h_tokens: None,
                     // Converse's inputTokens excludes cache read/write tokens
                     prompt_tokens_exclude_cache: true,
                     completion_reasoning_tokens: None,
@@ -970,6 +1111,37 @@ impl UniversalUsage {
             }
             ProviderFormat::Google => unreachable!("Google usage is handled via typed From trait"),
         }
+    }
+
+    /// Merge an Anthropic stream update with the previous cumulative counts.
+    ///
+    /// Reported counts replace prior values, and omitted counts retain them.
+    /// Callers can recompute `total_tokens` from the merged counts.
+    pub fn merge_anthropic_stream_counts(&mut self, previous: Self) {
+        self.prompt_tokens = self.prompt_tokens.or(previous.prompt_tokens);
+        self.completion_tokens = self.completion_tokens.or(previous.completion_tokens);
+        self.prompt_cached_tokens = self.prompt_cached_tokens.or(previous.prompt_cached_tokens);
+        self.prompt_cache_creation_tokens = self
+            .prompt_cache_creation_tokens
+            .or(previous.prompt_cache_creation_tokens);
+        self.prompt_cache_creation_5m_tokens = self
+            .prompt_cache_creation_5m_tokens
+            .or(previous.prompt_cache_creation_5m_tokens);
+        self.prompt_cache_creation_1h_tokens = self
+            .prompt_cache_creation_1h_tokens
+            .or(previous.prompt_cache_creation_1h_tokens);
+        self.completion_reasoning_tokens = self
+            .completion_reasoning_tokens
+            .or(previous.completion_reasoning_tokens);
+        match (self.input_details.as_mut(), previous.input_details) {
+            (Some(current), Some(previous)) => {
+                current.cached = current.cached.take().or(previous.cached);
+                current.cache_creation = current.cache_creation.take().or(previous.cache_creation);
+            }
+            (None, previous) => self.input_details = previous,
+            _ => {}
+        }
+        self.output_details = self.output_details.take().or(previous.output_details);
     }
 
     /// Prompt tokens following the OpenAI convention of including cache
@@ -1011,15 +1183,15 @@ impl UniversalUsage {
             .and_then(|details| details.total_tokens)
             .or(self.prompt_cache_creation_tokens)
             .or_else(|| {
-                if self.prompt_cache_creation_5m_tokens.is_none()
-                    && self.prompt_cache_creation_1h_tokens.is_none()
-                {
-                    return None;
-                }
-                Some(
-                    self.prompt_cache_creation_5m_tokens.unwrap_or(0)
-                        + self.prompt_cache_creation_1h_tokens.unwrap_or(0),
-                )
+                [
+                    self.prompt_cache_creation_5m_tokens,
+                    self.prompt_cache_creation_1h_tokens,
+                    self.prompt_cache_creation_30m_tokens,
+                    self.prompt_cache_creation_12h_tokens,
+                ]
+                .into_iter()
+                .flatten()
+                .reduce(|total, tokens| total + tokens)
             })
     }
 
@@ -1127,6 +1299,17 @@ impl UniversalUsage {
                     input_details
                         .insert("cache_write_tokens".into(), serde_json::json!(cache_write));
                 }
+                if self.prompt_cache_creation_30m_tokens.is_some()
+                    || self.prompt_cache_creation_12h_tokens.is_some()
+                {
+                    input_details.insert(
+                        "cache_write_tokens_details".into(),
+                        serde_json::json!({
+                            "ttl_30m_tokens": self.prompt_cache_creation_30m_tokens.unwrap_or(0),
+                            "ttl_12h_tokens": self.prompt_cache_creation_12h_tokens.unwrap_or(0),
+                        }),
+                    );
+                }
                 map.insert("input_tokens_details".into(), Value::Object(input_details));
 
                 let reasoning = reasoning_tokens.unwrap_or(0);
@@ -1137,6 +1320,20 @@ impl UniversalUsage {
 
                 Value::Object(map)
             }
+            ProviderFormat::Decisions => serde_json::json!({
+                "input_tokens": prompt,
+                "input_tokens_details": {
+                    "cached_tokens": cached_tokens.unwrap_or(0),
+                    "cache_write_tokens": cache_creation_tokens.unwrap_or(0),
+                },
+                "output_tokens": completion,
+                "output_tokens_details": { "reasoning_tokens": reasoning_tokens.unwrap_or(0) },
+                "total_tokens": total,
+            }),
+            ProviderFormat::TypeSafe => serde_json::json!({
+                "input_tokens": prompt,
+                "output_tokens": completion,
+            }),
             ProviderFormat::Anthropic
             | ProviderFormat::BedrockAnthropic
             | ProviderFormat::VertexAnthropic => {
@@ -1220,9 +1417,11 @@ impl UniversalUsage {
                 if let Some(completion) = self.completion_tokens {
                     map.insert(
                         "candidatesTokenCount".into(),
-                        serde_json::json!(completion
-                            .saturating_sub(reasoning_tokens.unwrap_or(0))
-                            .max(0)),
+                        serde_json::json!(
+                            completion
+                                .saturating_sub(reasoning_tokens.unwrap_or(0))
+                                .max(0)
+                        ),
                     );
                 }
 
@@ -1310,6 +1509,8 @@ mod tests {
             messages: Vec::new(),
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::Stop),
             finish_reasons: vec![FinishReason::Length, FinishReason::Stop],
         };
@@ -1322,6 +1523,8 @@ mod tests {
             messages: Vec::new(),
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::Stop),
             finish_reasons: vec![FinishReason::Stop, FinishReason::ToolCalls],
         };
@@ -1346,6 +1549,8 @@ mod tests {
             ],
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::Stop),
             finish_reasons: vec![FinishReason::Stop, FinishReason::Stop],
         };
@@ -1358,6 +1563,8 @@ mod tests {
             messages: Vec::new(),
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::Stop),
             finish_reasons: vec![FinishReason::Stop],
         };
@@ -1382,6 +1589,8 @@ mod tests {
             }],
             usage: None,
             served_service_tier: None,
+            served_speed: None,
+            inference_geo: None,
             finish_reason: Some(FinishReason::Stop),
             finish_reasons: vec![FinishReason::Stop],
         };
@@ -1923,5 +2132,120 @@ mod tests {
         let responses = usage.to_provider_value(ProviderFormat::Responses);
         assert_eq!(responses["input_tokens_details"]["cached_tokens"], 40);
         assert_eq!(responses["input_tokens_details"]["cache_write_tokens"], 15);
+        assert!(responses["input_tokens_details"]["cache_write_tokens_details"].is_null());
+    }
+
+    #[test]
+    fn test_openai_responses_cache_write_ttl_buckets_roundtrip() {
+        let usage = crate::serde_json::json!({
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "input_tokens_details": {
+                "cached_tokens": 40,
+                "cache_write_tokens": 50,
+                "cache_write_tokens_details": {
+                    "ttl_30m_tokens": 20,
+                    "ttl_12h_tokens": 30
+                }
+            }
+        });
+
+        let usage = UniversalUsage::from_provider_value(&usage, ProviderFormat::Responses);
+
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(50));
+        assert_eq!(usage.prompt_cache_creation_30m_tokens, Some(20));
+        assert_eq!(usage.prompt_cache_creation_12h_tokens, Some(30));
+        assert_eq!(usage.prompt_cache_creation_5m_tokens, None);
+        assert_eq!(usage.prompt_cache_creation_1h_tokens, None);
+
+        let responses = usage.to_provider_value(ProviderFormat::Responses);
+        assert_eq!(responses["input_tokens_details"]["cache_write_tokens"], 50);
+        assert_eq!(
+            responses["input_tokens_details"]["cache_write_tokens_details"],
+            crate::serde_json::json!({ "ttl_30m_tokens": 20, "ttl_12h_tokens": 30 })
+        );
+
+        let anthropic = usage.to_provider_value(ProviderFormat::Anthropic);
+        assert_eq!(anthropic["input_tokens"], 10);
+        assert_eq!(anthropic["cache_creation_input_tokens"], 50);
+        assert!(anthropic["cache_creation"].is_null());
+    }
+
+    #[test]
+    fn test_openai_responses_serializes_both_cache_write_ttl_buckets() {
+        let usage = UniversalUsage {
+            prompt_tokens: Some(100),
+            prompt_cache_creation_tokens: Some(20),
+            prompt_cache_creation_12h_tokens: Some(20),
+            ..Default::default()
+        };
+
+        let responses = usage.to_provider_value(ProviderFormat::Responses);
+        assert_eq!(
+            responses["input_tokens_details"]["cache_write_tokens_details"],
+            crate::serde_json::json!({ "ttl_30m_tokens": 0, "ttl_12h_tokens": 20 })
+        );
+    }
+
+    #[test]
+    fn test_cache_write_tokens_use_openai_ttl_buckets_when_aggregate_missing() {
+        let usage = UniversalUsage {
+            prompt_tokens: Some(10),
+            prompt_cache_creation_30m_tokens: Some(30),
+            prompt_cache_creation_12h_tokens: Some(40),
+            prompt_tokens_exclude_cache: true,
+            ..Default::default()
+        };
+
+        assert_eq!(usage.inclusive_prompt_tokens(), Some(80));
+        let responses = usage.to_provider_value(ProviderFormat::Responses);
+        assert_eq!(responses["input_tokens_details"]["cache_write_tokens"], 70);
+    }
+
+    #[test]
+    fn test_openai_responses_cache_write_total_falls_back_to_ttl_buckets() {
+        let usage = crate::serde_json::json!({
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "input_tokens_details": {
+                "cached_tokens": 0,
+                "cache_write_tokens_details": {
+                    "ttl_30m_tokens": 20,
+                    "ttl_12h_tokens": 30
+                }
+            }
+        });
+
+        let usage = UniversalUsage::from_provider_value(&usage, ProviderFormat::Responses);
+
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(50));
+        assert_eq!(
+            usage
+                .input_details
+                .as_ref()
+                .and_then(|details| details.cache_creation.as_ref())
+                .and_then(|details| details.total_tokens),
+            Some(50)
+        );
+    }
+
+    #[test]
+    fn test_openai_responses_malformed_cache_write_details_preserve_total() {
+        let usage = crate::serde_json::json!({
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "input_tokens_details": {
+                "cached_tokens": 40,
+                "cache_write_tokens": 15,
+                "cache_write_tokens_details": "invalid"
+            }
+        });
+
+        let usage = UniversalUsage::from_provider_value(&usage, ProviderFormat::Responses);
+
+        assert_eq!(usage.prompt_cached_tokens, Some(40));
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(15));
+        assert_eq!(usage.prompt_cache_creation_30m_tokens, None);
+        assert_eq!(usage.prompt_cache_creation_12h_tokens, None);
     }
 }

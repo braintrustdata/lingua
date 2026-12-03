@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,26 +8,34 @@ use tokio::time::sleep;
 use tracing::Instrument;
 
 use bytes::Bytes;
+use futures::TryStreamExt;
 
 use crate::auth::AuthConfig;
+use crate::catalog::spec::default_alias_provider_id;
 use crate::catalog::{
-    is_gemini_api_model, load_catalog_from_disk, ModelCatalog, ModelResolver, ModelSpec,
+    ModelCatalog, ModelFlavor, ModelResolver, ModelSpec, is_gemini_api_model,
+    load_catalog_from_disk,
 };
 use crate::client::ClientSettings;
 use crate::error::{Error, Result};
 use crate::providers::{
-    enable_streaming_payload, prepare_request_with_remote_media, reject_remote_responses_audio,
-    rewrite_body_model_if_required, ClientHeaders, Provider, RemoteMediaPolicy,
+    ClientHeaders, Provider, RemoteMediaPolicy, enable_streaming_payload,
+    prepare_request_with_remote_media, reject_remote_responses_audio,
+    rewrite_body_model_if_required, typesafe_client_headers,
 };
 use crate::retry::{RetryPolicy, RetryStrategy};
-use crate::streaming::{transform_provider_stream, RawStreamChunkCapture, ResponseStream};
-use lingua::serde_json::Value;
+use crate::streaming::{
+    RawStreamChunkCapture, ResponseStream, ServedInfoCapture, transform_provider_stream,
+};
 use lingua::ProviderFormat;
-use lingua::{ParsableResponseInfo, TransformError, TransformResult};
+use lingua::serde_json::Value;
+use lingua::universal::ServedInfo;
+use lingua::universal::decision::{DecisionParams, TypeSafeDecisionOptions};
+use lingua::{DecisionResponseContext, ParsableResponseInfo, TransformError, TransformResult};
 use serde::Deserialize;
 
 // Re-export for convenience in dependent crates
-pub use lingua::{extract_request_hints, RequestHints};
+pub use lingua::{RequestHints, extract_request_hints};
 use reqwest::Url;
 
 #[derive(Debug, Clone)]
@@ -35,12 +44,25 @@ pub struct CompleteResponseWithRaw {
     pub raw_response: Bytes,
     pub parsable_info: ParsableResponseInfo,
     pub requires_json_response: bool,
+    /// How the provider served the response. Empty when the response was not
+    /// converted (same-format passthrough and decisions).
+    pub served: ServedInfo,
+}
+
+/// Optional observers for a streamed completion.
+#[derive(Clone, Default)]
+pub struct StreamCaptures {
+    /// Called with each raw provider chunk before conversion.
+    pub raw_chunk: Option<RawStreamChunkCapture>,
+    /// Called when a converted provider chunk reports how it was served. Same-format
+    /// passthrough streams are not converted, so this is not called for them.
+    pub served: Option<ServedInfoCapture>,
 }
 
 use crate::providers::{
-    is_openai_compatible, openai_compatible_endpoint, AnthropicProvider, AzureAiGatewayProvider,
-    AzureProvider, BedrockProvider, DatabricksProvider, GoogleProvider, MistralProvider,
-    OpenAIProvider, VertexProvider,
+    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
+    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider,
+    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -51,7 +73,7 @@ use crate::providers::{
 /// # Arguments
 ///
 /// * `kind` - Provider type: "openai", "anthropic", "azure", "google", "vertex", "bedrock", "mistral", or OpenAI-compatible
-/// * `endpoint` - Custom endpoint URL (optional; uses the provider's registered default when omitted)
+/// * `endpoint` - Custom endpoint URL (optional; Meta and SaladCloud use their registered defaults when no endpoint or template is supplied)
 /// * `endpoint_template` - Endpoint template with `<model>` placeholder (optional, OpenAI only)
 /// * `timeout` - Request timeout (optional)
 /// * `metadata` - Provider-specific options (organization_id, project, api_version, etc.)
@@ -131,20 +153,31 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "nace" => Ok(Arc::new(NaceProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "typesafe" => Ok(Arc::new(TypeSafeProvider::from_config(
+            endpoint,
+            timeout,
+            metadata,
+            client_settings,
+        )?)),
         kind if is_openai_compatible(kind) => {
-            let mut default_endpoint = None;
-            let mut endpoint_template = endpoint_template;
-            if endpoint.is_none() && endpoint_template.is_none() {
-                if let Some(default) = openai_compatible_endpoint(kind) {
-                    if default.is_template {
-                        endpoint_template = Some(default.url);
-                    } else {
-                        default_endpoint = Some(Url::parse(default.url).map_err(|e| {
-                            Error::InvalidRequest(format!("invalid {kind} default endpoint: {e}"))
-                        })?);
-                    }
-                }
-            }
+            let default_endpoint = if matches!(kind, "meta" | "saladcloud")
+                && endpoint.is_none()
+                && endpoint_template.is_none()
+            {
+                openai_compatible_endpoint(kind)
+                    .map(|endpoint| Url::parse(endpoint.url))
+                    .transpose()
+                    .map_err(|e| {
+                        Error::InvalidRequest(format!("invalid {kind} default endpoint: {e}"))
+                    })?
+            } else {
+                None
+            };
             Ok(Arc::new(
                 OpenAIProvider::from_config(
                     endpoint.or(default_endpoint.as_ref()),
@@ -170,6 +203,7 @@ pub struct ProviderRoute {
     auth: AuthConfig,
     spec: Arc<ModelSpec>,
     format: ProviderFormat,
+    passthrough: bool,
 }
 
 impl ProviderRoute {
@@ -179,6 +213,10 @@ impl ProviderRoute {
 
     pub fn model(&self) -> &str {
         self.spec.model.as_str()
+    }
+
+    pub fn format(&self) -> ProviderFormat {
+        self.format
     }
 }
 
@@ -213,6 +251,27 @@ type ResolvedProviderForTest = (
     ProviderFormat,
 );
 
+/// Decision request prepared by the router and ready for execution.
+pub struct PreparedDecisionRequest {
+    provider: Arc<dyn Provider>,
+    auth: AuthConfig,
+    spec: Arc<ModelSpec>,
+    format: ProviderFormat,
+    payload: Bytes,
+    response_context: DecisionResponseContext,
+    strategy: RetryStrategy,
+    typesafe_params: Option<TypeSafeDecisionOptions>,
+}
+
+impl PreparedDecisionRequest {
+    pub fn with_params(mut self, params: DecisionParams) -> Self {
+        if self.format == ProviderFormat::TypeSafe {
+            self.typesafe_params = params.extras.typesafe;
+        }
+        self
+    }
+}
+
 /// Request prepared by the router and ready for execution.
 pub struct PreparedRequest {
     inner: PreparedRequestInner,
@@ -232,6 +291,7 @@ struct PreparedRequestInner {
     output_format: ProviderFormat,
     requires_json_response: bool,
     strategy: RetryStrategy,
+    passthrough: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -256,6 +316,11 @@ struct NativeResponsesMetadata {
     stream: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct StreamFlagMetadata {
+    stream: Option<bool>,
+}
+
 fn native_responses_requires_json_response(body: &[u8]) -> bool {
     use lingua::providers::openai::generated::{ResponseFormatType, ResponseTextParam};
 
@@ -275,6 +340,32 @@ fn native_responses_requires_json_response(body: &[u8]) -> bool {
                 )
             }),
         Err(_) => true,
+    }
+}
+
+fn native_anthropic_metadata(body: &[u8]) -> (Option<bool>, bool) {
+    #[derive(Deserialize)]
+    struct OutputConfigMetadata {
+        format: Option<serde::de::IgnoredAny>,
+    }
+
+    #[derive(Deserialize)]
+    struct ResponseFormatMetadata {
+        stream: Option<bool>,
+        output_config: Option<OutputConfigMetadata>,
+        output_format: Option<serde::de::IgnoredAny>,
+    }
+
+    match lingua::serde_json::from_slice::<ResponseFormatMetadata>(body) {
+        Ok(metadata) => (
+            metadata.stream,
+            metadata
+                .output_config
+                .and_then(|config| config.format)
+                .is_some()
+                || metadata.output_format.is_some(),
+        ),
+        Err(_) => (None, true),
     }
 }
 
@@ -424,27 +515,61 @@ impl Router {
         stream: bool,
         options: RequestPreparationOptions,
     ) -> Result<(PreparedRequestInner, RouterMetadata)> {
-        let native_responses = if output_format == ProviderFormat::Responses
-            && route.format == ProviderFormat::Responses
-            && route.provider.id() == "openai"
-            && route.provider.matches_provider_alias("openai")
+        if output_format.is_decision()
+            || route.format.is_decision()
+            || route.spec.flavor == ModelFlavor::Decisions
+            || route
+                .provider
+                .provider_formats()
+                .iter()
+                .all(ProviderFormat::is_decision)
         {
-            lingua::serde_json::from_slice::<NativeResponsesMetadata>(&body)
+            return Err(Error::InvalidRequest(format!(
+                "model {} only supports decision requests; use the /decisions endpoint",
+                route.spec.model
+            )));
+        }
+        let native_request = if route.passthrough || output_format != route.format {
+            None
+        } else {
+            match output_format {
+                ProviderFormat::Responses => lingua::serde_json::from_slice::<
+                    NativeResponsesMetadata,
+                >(&body)
                 .ok()
                 .filter(|metadata| metadata.messages.is_none() && metadata.contents.is_none())
-        } else {
-            None
+                .map(|metadata| {
+                    (
+                        metadata.stream,
+                        native_responses_requires_json_response(&body),
+                    )
+                }),
+                ProviderFormat::Anthropic => Some(native_anthropic_metadata(&body)),
+                _ => None,
+            }
         };
         let (payload, detected_format, actual_format, requires_json_response, lingua_passthrough) =
-            if let Some(metadata) = native_responses {
-                reject_remote_responses_audio(&body)?;
-                let requires_json_response = native_responses_requires_json_response(&body);
+            if route.passthrough {
+                let body = if stream
+                    && lingua::serde_json::from_slice::<StreamFlagMetadata>(&body)
+                        .ok()
+                        .is_none_or(|metadata| metadata.stream != Some(true))
+                {
+                    enable_streaming_payload(body, route.format)
+                } else {
+                    body
+                };
+                (body, None, route.format, false, true)
+            } else if let Some((native_stream, requires_json_response)) = native_request {
+                if route.format == ProviderFormat::Responses {
+                    reject_remote_responses_audio(&body)?;
+                }
                 let body = if options.rewrite_body_model {
                     rewrite_body_model_if_required(body, route.format, &route.spec.model)
                 } else {
                     body
                 };
-                let body = if stream && metadata.stream != Some(true) {
+                let body = if stream && native_stream != Some(true) {
                     enable_streaming_payload(body, route.format)
                 } else {
                     body
@@ -471,6 +596,7 @@ impl Router {
                 output_format,
                 requires_json_response,
                 strategy: self.retry_policy.strategy(),
+                passthrough: route.passthrough,
             },
             RouterMetadata {
                 detected_input_format: detected_format.unwrap_or(route.format),
@@ -570,6 +696,7 @@ impl Router {
             output_format,
             requires_json_response,
             strategy,
+            passthrough,
         } = request.inner;
         let fallback_response_model = spec.model.clone();
         let response_bytes = self
@@ -583,6 +710,19 @@ impl Router {
                 client_headers,
             )
             .await?;
+        if passthrough {
+            return Ok(CompleteResponseWithRaw {
+                response: response_bytes.clone(),
+                raw_response: response_bytes,
+                parsable_info: ParsableResponseInfo {
+                    complete: false,
+                    content_is_json: false,
+                    saw_terminal_finish: false,
+                },
+                requires_json_response,
+                served: ServedInfo::default(),
+            });
+        }
         let result = lingua::transform_response(response_bytes.clone(), output_format).map_err(
             |source| Error::ResponseTransform {
                 source,
@@ -600,6 +740,116 @@ impl Router {
             raw_response: response_bytes,
             parsable_info: result.parsable_info,
             requires_json_response,
+            served: result.served,
+        })
+    }
+
+    /// Prepare an OpenAI Decisions request body for a resolved route.
+    ///
+    /// Routes that serve the Decisions format receive the body unchanged apart
+    /// from the route's model, which `preserve_body_model` keeps as sent.
+    /// TypeSafe routes receive a System One request.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "bt.router.create_decision_request",
+            skip(self, body, route),
+            fields(llm.model = %route.model())
+        )
+    )]
+    pub fn create_decision_request(
+        &self,
+        body: Bytes,
+        route: &ProviderRoute,
+        preserve_body_model: bool,
+        input_format: ProviderFormat,
+    ) -> Result<(PreparedDecisionRequest, RouterMetadata)> {
+        if !route.format.is_decision() {
+            return Err(Error::InvalidRequest(format!(
+                "provider {} does not serve decision requests for model {}",
+                route.provider_alias, route.spec.model
+            )));
+        }
+        let body = if route.passthrough || preserve_body_model {
+            body
+        } else {
+            rewrite_body_model_if_required(body, input_format, &route.spec.model)
+        };
+        let transformed = lingua::transform_decision_request(body, input_format, route.format)?;
+        Ok((
+            PreparedDecisionRequest {
+                provider: route.provider.clone(),
+                auth: route.auth.clone(),
+                spec: route.spec.clone(),
+                format: route.format,
+                payload: transformed.payload,
+                response_context: transformed.response_context,
+                strategy: self.retry_policy.strategy(),
+                typesafe_params: None,
+            },
+            RouterMetadata {
+                detected_input_format: input_format,
+                lingua_passthrough: route.format == input_format,
+                provider_alias: route.provider_alias.clone(),
+                provider_format: route.format,
+            },
+        ))
+    }
+
+    /// Execute a prepared decision request and return an OpenAI Decisions response.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "bt.router.complete_decision",
+            skip(self, request, client_headers),
+            fields(llm.model = %request.spec.model)
+        )
+    )]
+    pub async fn complete_decision(
+        &self,
+        request: PreparedDecisionRequest,
+        client_headers: &ClientHeaders,
+    ) -> Result<CompleteResponseWithRaw> {
+        let PreparedDecisionRequest {
+            provider,
+            auth,
+            spec,
+            format,
+            payload,
+            response_context,
+            strategy,
+            typesafe_params,
+        } = request;
+        let client_headers = match typesafe_params {
+            Some(params) => typesafe_client_headers(&params, client_headers),
+            None => Cow::Borrowed(client_headers),
+        };
+        let raw_response = self
+            .execute_with_retry(
+                provider,
+                &auth,
+                spec,
+                format,
+                payload,
+                strategy,
+                &client_headers,
+            )
+            .await?;
+        let response = lingua::transform_decision_response(raw_response.clone(), &response_context)
+            .map_err(|source| Error::ResponseTransform {
+                source,
+                raw_response: raw_response.clone(),
+            })?;
+        Ok(CompleteResponseWithRaw {
+            response,
+            raw_response,
+            parsable_info: ParsableResponseInfo {
+                complete: true,
+                content_is_json: true,
+                saw_terminal_finish: true,
+            },
+            requires_json_response: false,
+            served: ServedInfo::default(),
         })
     }
 
@@ -657,8 +907,13 @@ impl Router {
         client_headers: &ClientHeaders,
         gateway_request_id: Option<String>,
     ) -> Result<ResponseStream> {
-        self.complete_stream_internal(request, client_headers, gateway_request_id, None)
-            .await
+        self.complete_stream_internal(
+            request,
+            client_headers,
+            gateway_request_id,
+            StreamCaptures::default(),
+        )
+        .await
     }
 
     #[cfg_attr(
@@ -680,9 +935,31 @@ impl Router {
             request,
             client_headers,
             gateway_request_id,
-            Some(raw_chunk_capture),
+            StreamCaptures {
+                raw_chunk: Some(raw_chunk_capture),
+                served: None,
+            },
         )
         .await
+    }
+
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "bt.router.complete_stream",
+            skip(self, request, client_headers, gateway_request_id, captures),
+            fields(llm.model = %request.inner.spec.model)
+        )
+    )]
+    pub async fn complete_stream_with_captures(
+        &self,
+        request: PreparedStreamRequest,
+        client_headers: &ClientHeaders,
+        gateway_request_id: Option<String>,
+        captures: StreamCaptures,
+    ) -> Result<ResponseStream> {
+        self.complete_stream_internal(request, client_headers, gateway_request_id, captures)
+            .await
     }
 
     async fn complete_stream_internal(
@@ -690,8 +967,12 @@ impl Router {
         request: PreparedStreamRequest,
         client_headers: &ClientHeaders,
         gateway_request_id: Option<String>,
-        raw_chunk_capture: Option<RawStreamChunkCapture>,
+        captures: StreamCaptures,
     ) -> Result<ResponseStream> {
+        let StreamCaptures {
+            raw_chunk: raw_chunk_capture,
+            served: served_capture,
+        } = captures;
         let PreparedRequestInner {
             provider,
             auth,
@@ -701,16 +982,25 @@ impl Router {
             output_format,
             requires_json_response: _,
             strategy: _,
+            passthrough,
         } = request.inner;
         let raw_stream = provider
             .clone()
             .complete_stream(payload, &auth, spec.as_ref(), format, client_headers)
             .await?;
+        if passthrough {
+            return Ok(Box::pin(raw_stream.inspect_ok(move |chunk| {
+                if let Some(capture) = &raw_chunk_capture {
+                    capture(chunk);
+                }
+            })));
+        }
         Ok(transform_provider_stream(
             raw_stream,
             output_format,
             gateway_request_id,
             raw_chunk_capture,
+            served_capture,
         ))
     }
 
@@ -730,7 +1020,74 @@ impl Router {
         output_format: ProviderFormat,
         fallback_aliases: &[String],
     ) -> Result<Vec<ProviderRoute>> {
-        if !fallback_aliases.is_empty() {
+        let resolved = self.resolver.resolve(model);
+        let catalogued = !matches!(&resolved, Err(Error::UnknownModel(_)));
+        let (spec, catalog_format, aliases, passthrough) = match resolved {
+            Ok((spec, format, aliases)) => (spec, format, aliases, false),
+            Err(Error::UnknownModel(_)) if !model.is_empty() => {
+                let typesafe_model = model.strip_prefix("braintrust/").unwrap_or(model);
+                let is_typesafe = typesafe_model.starts_with("jev-");
+                let format = if is_typesafe {
+                    ProviderFormat::TypeSafe
+                } else {
+                    output_format
+                };
+                let spec = Arc::new(ModelSpec {
+                    model: if is_typesafe { typesafe_model } else { model }.to_string(),
+                    format,
+                    flavor: if is_typesafe {
+                        ModelFlavor::Decisions
+                    } else {
+                        ModelFlavor::Unknown
+                    },
+                    display_name: None,
+                    parent: None,
+                    input_cost_per_mil_tokens: None,
+                    output_cost_per_mil_tokens: None,
+                    input_cache_read_cost_per_mil_tokens: None,
+                    input_cache_write_cost_per_mil_tokens: None,
+                    input_cache_write_5m_cost_per_mil_tokens: None,
+                    input_cache_write_1h_cost_per_mil_tokens: None,
+                    pricing: None,
+                    multimodal: None,
+                    reasoning: None,
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    supports_streaming: !is_typesafe,
+                    extra: Default::default(),
+                    available_providers: Vec::new(),
+                    providers: None,
+                });
+                let mut seen = HashSet::new();
+                let default_alias = self.formats.get(&format).map(String::as_str);
+                let default_alias =
+                    if format == ProviderFormat::Decisions && NaceProvider::supports_model(model) {
+                        default_alias
+                            .filter(|alias| self.alias_matches_provider("nace", alias))
+                            .or(Some("nace"))
+                    } else {
+                        default_alias
+                    };
+                let aliases = default_alias
+                    .into_iter()
+                    .chain(fallback_aliases.iter().map(String::as_str))
+                    .filter_map(|alias| self.matching_provider_alias(alias, alias))
+                    .filter(|alias| {
+                        !is_typesafe
+                            || self.providers.get(alias).is_some_and(|provider| {
+                                provider
+                                    .provider_formats()
+                                    .contains(&ProviderFormat::TypeSafe)
+                            })
+                    })
+                    .filter(|alias| seen.insert(alias.clone()))
+                    .collect();
+                (spec, format, aliases, !is_typesafe)
+            }
+            Err(error) => return Err(error),
+        };
+        Self::validate_http_model(&spec)?;
+        if catalogued && !passthrough && !fallback_aliases.is_empty() {
             return self.resolve_provider_routes_for_failover(
                 model,
                 output_format,
@@ -738,7 +1095,6 @@ impl Router {
             );
         }
 
-        let (spec, catalog_format, aliases) = self.resolver.resolve(model)?;
         let routes: Vec<Result<ProviderRoute>> = aliases
             .iter()
             .map(|alias| {
@@ -747,6 +1103,7 @@ impl Router {
                     spec.clone(),
                     catalog_format,
                     alias.to_string(),
+                    passthrough,
                 )
             })
             .collect();
@@ -763,40 +1120,26 @@ impl Router {
                 }
             })
             .collect();
-        if !fallback_aliases.is_empty() {
-            let mut seen: HashSet<String> = successes
-                .first()
-                .map(|route| route.provider_alias.clone())
-                .into_iter()
-                .collect();
-            let mut routes: Vec<ProviderRoute> = successes.into_iter().take(1).collect();
-            routes.extend(
-                fallback_aliases
-                    .iter()
-                    .filter(|alias| aliases.contains(alias))
-                    .filter(|alias| seen.insert((*alias).clone()))
-                    .filter_map(|alias| {
-                        self.resolve_provider(
-                            output_format,
-                            spec.clone(),
-                            catalog_format,
-                            alias.clone(),
-                        )
-                        .ok()
-                    }),
-            );
-            successes = routes;
-        }
-        if successes.is_empty() && fallback_aliases.is_empty() {
+        if !passthrough && successes.is_empty() && fallback_aliases.is_empty() {
             if is_gemini_api_model(model) && catalog_format != ProviderFormat::Google {
                 return Err(Error::NoProvider(ProviderFormat::Google));
             }
             if let Some(fallback_alias) = self.formats.get(&catalog_format).cloned() {
+                // Drex can use the OpenAI wire format while listing only Nace.
+                if NaceProvider::supports_model(&spec.model)
+                    && !spec.available_providers.is_empty()
+                    && !aliases
+                        .iter()
+                        .any(|alias| self.alias_matches_provider(alias, &fallback_alias))
+                {
+                    return Err(Error::NoProvider(catalog_format));
+                }
                 match self.resolve_provider(
                     output_format,
                     spec.clone(),
                     catalog_format,
                     fallback_alias.clone(),
+                    false,
                 ) {
                     Ok(route) => successes.push(route),
                     Err(fallback_error) => {
@@ -858,6 +1201,7 @@ impl Router {
                     spec.clone(),
                     *catalog_format,
                     alias.to_string(),
+                    false,
                 ) {
                     Ok(route) => {
                         seen.insert(route.provider_alias.clone());
@@ -890,6 +1234,7 @@ impl Router {
                     spec.clone(),
                     *catalog_format,
                     provider_alias,
+                    false,
                 ) {
                     Ok(route) => {
                         seen.insert(route.provider_alias.clone());
@@ -979,13 +1324,32 @@ impl Router {
             })
     }
 
+    fn validate_http_model(spec: &ModelSpec) -> Result<()> {
+        let voice_endpoint = match spec.flavor {
+            ModelFlavor::Realtime => Some("/realtime"),
+            ModelFlavor::Live => Some("/live/sessions"),
+            _ => None,
+        };
+        if let Some(endpoint) = voice_endpoint {
+            return Err(Error::InvalidRequest(format!(
+                "Model {} requires the {endpoint} WebSocket endpoint",
+                spec.model
+            )));
+        }
+
+        Ok(())
+    }
+
     fn resolve_provider(
         &self,
         output_format: ProviderFormat,
         spec: Arc<ModelSpec>,
         catalog_format: ProviderFormat,
         alias: String,
+        passthrough: bool,
     ) -> Result<ProviderRoute> {
+        Self::validate_http_model(&spec)?;
+
         #[cfg(feature = "tracing")]
         let registered: Vec<&str> = self.providers.keys().map(String::as_str).collect();
         if !self.providers.contains_key(alias.as_str()) {
@@ -1008,9 +1372,49 @@ impl Router {
             );
             Error::NoProvider(catalog_format)
         })?;
+        // Nace accepts TypeSafe wire requests for Drex, but does not serve Jev
+        // (or arbitrary models selected through a format fallback).
+        if provider.id() == "nace" && !NaceProvider::supports_model(&spec.model) {
+            return Err(Error::NoProvider(catalog_format));
+        }
+        if spec.is_provider_retired(&alias)
+            || spec.providers.as_ref().is_some_and(|providers| {
+                providers
+                    .keys()
+                    .any(|id| provider.matches_provider_alias(id) && spec.is_provider_retired(id))
+            })
+        {
+            return Err(Error::NoProvider(catalog_format));
+        }
         let provider_formats = provider.provider_formats();
-        let format = if provider_formats.contains(&ProviderFormat::Responses)
-            && spec.requires_responses_api()
+        let format = if passthrough {
+            if !provider_formats.contains(&output_format) {
+                return Err(Error::NoProvider(output_format));
+            }
+            output_format
+        } else if output_format.is_decision() {
+            // Decision requests use the decision API the provider serves, since
+            // native and custom model specs may describe the model as chat.
+            if provider_formats.contains(&output_format) {
+                output_format
+            } else {
+                provider_formats
+                    .iter()
+                    .copied()
+                    .find(ProviderFormat::is_decision)
+                    .unwrap_or(catalog_format)
+            }
+        } else if provider.id() == "databricks"
+            && !DatabricksProvider::supports_responses(&spec.model)
+        {
+            catalog_format
+        } else if provider_formats.contains(&ProviderFormat::Responses)
+            && (spec.requires_responses_api()
+                || (output_format == ProviderFormat::Responses
+                    && matches!(
+                        catalog_format,
+                        ProviderFormat::ChatCompletions | ProviderFormat::Responses
+                    )))
         {
             ProviderFormat::Responses
         } else if provider.id() == "azure_ai_gateway" {
@@ -1033,15 +1437,7 @@ impl Router {
                 ProviderFormat::Anthropic
             }
         } else if provider.id() == "bedrock" {
-            // Bedrock supports both native Converse/invoke endpoints and an
-            // OpenAI-compatible Chat Completions endpoint. Use the OpenAI-compatible
-            // endpoint only when the model entry explicitly declares OpenAI format;
-            // otherwise preserve the catalog's Bedrock wire format.
-            if catalog_format == ProviderFormat::ChatCompletions {
-                ProviderFormat::ChatCompletions
-            } else {
-                catalog_format
-            }
+            catalog_format
         } else if provider.id() == "google" {
             // Google supports both native GenerateContent and an OpenAI-compatible
             // Chat Completions endpoint. Match Anthropic/Bedrock behavior: use the
@@ -1073,6 +1469,7 @@ impl Router {
             auth,
             spec,
             format,
+            passthrough,
         })
     }
 
@@ -1179,20 +1576,6 @@ fn replace_transformed_response_model(bytes: Bytes, model: &str) -> Result<Bytes
     lingua::serde_json::to_vec(&value)
         .map(Bytes::from)
         .map_err(Error::LinguaJson)
-}
-
-fn default_alias_provider_id(alias: &str) -> Option<&'static str> {
-    match alias {
-        "OPENAI_API_KEY" => Some("openai"),
-        "ANTHROPIC_API_KEY" => Some("anthropic"),
-        "GEMINI_API_KEY" => Some("google"),
-        "MISTRAL_API_KEY" => Some("mistral"),
-        "AWS_DEFAULT_CREDENTIALS" => Some("bedrock"),
-        "GOOGLE_DEFAULT_CREDENTIALS" => Some("vertex"),
-        "AZURE_DEFAULT_CREDENTIALS" => Some("azure"),
-        "DATABRICKS_DEFAULT_CREDENTIALS" => Some("databricks"),
-        _ => None,
-    }
 }
 
 /// One provider registration: alias, provider, auth, and default formats.
@@ -1334,6 +1717,11 @@ impl RouterBuilder {
                 if entry.provider.id() == "google" && format == ProviderFormat::ChatCompletions {
                     continue;
                 }
+                // Drex routes select Nace by model. Leave shared format defaults
+                // available to the native OpenAI Decisions and TypeSafe providers.
+                if entry.provider.id() == "nace" {
+                    continue;
+                }
                 #[cfg(feature = "tracing")]
                 tracing::debug!(
                     "adding backup format: {format} -> {alias}",
@@ -1369,7 +1757,7 @@ mod tests {
     use crate::error::Error;
     use crate::streaming::{RawResponseStream, StreamChunk};
     use async_trait::async_trait;
-    use futures::{stream, StreamExt};
+    use futures::{StreamExt, stream};
     use reqwest::header::HeaderMap;
     use std::sync::Mutex;
 
@@ -1521,6 +1909,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -1528,6 +1920,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -1541,6 +1934,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -1548,6 +1945,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -1715,8 +2113,195 @@ mod tests {
             auth: dummy_auth(),
             spec: Arc::new(openai_spec("gpt-5.6-sol", ModelFlavor::Chat)),
             format: ProviderFormat::Responses,
+            passthrough: false,
         };
         (router, route)
+    }
+
+    fn native_anthropic_test_route() -> (Router, ProviderRoute) {
+        let (router, route) = native_responses_test_route();
+        let route = ProviderRoute {
+            provider: Arc::new(FakeProvider {
+                name: "anthropic",
+                formats: vec![ProviderFormat::Anthropic],
+            }),
+            format: ProviderFormat::Anthropic,
+            spec: Arc::new(ModelSpec {
+                model: "claude-opus-5-5".to_string(),
+                format: ProviderFormat::Anthropic,
+                ..route.spec.as_ref().clone()
+            }),
+            ..route
+        };
+        (router, route)
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_preserves_body_without_schema_detection() {
+        let (router, route) = native_anthropic_test_route();
+        let body = Bytes::from_static(br#"{ "model": "claude-opus-5-5", "max_tokens": 1024, "messages": [{"role":"user","content":"Say OK."},{"role":"system","content":"Keep answers brief."},{"role":"system","content":[],"output_config":{"effort":"high"}}], "tools": [{"name":"echo","input_schema":{"type":"object"}}], "future_parameter": {"opaque":9007199254740993}, "stream": true }"#);
+        for stream in [false, true] {
+            let (prepared, metadata) = router
+                .create_prepared_request_internal(
+                    body.clone(),
+                    ProviderFormat::Anthropic,
+                    &route,
+                    stream,
+                    RequestPreparationOptions::default(),
+                )
+                .await
+                .expect("native Messages request prepares");
+            assert_eq!(prepared.payload, body);
+            assert_eq!(prepared.payload.as_ptr(), body.as_ptr());
+            assert_eq!(metadata.detected_input_format, ProviderFormat::Anthropic);
+            assert!(metadata.lingua_passthrough);
+            assert!(!prepared.requires_json_response);
+        }
+        let body = Bytes::from_static(br#"{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"future_content_block","opaque":9007199254740993}]}],"output_config":{"effort":"future_effort"},"stream":true}"#);
+        let (prepared, metadata) = router
+            .create_prepared_request_internal(
+                body.clone(),
+                ProviderFormat::Anthropic,
+                &route,
+                true,
+                RequestPreparationOptions::default(),
+            )
+            .await
+            .expect("native Messages schema is owned by the provider");
+        assert_eq!(prepared.payload, body);
+        assert!(metadata.lingua_passthrough);
+        assert!(!prepared.requires_json_response);
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_forwards_pi_request_and_upstream_validation_error() {
+        use crate::providers::AnthropicConfig;
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{body_bytes, method, path},
+        };
+
+        let server = MockServer::start().await;
+        let body = Bytes::from_static(include_bytes!("../tests/fixtures/pi-seeded-anthropic.json"));
+        let error_body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"provider validates native fields"}}"#;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(body_bytes(body.to_vec()))
+            .respond_with(ResponseTemplate::new(400).set_body_raw(error_body, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (router, route) = native_anthropic_test_route();
+        let route = ProviderRoute {
+            provider: Arc::new(
+                AnthropicProvider::new(AnthropicConfig {
+                    endpoint: Url::parse(&format!("{}/v1/", server.uri())).unwrap(),
+                    ..AnthropicConfig::default()
+                })
+                .unwrap(),
+            ),
+            ..route
+        };
+        let (request, metadata) = router
+            .create_stream_request(body, ProviderFormat::Anthropic, &route, false)
+            .await
+            .expect("Pi request reaches the provider without translation");
+        assert!(metadata.lingua_passthrough);
+        let error = router
+            .complete_stream(request, &ClientHeaders::default(), None)
+            .await
+            .err()
+            .expect("upstream returns a validation error");
+        match error {
+            Error::Provider {
+                http: Some(http), ..
+            } => {
+                assert_eq!(http.status, 400);
+                assert_eq!(http.body, error_body);
+            }
+            error => panic!("expected the provider's error, got {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_preserves_fields_when_rewriting_model_and_stream() {
+        let (router, route) = native_anthropic_test_route();
+        let payload = lingua::serde_json::json!({
+            "model": "braintrust/claude-opus-5-5",
+            "messages": [{"role":"user","content":[{"type":"future_content_block","opaque":9007199254740993_u64}]}],
+            "stream": false,
+        });
+        for preserve_body_model in [false, true] {
+            let (request, metadata) = router
+                .create_stream_request(
+                    Bytes::from(lingua::serde_json::to_vec(&payload).unwrap()),
+                    ProviderFormat::Anthropic,
+                    &route,
+                    preserve_body_model,
+                )
+                .await
+                .expect("native stream prepares");
+            let mut expected = payload.clone();
+            expected["stream"] = lingua::serde_json::json!(true);
+            if !preserve_body_model {
+                expected["model"] = lingua::serde_json::json!(route.model());
+            }
+            let actual: Value = lingua::serde_json::from_slice(&request.inner.payload).unwrap();
+            assert_eq!(actual, expected);
+            assert!(metadata.lingua_passthrough);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_anthropic_tracks_structured_output_without_translating() {
+        let (router, route) = native_anthropic_test_route();
+        for format in [
+            lingua::serde_json::json!({"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}}),
+            lingua::serde_json::json!({"output_format":{"type":"json_schema","schema":{"type":"object"}}}),
+        ] {
+            let mut body = lingua::serde_json::json!({
+                "model": "claude-opus-5-5",
+                "messages": [{"role": "user", "content": "Say OK."}],
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(format.as_object().unwrap().clone());
+            let body = Bytes::from(lingua::serde_json::to_vec(&body).unwrap());
+            let (request, metadata) = router
+                .create_request(body.clone(), ProviderFormat::Anthropic, &route, false)
+                .await
+                .expect("structured native request prepares");
+            assert_eq!(request.inner.payload, body);
+            assert!(request.inner.requires_json_response);
+            assert!(metadata.lingua_passthrough);
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_route_still_translates_foreign_endpoints() {
+        let (router, route) = native_anthropic_test_route();
+        for (body, endpoint_format) in [
+            (
+                r#"{"model":"gpt-5-mini","messages":[{"role":"system","content":"Be helpful."},{"role":"user","content":"Hello"}]}"#,
+                ProviderFormat::ChatCompletions,
+            ),
+            (
+                r#"{"model":"gpt-5-mini","input":[{"role":"user","content":"Hello"}]}"#,
+                ProviderFormat::Responses,
+            ),
+            (
+                r#"{"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}"#,
+                ProviderFormat::Google,
+            ),
+        ] {
+            let (request, metadata) = router
+                .create_request(Bytes::from(body), endpoint_format, &route, false)
+                .await
+                .expect("foreign request converts to Messages");
+            assert!(!metadata.lingua_passthrough);
+            let actual: Value = lingua::serde_json::from_slice(&request.inner.payload).unwrap();
+            assert!(lingua::providers::anthropic::try_parse_anthropic(&actual).is_ok());
+        }
     }
 
     #[tokio::test]
@@ -1773,47 +2358,46 @@ mod tests {
             br#"{ "model": "gpt-5.6-sol", "input": [{"type":"future_input_item","opaque":9007199254740993}], "stream": true }"#,
         );
 
-        for stream in [false, true] {
-            let (prepared, metadata) = router
-                .create_prepared_request_internal(
-                    body.clone(),
-                    ProviderFormat::Responses,
-                    &route,
-                    stream,
-                    RequestPreparationOptions::default(),
-                )
-                .await
-                .expect("native request prepares without detecting its schema");
-            assert_eq!(prepared.payload, body);
-            assert_eq!(prepared.payload.as_ptr(), body.as_ptr());
-            assert_eq!(metadata.detected_input_format, ProviderFormat::Responses);
-            assert_eq!(metadata.provider_format, ProviderFormat::Responses);
-            assert!(metadata.lingua_passthrough);
-            assert!(!prepared.requires_json_response);
+        for provider in ["openai", "azure", "bedrock", "azure_ai_gateway"] {
+            let route = ProviderRoute {
+                provider: Arc::new(FakeProvider {
+                    name: provider,
+                    formats: vec![ProviderFormat::Responses],
+                }),
+                ..route.clone()
+            };
+            for stream in [false, true] {
+                let (prepared, metadata) = router
+                    .create_prepared_request_internal(
+                        body.clone(),
+                        ProviderFormat::Responses,
+                        &route,
+                        stream,
+                        RequestPreparationOptions::default(),
+                    )
+                    .await
+                    .expect("native request prepares without detecting its schema");
+                assert_eq!(prepared.payload, body);
+                assert_eq!(prepared.payload.as_ptr(), body.as_ptr());
+                assert_eq!(metadata.detected_input_format, ProviderFormat::Responses);
+                assert_eq!(metadata.provider_format, ProviderFormat::Responses);
+                assert!(metadata.lingua_passthrough);
+                assert!(!prepared.requires_json_response);
+            }
         }
 
-        let non_openai_route = ProviderRoute {
-            provider: Arc::new(FakeProvider {
-                name: "azure",
-                formats: vec![ProviderFormat::Responses],
-            }),
-            ..route.clone()
-        };
-        for (format, route) in [
-            (ProviderFormat::ChatCompletions, &route),
-            (ProviderFormat::Responses, &non_openai_route),
-        ] {
-            assert!(router
+        assert!(
+            router
                 .create_prepared_request_internal(
-                    body.clone(),
-                    format,
-                    route,
+                    body,
+                    ProviderFormat::ChatCompletions,
+                    &route,
                     false,
                     RequestPreparationOptions::default(),
                 )
                 .await
-                .is_err());
-        }
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1991,8 +2575,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_provider_request_leaves_non_streaming_google_to_chat_completions_without_stream_flag(
-    ) {
+    async fn prepare_provider_request_leaves_non_streaming_google_to_chat_completions_without_stream_flag()
+     {
         let body = Bytes::from_static(
             br#"{"model":"gpt-5-mini","contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#,
         );
@@ -2027,6 +2611,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -2034,6 +2622,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["vertex".to_string()],
+            providers: None,
         };
 
         let (payload, _, actual_format, _, _) = prepare_provider_request(
@@ -2067,6 +2656,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -2074,6 +2667,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["google".to_string()],
+            providers: None,
         };
 
         let (payload, detected_format, actual_format, _, lingua_passthrough) =
@@ -2123,6 +2717,50 @@ mod tests {
             parsed.pointer("/messages/0/name").and_then(Value::as_str),
             Some("example_user")
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_provider_request_normalizes_playground_pdf_attachments() {
+        for (model, format, pointer, expected) in [
+            (
+                "gpt-5-mini",
+                ProviderFormat::ChatCompletions,
+                "/messages/0/content/0/type",
+                "file",
+            ),
+            (
+                "gpt-5-mini",
+                ProviderFormat::Responses,
+                "/input/0/content/0/type",
+                "input_file",
+            ),
+            (
+                "claude-sonnet-4-6",
+                ProviderFormat::Anthropic,
+                "/messages/0/content/0/type",
+                "document",
+            ),
+        ] {
+            let body = Bytes::from_static(br#"{"model":"playground-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:application/pdf;base64,JVBERi0xLjQ="}}]}]}"#);
+            let mut spec = openai_spec(model, ModelFlavor::Chat);
+            spec.format = format;
+            let (payload, _, actual_format, _, passthrough) = prepare_provider_request(
+                body,
+                &spec,
+                format,
+                false,
+                RequestPreparationOptions::default(),
+            )
+            .await
+            .expect("PDF request prepares");
+            let parsed: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(actual_format, format);
+            assert_eq!(
+                parsed.pointer(pointer).and_then(Value::as_str),
+                Some(expected)
+            );
+            assert!(!passthrough);
+        }
     }
 
     #[tokio::test]
@@ -2400,9 +3038,11 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error
-            .to_string()
-            .contains("additional CA bundle contains no certificates"));
+        assert!(
+            error
+                .to_string()
+                .contains("additional CA bundle contains no certificates")
+        );
     }
 
     fn google_chat_router(model: &str) -> Router {
@@ -3033,10 +3673,481 @@ mod tests {
     }
 
     #[test]
-    fn responses_required_model_forces_responses_format_for_chat_output() {
-        let model = "gpt-5-pro";
+    fn voice_models_reject_http_routes() {
+        for (model, flavor, endpoint) in [
+            ("gpt-realtime-2.1", "realtime", "/realtime"),
+            ("gpt-live-1", "live", "/live/sessions"),
+        ] {
+            let catalog = ModelCatalog::from_json_str(&format!(
+                r#"{{"{model}":{{"format":"openai","flavor":"{flavor}","fallback_models":["gpt-5-mini"]}},"gpt-5-mini":{{"format":"openai","flavor":"chat"}}}}"#
+            ))
+            .expect("voice catalog parses");
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider(
+                    "openai",
+                    FakeProvider {
+                        name: "openai",
+                        formats: vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
+                    },
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
+                )
+                .build()
+                .expect("router builds");
+            for format in [ProviderFormat::ChatCompletions, ProviderFormat::Responses] {
+                for aliases in [vec![], vec!["openai".to_string()]] {
+                    let result = router.resolve_provider_routes(model, format, &aliases);
+                    assert!(matches!(result, Err(Error::InvalidRequest(message))
+                        if message.contains(model) && message.contains(endpoint)));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_models_preserve_requests() {
+        for format in [
+            ProviderFormat::Responses,
+            ProviderFormat::ChatCompletions,
+            ProviderFormat::Anthropic,
+            ProviderFormat::Google,
+            ProviderFormat::Converse,
+        ] {
+            let router = Router::builder()
+                .with_catalog(Arc::new(ModelCatalog::empty()))
+                .add_provider(
+                    "custom-endpoint",
+                    FakeProvider {
+                        name: "custom",
+                        formats: vec![format, ProviderFormat::Responses],
+                    },
+                    dummy_auth(),
+                    vec![format],
+                )
+                .build()
+                .unwrap();
+            let model = "gpt-99-custom";
+            let body = Bytes::from_static(
+                br#"{ "model": "gpt-99-custom", "input": [{"type":"future_input_item","opaque":9007199254740993}], "temperature": 0.7, "stream": true }"#,
+            );
+            let routes = router.resolve_provider_routes(model, format, &[]).unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].model(), model);
+            for stream in [false, true] {
+                let (prepared, metadata) = router
+                    .create_prepared_request_internal(
+                        body.clone(),
+                        format,
+                        &routes[0],
+                        stream,
+                        RequestPreparationOptions::default(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(prepared.payload, body);
+                assert_eq!(prepared.payload.as_ptr(), body.as_ptr());
+                assert_eq!(prepared.format, format);
+                assert!(metadata.lingua_passthrough);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_model_stream_requests_enable_body_streaming() {
+        for format in [
+            ProviderFormat::ChatCompletions,
+            ProviderFormat::Responses,
+            ProviderFormat::Anthropic,
+        ] {
+            let router = Router::builder()
+                .with_catalog(Arc::new(ModelCatalog::empty()))
+                .add_provider(
+                    "custom-endpoint",
+                    FakeProvider {
+                        name: "custom",
+                        formats: vec![format],
+                    },
+                    dummy_auth(),
+                    vec![format],
+                )
+                .build()
+                .unwrap();
+            let model = "custom-model";
+            for stream_field in ["", r#", "stream": false"#] {
+                let body = Bytes::from(format!(
+                    r#"{{ "model": "{model}", "future_input": 9007199254740993{stream_field} }}"#
+                ));
+                let (request, metadata) = create_test_stream_request(&router, body, model, format)
+                    .await
+                    .expect("unknown model stream request prepares");
+                let actual: Value = lingua::serde_json::from_slice(&request.inner.payload).unwrap();
+                assert_eq!(
+                    actual,
+                    lingua::serde_json::json!({
+                        "model": model,
+                        "future_input": 9007199254740993_u64,
+                        "stream": true,
+                    }),
+                    "{format:?}: {stream_field}"
+                );
+                assert_eq!(metadata.provider_format, format);
+                assert!(metadata.lingua_passthrough);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_models_preserve_responses_and_stream_capture() {
+        let response = Bytes::from_static(br#"{ "future_response": 9007199254740993 }"#);
+        let chunk = Bytes::from_static(br#"{ "type": "future_event", "opaque": true }"#);
+        let router = Router::builder()
+            .with_catalog(Arc::new(ModelCatalog::empty()))
+            .add_provider(
+                "custom-endpoint",
+                StaticProvider {
+                    response: response.clone(),
+                    stream_chunks: vec![chunk.clone()],
+                },
+                dummy_auth(),
+                vec![ProviderFormat::ChatCompletions],
+            )
+            .build()
+            .unwrap();
+        let model = "custom-model";
+        let body = Bytes::from_static(br#"{"model":"custom-model","future_input":true}"#);
+        let (request, _) = create_test_request(
+            &router,
+            body.clone(),
+            model,
+            ProviderFormat::ChatCompletions,
+        )
+        .await
+        .unwrap();
+        let result = router
+            .complete_with_raw_response(request, &ClientHeaders::default())
+            .await
+            .unwrap();
+        assert_eq!(result.response, response);
+        assert_eq!(result.raw_response, response);
+        assert!(
+            !result
+                .parsable_info
+                .reusable_for_request(lingua::ResponseRequirement::Any)
+        );
+
+        let (request, _) =
+            create_test_stream_request(&router, body, model, ProviderFormat::ChatCompletions)
+                .await
+                .unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = captured.clone();
+        let capture = Arc::new(move |chunk: &StreamChunk| {
+            captured_clone.lock().unwrap().push(chunk.data.clone());
+        });
+        let mut stream = router
+            .complete_stream_with_raw_response_capture(
+                request,
+                &ClientHeaders::default(),
+                None,
+                capture,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap().data, chunk);
+        assert!(stream.next().await.is_none());
+        assert_eq!(*captured.lock().unwrap(), vec![chunk]);
+    }
+
+    #[test]
+    fn unknown_models_require_a_provider_for_the_requested_format() {
+        let router = Router::builder()
+            .with_catalog(Arc::new(ModelCatalog::empty()))
+            .add_provider(
+                "anthropic",
+                FakeProvider {
+                    name: "anthropic",
+                    formats: vec![ProviderFormat::Anthropic],
+                },
+                dummy_auth(),
+                vec![],
+            )
+            .build()
+            .unwrap();
+        assert!(matches!(
+            router.resolve_provider_routes("custom-model", ProviderFormat::Responses, &[]),
+            Err(Error::NoProvider(ProviderFormat::Responses))
+        ));
+    }
+
+    #[tokio::test]
+    async fn unknown_models_forward_native_http_and_upstream_errors() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for provider in ["openai", "bedrock"] {
+            let server = MockServer::start().await;
+            let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+            let provider =
+                create_provider(provider, Some(&endpoint), None, None, &HashMap::new(), None)
+                    .unwrap();
+            let router = Router::builder()
+                .with_catalog(Arc::new(ModelCatalog::empty()))
+                .add_provider_arc("custom-endpoint", provider, dummy_auth(), vec![])
+                .build()
+                .unwrap();
+            let model = "global.openai.unknown-model";
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::Responses, &[])
+                .unwrap();
+            for (streaming, status, stream_field) in [
+                (false, 200, Some(false)),
+                (true, 200, Some(true)),
+                (true, 200, Some(false)),
+                (true, 200, None),
+                (false, 400, Some(false)),
+            ] {
+                let body = Bytes::from(match stream_field {
+                    Some(value) => format!(
+                        r#"{{ "model": "{model}", "future_input": true, "stream": {value} }}"#
+                    ),
+                    None => format!(r#"{{ "model": "{model}", "future_input": true }}"#),
+                });
+                let response = if streaming {
+                    "event: response.future_event\ndata: {\"future_output\":true}\n\n"
+                } else {
+                    "{ \"future_response\": true }"
+                };
+                Mock::given(method("POST"))
+                    .and(path("/v1/responses"))
+                    .and(body_json(serde_json::json!({
+                        "model": model,
+                        "future_input": true,
+                        "stream": streaming,
+                    })))
+                    .respond_with(ResponseTemplate::new(status).set_body_raw(
+                        response,
+                        if streaming {
+                            "text/event-stream"
+                        } else {
+                            "application/json"
+                        },
+                    ))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                if streaming {
+                    let (request, _) = router
+                        .create_stream_request(body, ProviderFormat::Responses, &routes[0], false)
+                        .await
+                        .unwrap();
+                    let mut stream = router
+                        .complete_stream(request, &ClientHeaders::default(), None)
+                        .await
+                        .unwrap();
+                    let chunk = stream.next().await.unwrap().unwrap();
+                    assert_eq!(chunk.data, r#"{"future_output":true}"#);
+                    assert_eq!(chunk.event_type.as_deref(), Some("response.future_event"));
+                    assert!(stream.next().await.is_none());
+                } else {
+                    let (request, _) = router
+                        .create_request(body, ProviderFormat::Responses, &routes[0], false)
+                        .await
+                        .unwrap();
+                    let result = router.complete(request, &ClientHeaders::default()).await;
+                    if status == 200 {
+                        assert_eq!(result.unwrap(), response);
+                    } else {
+                        assert!(
+                            matches!(result, Err(Error::Provider { http: Some(error), .. })
+                            if error.status() == status && error.body == response)
+                        );
+                    }
+                }
+                server.verify().await;
+                server.reset().await;
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_models_keep_default_provider_and_explicit_fallback_order() {
+        let format = ProviderFormat::Responses;
+        let mut builder = Router::builder().with_catalog(Arc::new(ModelCatalog::empty()));
+        for name in ["primary", "fallback", "unrequested"] {
+            builder = builder.add_provider(
+                name,
+                FakeProvider {
+                    name,
+                    formats: vec![format],
+                },
+                dummy_auth(),
+                if name == "primary" {
+                    vec![format]
+                } else {
+                    vec![]
+                },
+            );
+        }
+        let router = builder.build().unwrap();
+        assert_eq!(
+            explicit_route_aliases(
+                &router,
+                "unknown-model",
+                format,
+                &["fallback", "fallback", "primary"]
+            )
+            .unwrap(),
+            vec!["primary", "fallback"]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_routes_preserve_native_requests() {
+        for provider in ["openai", "azure", "bedrock", "azure_ai_gateway"] {
+            for model in [
+                "global.openai.gpt-6-astra",
+                "us.openai.gpt-6-astra",
+                "custom-model",
+            ] {
+                let mut spec = openai_spec(model, ModelFlavor::Chat);
+                spec.available_providers = vec![provider.into()];
+                let mut catalog = ModelCatalog::empty();
+                catalog.insert(model.into(), spec);
+                let router = Router::builder()
+                    .with_catalog(Arc::new(catalog))
+                    .add_provider(
+                        provider,
+                        FakeProvider {
+                            name: provider,
+                            formats: vec![
+                                ProviderFormat::ChatCompletions,
+                                ProviderFormat::Responses,
+                            ],
+                        },
+                        dummy_auth(),
+                        vec![],
+                    )
+                    .build()
+                    .expect("router builds");
+                let routes = router
+                    .resolve_provider_routes(model, ProviderFormat::Responses, &[])
+                    .expect("resolves");
+                let route = &routes[0];
+                assert_eq!(
+                    route.format,
+                    ProviderFormat::Responses,
+                    "{provider}: {model}"
+                );
+
+                for stream in [false, true] {
+                    let body = Bytes::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "model": model,
+                            "input": [{"role": "user", "content": "Hello"}],
+                            "tools": [{"type": "namespace", "name": "functions", "tools": [{
+                                "type": "function", "name": "get_weather",
+                                "parameters": {"type": "object", "properties": {}}
+                            }]}],
+                            "stream": stream
+                        }))
+                        .unwrap(),
+                    );
+                    let (prepared, metadata) = router
+                        .create_prepared_request_internal(
+                            body.clone(),
+                            ProviderFormat::Responses,
+                            route,
+                            stream,
+                            RequestPreparationOptions::default(),
+                        )
+                        .await
+                        .expect("Responses-only tools pass through");
+                    assert_eq!(prepared.payload, body);
+                    assert!(metadata.lingua_passthrough);
+                    assert_eq!(metadata.provider_format, ProviderFormat::Responses);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn databricks_responses_only_use_preconfigured_gpt_endpoints() {
+        let provider = DatabricksProvider::from_config(
+            Some(&Url::parse("https://example.databricks.com").unwrap()),
+            None,
+            None,
+        )
+        .unwrap();
+        for (model, supports_responses) in [
+            ("custom-model", false),
+            ("gpt-6-astra", false),
+            ("external-openai", false),
+            ("databricks-gpt-oss-120b", false),
+            ("databricks-claude-sonnet-4-5", false),
+            ("databricks-gemini-3-1-pro", false),
+            ("databricks-gpt-4o", true),
+            ("databricks-gpt-50", true),
+            ("databricks-gpt-5", true),
+            ("databricks-gpt-5-6-sol", true),
+            ("databricks-gpt-6-1-sol", true),
+        ] {
+            let mut spec = openai_spec(model, ModelFlavor::Chat);
+            spec.available_providers = vec!["databricks".into()];
+            let mut catalog = ModelCatalog::empty();
+            catalog.insert(model.into(), spec);
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider("databricks", provider.clone(), dummy_auth(), vec![])
+                .build()
+                .unwrap();
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::Responses, &[])
+                .unwrap();
+            assert_eq!(
+                routes[0].format,
+                if supports_responses {
+                    ProviderFormat::Responses
+                } else {
+                    ProviderFormat::ChatCompletions
+                },
+                "{model}"
+            );
+            if supports_responses {
+                for stream in [false, true] {
+                    let body = Bytes::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "model": model, "input": "Hello", "stream": stream,
+                            "tools": [{"type": "custom", "name": "exec"}]
+                        }))
+                        .unwrap(),
+                    );
+                    let (prepared, metadata) = router
+                        .create_prepared_request_internal(
+                            body.clone(),
+                            ProviderFormat::Responses,
+                            &routes[0],
+                            stream,
+                            RequestPreparationOptions::default(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(prepared.payload, body);
+                    assert!(metadata.lingua_passthrough);
+                }
+            }
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::ChatCompletions, &[])
+                .unwrap();
+            assert_eq!(routes[0].format, ProviderFormat::ChatCompletions, "{model}");
+        }
+    }
+
+    #[test]
+    fn responses_catalog_flavor_selects_responses_format_for_chat_output() {
+        let model = "custom-model";
         let mut catalog = ModelCatalog::empty();
-        catalog.insert(model.into(), openai_spec(model, ModelFlavor::Chat));
+        catalog.insert(model.into(), openai_spec(model, ModelFlavor::Responses));
         let router = Router::builder()
             .with_catalog(Arc::new(catalog))
             .add_provider(
@@ -3059,29 +4170,30 @@ mod tests {
     }
 
     #[test]
-    fn codex_variant_forces_responses_format_for_chat_output() {
-        let model = "gpt-5.1-codex";
-        let mut catalog = ModelCatalog::empty();
-        catalog.insert(model.into(), openai_spec(model, ModelFlavor::Chat));
-        let router = Router::builder()
-            .with_catalog(Arc::new(catalog))
-            .add_provider(
-                "openai",
-                FakeProvider {
-                    name: "openai",
-                    formats: vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
-                },
-                dummy_auth(),
-                vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
-            )
-            .build()
-            .expect("router builds");
+    fn responses_required_model_name_overrides_chat_catalog_flavor() {
+        for model in ["@openai/gpt-5.6-luna", "braintrust/gpt-6-luna"] {
+            let mut catalog = ModelCatalog::empty();
+            catalog.insert(model.into(), openai_spec(model, ModelFlavor::Chat));
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider(
+                    "azure_ai_gateway",
+                    FakeProvider {
+                        name: "azure_ai_gateway",
+                        formats: vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
+                    },
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses],
+                )
+                .build()
+                .expect("router builds");
 
-        let routes = router
-            .resolve_provider_routes(model, ProviderFormat::ChatCompletions, &[])
-            .expect("resolves");
-        assert_eq!(routes.len(), 1);
-        assert_eq!(routes[0].format, ProviderFormat::Responses);
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::ChatCompletions, &[])
+                .expect("resolves");
+            assert_eq!(routes.len(), 1, "{model}");
+            assert_eq!(routes[0].format, ProviderFormat::Responses, "{model}");
+        }
     }
 
     #[test]
@@ -3122,6 +4234,10 @@ mod tests {
                 input_cost_per_mil_tokens: None,
                 output_cost_per_mil_tokens: None,
                 input_cache_read_cost_per_mil_tokens: None,
+                input_cache_write_cost_per_mil_tokens: None,
+                input_cache_write_5m_cost_per_mil_tokens: None,
+                input_cache_write_1h_cost_per_mil_tokens: None,
+                pricing: None,
                 multimodal: None,
                 reasoning: None,
                 max_input_tokens: None,
@@ -3129,6 +4245,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: providers,
+                providers: None,
             };
         let model = "us.anthropic.claude-sonnet-4-6";
         let mut catalog = ModelCatalog::empty();
@@ -3194,7 +4311,7 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_converse_catalog_format_keeps_converse_transport_for_chat_output() {
+    fn bedrock_converse_catalog_format_keeps_converse_transport() {
         let bedrock_spec = |model: &str, format: ProviderFormat| ModelSpec {
             model: model.to_string(),
             format,
@@ -3204,6 +4321,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -3211,6 +4332,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         };
         let model = "amazon.nova-lite-v1:0";
         let mut catalog = ModelCatalog::empty();
@@ -3221,7 +4343,11 @@ mod tests {
                 "bedrock",
                 FakeProvider {
                     name: "bedrock",
-                    formats: vec![ProviderFormat::Converse, ProviderFormat::BedrockAnthropic],
+                    formats: vec![
+                        ProviderFormat::Converse,
+                        ProviderFormat::BedrockAnthropic,
+                        ProviderFormat::Responses,
+                    ],
                 },
                 dummy_auth(),
                 vec![],
@@ -3229,12 +4355,14 @@ mod tests {
             .build()
             .expect("router builds");
 
-        let routes = router
-            .resolve_providers(model, ProviderFormat::ChatCompletions)
-            .expect("resolves");
-        assert_eq!(routes.len(), 1);
-        let (_, _, _, _, format) = routes[0];
-        assert_eq!(format, ProviderFormat::Converse);
+        for output_format in [ProviderFormat::ChatCompletions, ProviderFormat::Responses] {
+            let routes = router
+                .resolve_providers(model, output_format)
+                .expect("resolves");
+            assert_eq!(routes.len(), 1);
+            let (_, _, _, _, format) = routes[0];
+            assert_eq!(format, ProviderFormat::Converse);
+        }
     }
 
     #[test]
@@ -3256,16 +4384,18 @@ mod tests {
             .build()
             .expect("router builds");
 
-        let routes = router
-            .resolve_provider_routes(model, ProviderFormat::ChatCompletions, &[])
-            .expect("resolves");
-        assert_eq!(routes.len(), 1);
-        assert_eq!(routes[0].format, ProviderFormat::ChatCompletions);
+        for format in [ProviderFormat::ChatCompletions, ProviderFormat::Responses] {
+            let routes = router
+                .resolve_provider_routes(model, format, &[])
+                .expect("resolves");
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].format, ProviderFormat::ChatCompletions);
+        }
     }
 
     #[test]
     fn responses_required_model_falls_back_to_azure_provider() {
-        let model = "gpt-5-pro";
+        let model = "gpt-5.3-codex-gateway-integration-test";
         let mut catalog = ModelCatalog::empty();
         catalog.insert(model.into(), openai_spec(model, ModelFlavor::Chat));
         let router = Router::builder()
@@ -3416,12 +4546,16 @@ mod tests {
 
         assert!(router.catalog().get("base-model").is_some());
         assert!(router.catalog().get("custom-model").is_none());
-        assert!(router
-            .resolve_provider_routes("base-model", ProviderFormat::ChatCompletions, &[])
-            .is_ok());
-        assert!(router
-            .resolve_provider_routes("custom-model", ProviderFormat::ChatCompletions, &[])
-            .is_ok());
+        assert!(
+            router
+                .resolve_provider_routes("base-model", ProviderFormat::ChatCompletions, &[])
+                .is_ok()
+        );
+        assert!(
+            router
+                .resolve_provider_routes("custom-model", ProviderFormat::ChatCompletions, &[])
+                .is_ok()
+        );
     }
 
     #[test]
@@ -3547,6 +4681,71 @@ mod tests {
         );
         assert!(router.catalog().get("base-fallback").is_some());
         assert!(router.catalog().get("custom-primary").is_none());
+    }
+
+    #[test]
+    fn overlay_catalog_failover_prefers_configured_bedrock_profile() {
+        let base = Arc::new(
+            ModelCatalog::from_json_str(
+                r#"{
+  "claude-opus-5-5": {
+    "format": "anthropic", "flavor": "chat",
+    "fallback_models": ["anthropic.claude-opus-5-5", "eu.anthropic.claude-opus-5-5"]
+  },
+  "anthropic.claude-opus-5-5": {
+    "format": "anthropic", "flavor": "chat", "available_providers": ["bedrock"]
+  },
+  "eu.anthropic.claude-opus-5-5": {
+    "format": "anthropic", "flavor": "chat", "available_providers": ["bedrock"]
+  }
+}"#,
+            )
+            .expect("base catalog parses"),
+        );
+        let mut custom = ModelCatalog::empty();
+        let mut primary = openai_spec("failover-drill", ModelFlavor::Chat);
+        primary.available_providers = vec!["primary".to_string()];
+        custom.insert("failover-drill".into(), primary);
+        custom
+            .add_external_fallback_models(
+                "failover-drill".to_string(),
+                vec!["eu.anthropic.claude-opus-5-5".to_string()],
+            )
+            .expect("fallback is valid");
+
+        let router = Router::builder()
+            .with_overlay_catalog(base, custom)
+            .add_provider(
+                "primary",
+                FakeProvider {
+                    name: "openai",
+                    formats: vec![ProviderFormat::ChatCompletions],
+                },
+                dummy_auth(),
+                vec![],
+            )
+            .add_provider(
+                "bedrock",
+                FakeProvider {
+                    name: "bedrock",
+                    formats: vec![ProviderFormat::BedrockAnthropic],
+                },
+                dummy_auth(),
+                vec![],
+            )
+            .build()
+            .expect("router builds");
+
+        let routes = router
+            .resolve_provider_routes(
+                "failover-drill",
+                ProviderFormat::ChatCompletions,
+                &["primary".to_string(), "bedrock".to_string()],
+            )
+            .expect("failover routes resolve");
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[1].provider_alias(), "bedrock");
+        assert_eq!(routes[1].model(), "eu.anthropic.claude-opus-5-5");
     }
 
     #[test]
@@ -3732,6 +4931,238 @@ mod tests {
             .expect("routes"),
             vec!["my-openai".to_string()]
         );
+    }
+
+    #[test]
+    fn fallback_provider_routes_match_named_openrouter_secret_for_default_alias() {
+        let model = "gpt-6.1-terra";
+        let mut catalog = ModelCatalog::empty();
+        let mut spec = openai_spec(model, ModelFlavor::Chat);
+        spec.available_providers = vec!["OPENROUTER_API_KEY".into()];
+        catalog.insert(model.into(), spec);
+        let router = Router::builder()
+            .with_catalog(Arc::new(catalog))
+            .add_provider(
+                "my-openrouter",
+                FakeOpenAICompatibleProvider {
+                    alias: "openrouter",
+                },
+                dummy_auth(),
+                vec![],
+            )
+            .build()
+            .expect("router builds");
+
+        assert_eq!(
+            explicit_route_aliases(
+                &router,
+                model,
+                ProviderFormat::ChatCompletions,
+                &["my-openrouter"]
+            )
+            .expect("routes"),
+            vec!["my-openrouter".to_string()]
+        );
+    }
+
+    // A cataloged Meta chat model serves callers on each protocol's native path
+    // with a single Bearer credential, including streamed Messages.
+    #[tokio::test]
+    async fn meta_routes_each_protocol_with_bearer_auth() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+        let provider =
+            create_provider("meta", Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let model = "muse-wonder-1.0";
+        let mut catalog = ModelCatalog::empty();
+        let mut spec = openai_spec(model, ModelFlavor::Chat);
+        spec.available_providers = vec!["meta".into()];
+        catalog.insert(model.into(), spec);
+        let router = Router::builder()
+            .with_catalog(Arc::new(catalog))
+            .add_provider_arc(
+                "meta",
+                provider,
+                crate::auth::api_key_auth("test-meta"),
+                vec![],
+            )
+            .build()
+            .unwrap();
+        let client_headers = ClientHeaders::default();
+
+        for (format, endpoint) in [
+            (ProviderFormat::ChatCompletions, "/v1/chat/completions"),
+            (ProviderFormat::Responses, "/v1/responses"),
+            (ProviderFormat::Anthropic, "/v1/messages"),
+        ] {
+            let routes = router.resolve_provider_routes(model, format, &[]).unwrap();
+            assert_eq!(routes.len(), 1);
+            let route = &routes[0];
+            assert_eq!(route.format(), format);
+            for (streaming, response_body, content_type) in [
+                (false, r#"{"ok":true}"#, "application/json"),
+                (true, "data: {\"ok\":true}\n\n", "text/event-stream"),
+            ] {
+                Mock::given(method("POST"))
+                    .and(path(endpoint))
+                    .and(header("authorization", "Bearer test-meta"))
+                    .and(|req: &wiremock::Request| {
+                        !req.headers.contains_key("anthropic-beta")
+                            && !req.headers.contains_key("anthropic-version")
+                            && !req.headers.contains_key("x-api-key")
+                    })
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_raw(response_body, content_type),
+                    )
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                if streaming {
+                    let mut stream = route
+                        .provider
+                        .complete_stream(
+                            Bytes::from_static(b"{}"),
+                            &route.auth,
+                            &route.spec,
+                            route.format(),
+                            &client_headers,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(stream.next().await.unwrap().unwrap().data, r#"{"ok":true}"#);
+                    assert!(stream.next().await.is_none());
+                } else {
+                    let body = route
+                        .provider
+                        .complete(
+                            Bytes::from_static(b"{}"),
+                            &route.auth,
+                            &route.spec,
+                            route.format(),
+                            &client_headers,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(body, response_body);
+                }
+                server.verify().await;
+                server.reset().await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn relace_chat_routing_preserves_model_slugs_and_scorer_tool_choice() {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // Synthetic model IDs exercise routing without assuming a live model catalog.
+        for (registration, catalog_provider, model) in [
+            ("relace", Some("relace"), "relace-test-judge"),
+            ("my-relace", Some("RELACE_API_KEY"), "relace/Test-Judge.v1"),
+            ("RELACE_API_KEY", Some("relace"), "relace/Test-Judge.v1"),
+            ("relace", None, "relace/Test-Judge.v1"),
+        ] {
+            let server = MockServer::start().await;
+            let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
+            let provider =
+                create_provider("relace", Some(&endpoint), None, None, &HashMap::new(), None)
+                    .expect("Relace provider");
+            assert!(provider.matches_provider_alias("relace"));
+            assert!(!provider.matches_provider_alias("openai"));
+
+            let mut catalog = ModelCatalog::empty();
+            let route_model = if let Some(alias) = catalog_provider {
+                let mut spec = openai_spec(model, ModelFlavor::Chat);
+                spec.available_providers = vec![alias.into()];
+                catalog.insert("test-chat-judge".into(), spec);
+                "test-chat-judge"
+            } else {
+                model
+            };
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider_arc(
+                    registration,
+                    provider,
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions],
+                )
+                .build()
+                .unwrap();
+            let routes = router
+                .resolve_provider_routes(
+                    route_model,
+                    ProviderFormat::ChatCompletions,
+                    &[registration.into()],
+                )
+                .unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].provider_alias(), registration);
+            assert_eq!(routes[0].model(), model);
+
+            // Ordinary chat uses the provider's standard tier without a tier override.
+            // Scorers can require a tool call or force a named scoring function.
+            for tool_choice in [
+                None,
+                Some(serde_json::json!("required")),
+                Some(serde_json::json!({
+                    "type": "function", "function": {"name": "submit_score"}
+                })),
+            ] {
+                let mut body = serde_json::json!({
+                    "model": route_model,
+                    "messages": [{"role": "user", "content": "Grade this answer."}]
+                });
+                if let Some(tool_choice) = tool_choice {
+                    body["tools"] = serde_json::json!([{
+                        "type": "function",
+                        "function": {
+                            "name": "submit_score",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"score": {"type": "number"}},
+                                "required": ["score"]
+                            }
+                        }
+                    }]);
+                    body["tool_choice"] = tool_choice;
+                }
+                let payload = Bytes::from(serde_json::to_vec(&body).unwrap());
+                body["model"] = serde_json::json!(model);
+                Mock::given(method("POST"))
+                    .and(path("/v1/chat/completions"))
+                    .and(header("authorization", "Bearer test"))
+                    .and(body_json(body))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id": "chatcmpl-test",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "1"},
+                            "finish_reason": "stop"
+                        }]
+                    })))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let (request, metadata) = router
+                    .create_request(payload, ProviderFormat::ChatCompletions, &routes[0], false)
+                    .await
+                    .expect("chat judge request");
+                assert_eq!(metadata.provider_format, ProviderFormat::ChatCompletions);
+                assert_eq!(metadata.provider_alias, registration);
+                router
+                    .complete(request, &ClientHeaders::default())
+                    .await
+                    .expect("chat judge response");
+            }
+            server.verify().await;
+        }
     }
 
     #[test]
@@ -4142,6 +5573,49 @@ mod tests {
             vec!["other_gpt".to_string()],
             "resolving providers returns only registered aliases from available_providers"
         );
+    }
+
+    #[test]
+    fn format_fallback_does_not_use_a_retired_provider() {
+        // A custom-named OpenAI provider reached through format fallback is
+        // rejected when the catalog retires OpenAI by flag or by a past date.
+        for openai_metadata in [
+            serde_json::json!({"retired": true}),
+            serde_json::json!({"retirement_date": "2024-01-01"}),
+        ] {
+            let catalog = ModelCatalog::from_json_str(
+                &serde_json::json!({
+                    "model": {
+                        "format": "openai", "flavor": "chat",
+                        "available_providers": ["openai", "azure"],
+                        "providers": {"openai": openai_metadata}
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .add_provider(
+                    "custom-openai",
+                    FakeProvider {
+                        name: "openai",
+                        formats: vec![ProviderFormat::ChatCompletions],
+                    },
+                    dummy_auth(),
+                    vec![ProviderFormat::ChatCompletions],
+                )
+                .build()
+                .unwrap();
+
+            assert!(
+                matches!(
+                    router.resolve_provider_routes("model", ProviderFormat::ChatCompletions, &[]),
+                    Err(Error::NoProvider(ProviderFormat::ChatCompletions))
+                ),
+                "{openai_metadata}"
+            );
+        }
     }
 
     #[test]

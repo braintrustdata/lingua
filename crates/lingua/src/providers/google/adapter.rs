@@ -13,34 +13,42 @@ use crate::error::ConvertError;
 use crate::processing::adapters::ProviderAdapter;
 use crate::processing::transform::TransformError;
 use crate::providers::google::capabilities::{
-    effort_to_thinking_level, supports_disabling_thinking, thinking_level_to_effort,
-    GoogleCapabilities, GoogleThinkingStyle,
+    GoogleCapabilities, GoogleThinkingStyle, budget_to_thinking_level, effort_to_thinking_level,
+    supports_disabling_thinking, thinking_level_to_effort,
 };
-use crate::providers::google::convert::SYNTHETIC_CALL_ID_PREFIX;
+use crate::providers::google::convert::{
+    SYNTHETIC_CALL_ID_PREFIX, reject_google_provider_only_part,
+};
 use crate::providers::google::detect::try_parse_google;
 use crate::providers::google::generated::{
-    Content as GoogleContent, GenerateContentResponse, GenerationConfig, ServiceTier,
-    ThinkingConfig, ThinkingLevel, Tool as GoogleTool, ToolConfig, UsageMetadata,
+    Candidate, Content as GoogleContent, FinishReason as GoogleFinishReason,
+    GenerateContentResponse, GenerationConfig, ServiceTier, ThinkingConfig, ThinkingLevel,
+    Tool as GoogleTool, ToolConfig, UsageMetadata,
 };
 use crate::providers::google::params::GoogleParams;
 use crate::serde_json::{self, Map, Value};
+use crate::universal::ToolContentPart;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::message::{AssistantContent, AssistantContentPart, Message};
-use crate::universal::reasoning::{budget_to_effort, effort_to_budget, MIN_THINKING_BUDGET};
+use crate::universal::reasoning::{MIN_THINKING_BUDGET, budget_to_effort, effort_to_budget};
 use crate::universal::request::ToolChoiceConfig;
 use crate::universal::tools::UniversalTool;
-use crate::universal::ToolContentPart;
 use crate::universal::{
-    extract_system_messages, flatten_consecutive_messages, FinishReason, ReasoningCanonical,
-    ReasoningConfig, ServedServiceTier, TokenBudget, UniversalParams, UniversalReasoningDelta,
-    UniversalReasoningSignature, UniversalRequest, UniversalResponse, UniversalStreamChoice,
-    UniversalStreamChunk, UniversalStreamDelta, UniversalToolCallDelta, UniversalToolFunctionDelta,
-    UniversalUsage, UserContent,
+    FinishReason, ReasoningCanonical, ReasoningConfig, ServedServiceTier, TokenBudget,
+    UniversalParams, UniversalReasoningDelta, UniversalReasoningSignature, UniversalRequest,
+    UniversalResponse, UniversalStreamChoice, UniversalStreamChunk, UniversalStreamDelta,
+    UniversalToolCallDelta, UniversalToolFunctionDelta, UniversalUsage, UserContent,
+    extract_system_messages, flatten_consecutive_messages,
 };
 use serde::{Deserialize, Serialize};
 
 /// Adapter for Google AI GenerateContent API.
 pub struct GoogleAdapter;
+
+#[derive(Deserialize)]
+struct ChatCompletionsLabelsView {
+    labels: Option<std::collections::BTreeMap<String, String>>,
+}
 
 fn validate_system_messages_have_no_audio(messages: &[Message]) -> Result<(), TransformError> {
     if messages.iter().any(|message| {
@@ -58,6 +66,72 @@ fn validate_system_messages_have_no_audio(messages: &[Message]) -> Result<(), Tr
         ));
     }
 
+    Ok(())
+}
+
+fn unsupported_google_field(field: &str, to: &'static str) -> TransformError {
+    TransformError::ToUniversalFailed(
+        ConvertError::UnsupportedMapping {
+            from: format!("Google {field}"),
+            to,
+        }
+        .to_string(),
+    )
+}
+
+/// Rejects provider-only request fields that have no provider-neutral meaning.
+fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), TransformError> {
+    const TARGET: &str = "Lingua universal request";
+    if params.continuation_token.is_some() {
+        return Err(unsupported_google_field("continuationToken", TARGET));
+    }
+    if params.labels.is_some() {
+        return Err(unsupported_google_field("labels", TARGET));
+    }
+    if let Some(config) = &params.generation_config {
+        if config.audio_transcription_config.is_some() {
+            return Err(unsupported_google_field(
+                "generationConfig.audioTranscriptionConfig",
+                TARGET,
+            ));
+        }
+        if let Some(speech) = &config.speech_config {
+            let speaker_voices = speech
+                .multi_speaker_voice_config
+                .iter()
+                .flat_map(|multi| multi.speaker_voice_configs.iter().flatten())
+                .filter_map(|speaker| speaker.voice_config.as_ref());
+            if speech
+                .voice_config
+                .iter()
+                .chain(speaker_voices)
+                .any(|voice| voice.voice.is_some())
+            {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig voiceConfig.voice",
+                    TARGET,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rejects provider-only candidate state such as opaque continuation tokens.
+fn reject_google_provider_only_candidate(candidate: &Candidate) -> Result<(), TransformError> {
+    const TARGET: &str = "Lingua universal response";
+    if candidate.continuation_token.is_some() {
+        return Err(unsupported_google_field("continuationToken", TARGET));
+    }
+    if matches!(
+        candidate.finish_reason,
+        Some(GoogleFinishReason::Continuation)
+    ) {
+        return Err(unsupported_google_field(
+            "finishReason CONTINUATION",
+            TARGET,
+        ));
+    }
     Ok(())
 }
 
@@ -162,6 +236,7 @@ impl ProviderAdapter for GoogleAdapter {
         // Single parse: typed params now includes typed contents and generation_config
         let typed_params: GoogleParams = serde_json::from_value(payload)
             .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
+        reject_google_provider_only_request(&typed_params)?;
 
         let model = typed_params.model.clone();
 
@@ -281,6 +356,7 @@ impl ProviderAdapter for GoogleAdapter {
     }
 
     fn request_from_universal(&self, req: &UniversalRequest) -> Result<Value, TransformError> {
+        req.params.validate_reasoning_target(self.format())?;
         // Extract system messages (Google requires them in systemInstruction, not contents)
         validate_system_messages_have_no_audio(&req.messages)?;
         let mut messages = req.messages.clone();
@@ -334,6 +410,22 @@ impl ProviderAdapter for GoogleAdapter {
             serde_json::to_value(google_contents)
                 .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
         );
+
+        if let Some(extras) = req.params.extras.get(&ProviderFormat::ChatCompletions) {
+            let view: ChatCompletionsLabelsView =
+                serde_json::from_value(Value::Object(extras.clone())).map_err(|e| {
+                    TransformError::FromUniversalFailed(format!(
+                        "invalid Chat Completions extras: {e}"
+                    ))
+                })?;
+            if let Some(labels) = view.labels {
+                obj.insert(
+                    "labels".into(),
+                    serde_json::to_value(labels)
+                        .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
+                );
+            }
+        }
 
         let service_tier =
             req.params
@@ -418,19 +510,34 @@ impl ProviderAdapter for GoogleAdapter {
                             thinking_level: None,
                         });
                     }
+                    // Gemini 3+ cannot turn thinking off, so an opt-out sends the lowest level.
+                    if r.enabled == Some(false)
+                        && caps.thinking_style == GoogleThinkingStyle::ThinkingLevelBased
+                    {
+                        let level = if caps.supports_minimal_thinking_level {
+                            ThinkingLevel::Minimal
+                        } else {
+                            ThinkingLevel::Low
+                        };
+                        return Some(ThinkingConfig {
+                            include_thoughts: None,
+                            thinking_budget: None,
+                            thinking_level: Some(level),
+                        });
+                    }
                     return None;
                 }
 
                 match caps.thinking_style {
                     GoogleThinkingStyle::ThinkingLevelBased => {
-                        if r.canonical == Some(ReasoningCanonical::GoogleThinkingBudget) {
-                            if let Some(budget) = r.budget_tokens {
-                                return Some(ThinkingConfig {
-                                    include_thoughts: Some(true),
-                                    thinking_budget: Some(budget),
-                                    thinking_level: None,
-                                });
-                            }
+                        if r.canonical == Some(ReasoningCanonical::GoogleThinkingBudget)
+                            && let Some(budget) = r.budget_tokens
+                        {
+                            return Some(ThinkingConfig {
+                                include_thoughts: Some(true),
+                                thinking_budget: Some(budget),
+                                thinking_level: None,
+                            });
                         }
 
                         if r.canonical == Some(ReasoningCanonical::GoogleIncludeThoughts) {
@@ -443,10 +550,17 @@ impl ProviderAdapter for GoogleAdapter {
 
                         // Gemini 3: use thinkingLevel (effort-based) unless the source was
                         // Google's native thinkingBudget and must roundtrip unchanged.
-                        let level = r
-                            .effort
-                            .map(effort_to_thinking_level)
-                            .unwrap_or(ThinkingLevel::High);
+                        // Gemini 4 rejects thinkingBudget on Vertex, so explicit budgets map
+                        // to the level band Gemini 4 applies to them on the Gemini API.
+                        let level = match (r.canonical, r.budget_tokens) {
+                            (Some(ReasoningCanonical::BudgetTokens), Some(budget)) => {
+                                budget_to_thinking_level(budget)
+                            }
+                            _ => r
+                                .effort
+                                .map(|effort| effort_to_thinking_level(effort, &caps))
+                                .unwrap_or(ThinkingLevel::High),
+                        };
                         Some(ThinkingConfig {
                             include_thoughts: Some(true),
                             thinking_budget: None,
@@ -517,14 +631,14 @@ impl ProviderAdapter for GoogleAdapter {
         }
 
         // Add tool_choice if present
-        if let Some(tool_choice) = &req.params.tool_choice {
-            if let Ok(tool_config) = ToolConfig::try_from(tool_choice) {
-                obj.insert(
-                    "toolConfig".into(),
-                    serde_json::to_value(&tool_config)
-                        .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
-                );
-            }
+        if let Some(tool_choice) = &req.params.tool_choice
+            && let Ok(tool_config) = ToolConfig::try_from(tool_choice)
+        {
+            obj.insert(
+                "toolConfig".into(),
+                serde_json::to_value(&tool_config)
+                    .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
+            );
         }
 
         // Merge back provider-specific extras (only for Google)
@@ -543,10 +657,10 @@ impl ProviderAdapter for GoogleAdapter {
     fn apply_defaults(&self, req: &mut UniversalRequest) {
         // Google has no strict response-schema equivalent. Canonically drop it so
         // cross-provider semantic comparison does not treat this as a regression.
-        if let Some(format) = &mut req.params.response_format {
-            if let Some(json_schema) = &mut format.json_schema {
-                json_schema.strict = None;
-            }
+        if let Some(format) = &mut req.params.response_format
+            && let Some(json_schema) = &mut format.json_schema
+        {
+            json_schema.strict = None;
         }
     }
 
@@ -568,6 +682,7 @@ impl ProviderAdapter for GoogleAdapter {
         let mut finish_reasons = Vec::new();
 
         for candidate in response.candidates.iter().flatten() {
+            reject_google_provider_only_candidate(candidate)?;
             if let Some(content) = &candidate.content {
                 let universal = <Message as TryFromLLM<GoogleContent>>::try_from(content.clone())
                     .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
@@ -627,6 +742,8 @@ impl ProviderAdapter for GoogleAdapter {
             messages,
             usage,
             served_service_tier,
+            served_speed: None,
+            inference_geo: None,
             finish_reason,
             finish_reasons,
         })
@@ -731,11 +848,16 @@ impl ProviderAdapter for GoogleAdapter {
         let mut choices = Vec::new();
 
         for candidate in candidates {
+            reject_google_provider_only_candidate(&candidate)?;
             let index = candidate.index.unwrap_or(0) as u32;
             let parts = candidate
                 .content
                 .and_then(|content| content.parts)
                 .unwrap_or_default();
+            for part in &parts {
+                reject_google_provider_only_part(part)
+                    .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
+            }
 
             let mut text_segments = Vec::new();
             let mut reasoning = Vec::new();
@@ -942,11 +1064,10 @@ impl ProviderAdapter for GoogleAdapter {
                             thought: Some(true),
                             ..Default::default()
                         };
-                        if index == reasoning_texts.len() - 1 {
-                            if let Some(signature) = thought_reasoning_signature {
+                        if index == reasoning_texts.len() - 1
+                            && let Some(signature) = thought_reasoning_signature {
                                 thought_part.thought_signature = Some(signature.to_string());
                             }
-                        }
                         parts.push(thought_part);
                     }
                 }
@@ -1105,10 +1226,9 @@ fn fill_tool_names_from_context(messages: &mut [Message]) {
                     tool_name,
                     ..
                 } = part
+                    && !tool_name.is_empty()
                 {
-                    if !tool_name.is_empty() {
-                        id_to_name.insert(tool_call_id.clone(), tool_name.clone());
-                    }
+                    id_to_name.insert(tool_call_id.clone(), tool_name.clone());
                 }
             }
         }
@@ -1116,12 +1236,11 @@ fn fill_tool_names_from_context(messages: &mut [Message]) {
     for msg in messages.iter_mut() {
         if let Message::Tool { content } = msg {
             for part in content.iter_mut() {
-                if let ToolContentPart::ToolResult(result) = part {
-                    if result.tool_name.is_empty() {
-                        if let Some(name) = id_to_name.get(&result.tool_call_id) {
-                            result.tool_name = name.clone();
-                        }
-                    }
+                if let ToolContentPart::ToolResult(result) = part
+                    && result.tool_name.is_empty()
+                    && let Some(name) = id_to_name.get(&result.tool_call_id)
+                {
+                    result.tool_name = name.clone();
                 }
             }
         }
@@ -1166,13 +1285,12 @@ fn add_dummy_thought_signatures_for_transferred_function_call_history(messages: 
                 if let Some(AssistantContentPart::ToolCall {
                     encrypted_content, ..
                 }) = first_paired_call
+                    && encrypted_content.is_none()
                 {
-                    if encrypted_content.is_none() {
-                        // Google documents this dummy signature for transferred function-call
-                        // history. Only the first functionCall in a step is validated; native
-                        // Gemini parallel siblings should remain unsigned if returned that way.
-                        *encrypted_content = Some(GOOGLE_DUMMY_THOUGHT_SIGNATURE.to_string());
-                    }
+                    // Google documents this dummy signature for transferred function-call
+                    // history. Only the first functionCall in a step is validated; native
+                    // Gemini parallel siblings should remain unsigned if returned that way.
+                    *encrypted_content = Some(GOOGLE_DUMMY_THOUGHT_SIGNATURE.to_string());
                 }
             }
             _ => {}
@@ -1185,8 +1303,8 @@ mod tests {
     use super::*;
     use crate::providers::google::GenerateContentRequest;
     use crate::serde_json::json;
-    use crate::universal::request::ToolChoiceMode;
     use crate::universal::ReasoningEffort;
+    use crate::universal::request::ToolChoiceMode;
 
     #[test]
     fn test_google_detect_request() {
@@ -1427,7 +1545,211 @@ mod tests {
 
         assert_eq!(thinking_config.thinking_budget, None);
         assert_eq!(thinking_config.include_thoughts, Some(true));
-        assert_eq!(thinking_config.thinking_level, Some(ThinkingLevel::Medium));
+        assert_eq!(thinking_config.thinking_level, Some(ThinkingLevel::Low));
+    }
+
+    fn chat_completions_to_google_thinking_config(
+        mut chat_request: Value,
+    ) -> Option<ThinkingConfig> {
+        chat_request["messages"] = json!([{"role": "user", "content": "hi"}]);
+        let universal = crate::providers::openai::adapter::OpenAIAdapter
+            .request_to_universal(chat_request)
+            .unwrap();
+        let payload = GoogleAdapter.request_from_universal(&universal).unwrap();
+        let typed: GenerateContentRequest =
+            serde_json::from_value(payload).expect("request should deserialize");
+        typed
+            .generation_config
+            .and_then(|config| config.thinking_config)
+    }
+
+    // GATE-123: Gemini 3+ must always get a thinkingLevel. Gemini 4 rejects
+    // thinkingBudget on Vertex and treats budgets <= 1024 as no thinking on the
+    // Gemini API. Mirrors the legacy proxy mapping.
+    #[test]
+    fn test_google_gemini_3_plus_chat_completions_reasoning_maps_to_thinking_level() {
+        let cases = [
+            (
+                json!({"model": "gemini-4-argon", "reasoning_effort": "high"}),
+                Some(ThinkingLevel::High),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_effort": "xhigh"}),
+                Some(ThinkingLevel::High),
+            ),
+            (
+                json!({"model": "gemini-4-hydrogen", "reasoning_effort": "xhigh"}),
+                Some(ThinkingLevel::Xhigh),
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-4-hydrogen", "reasoning_effort": "high"}),
+                Some(ThinkingLevel::High),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_effort": "medium"}),
+                Some(ThinkingLevel::Medium),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_effort": "minimal"}),
+                Some(ThinkingLevel::Low),
+            ),
+            (
+                json!({"model": "gemini-3.8-flash", "reasoning_effort": "minimal"}),
+                Some(ThinkingLevel::Low),
+            ),
+            (
+                json!({"model": "gemini-3.5-flash", "reasoning_effort": "minimal"}),
+                Some(ThinkingLevel::Minimal),
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-3-flash-preview", "reasoning_effort": "minimal"}),
+                Some(ThinkingLevel::Minimal),
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-3.1-pro", "reasoning_effort": "minimal"}),
+                Some(ThinkingLevel::Low),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_enabled": true, "reasoning_budget": 1024}),
+                Some(ThinkingLevel::Low),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_budget": 8000}),
+                Some(ThinkingLevel::Medium),
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-4-argon", "reasoning_budget": 24576}),
+                Some(ThinkingLevel::High),
+            ),
+            (
+                json!({"model": "gemini-4-argon", "reasoning_budget": 2000, "max_tokens": 2048}),
+                Some(ThinkingLevel::Low),
+            ),
+            (
+                json!({"model": "gemini-3.5-flash", "reasoning_effort": "none"}),
+                Some(ThinkingLevel::Minimal),
+            ),
+            (
+                json!({"model": "gemini-3.1-pro", "reasoning_effort": "none"}),
+                Some(ThinkingLevel::Low),
+            ),
+        ];
+
+        for (chat_request, expected_level) in cases {
+            let thinking_config = chat_completions_to_google_thinking_config(chat_request.clone())
+                .unwrap_or_else(|| panic!("thinkingConfig missing for {chat_request}"));
+            assert_eq!(thinking_config.thinking_budget, None, "{chat_request}");
+            assert_eq!(
+                thinking_config.include_thoughts,
+                Some(true),
+                "{chat_request}"
+            );
+            assert_eq!(
+                thinking_config.thinking_level, expected_level,
+                "{chat_request}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_google_roundtrip_preserves_minimal_only_where_supported() {
+        for (model, expected_level) in [
+            ("gemini-3.5-flash", ThinkingLevel::Minimal),
+            ("gemini-3.8-flash", ThinkingLevel::Low),
+        ] {
+            let universal = GoogleAdapter
+                .request_to_universal(json!({
+                    "model": model,
+                    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+                }))
+                .unwrap();
+            let payload = GoogleAdapter.request_from_universal(&universal).unwrap();
+            let typed: GenerateContentRequest =
+                serde_json::from_value(payload).expect("request should deserialize");
+            let level = typed
+                .generation_config
+                .and_then(|config| config.thinking_config)
+                .and_then(|config| config.thinking_level);
+            assert_eq!(level, Some(expected_level), "{model}");
+        }
+    }
+
+    #[test]
+    fn test_google_roundtrip_preserves_xhigh_only_where_supported() {
+        for (model, expected_level) in [
+            ("gemini-4-hydrogen", ThinkingLevel::Xhigh),
+            ("gemini-4-neon", ThinkingLevel::Xhigh),
+            (
+                "publishers/google/models/gemini-4-neon",
+                ThinkingLevel::Xhigh,
+            ),
+            ("gemini-4-argon", ThinkingLevel::High),
+        ] {
+            let universal = GoogleAdapter
+                .request_to_universal(json!({
+                    "model": model,
+                    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}}
+                }))
+                .unwrap();
+            let payload = GoogleAdapter.request_from_universal(&universal).unwrap();
+            let typed: GenerateContentRequest =
+                serde_json::from_value(payload).expect("request should deserialize");
+            let level = typed
+                .generation_config
+                .and_then(|config| config.thinking_config)
+                .and_then(|config| config.thinking_level);
+            assert_eq!(level, Some(expected_level), "{model}");
+        }
+    }
+
+    #[test]
+    fn test_google_gemini_3_plus_reasoning_off_emits_lowest_thinking_level() {
+        for (chat_request, expected_level) in [
+            (
+                json!({"model": "gemini-4-argon", "reasoning_enabled": false}),
+                ThinkingLevel::Low,
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-4-argon", "reasoning_budget": 0}),
+                ThinkingLevel::Low,
+            ),
+            (
+                json!({"model": "gemini-3.8-flash", "reasoning_enabled": false}),
+                ThinkingLevel::Low,
+            ),
+            (
+                json!({"model": "gemini-3.5-flash-lite", "reasoning_enabled": false}),
+                ThinkingLevel::Minimal,
+            ),
+            (
+                json!({"model": "publishers/google/models/gemini-3.1-flash-lite", "reasoning_budget": 0}),
+                ThinkingLevel::Minimal,
+            ),
+        ] {
+            let thinking_config = chat_completions_to_google_thinking_config(chat_request.clone())
+                .unwrap_or_else(|| panic!("thinkingConfig missing for {chat_request}"));
+            assert_eq!(
+                thinking_config,
+                ThinkingConfig {
+                    include_thoughts: None,
+                    thinking_budget: None,
+                    thinking_level: Some(expected_level),
+                },
+                "{chat_request}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_google_gemini_2_5_chat_completions_reasoning_still_uses_budget() {
+        let thinking_config = chat_completions_to_google_thinking_config(
+            json!({"model": "gemini-2.5-flash", "reasoning_enabled": true, "reasoning_budget": 1024}),
+        )
+        .expect("thinkingConfig should be present");
+        assert_eq!(thinking_config.thinking_budget, Some(1024));
+        assert_eq!(thinking_config.thinking_level, None);
     }
 
     #[test]
@@ -2165,9 +2487,11 @@ mod tests {
         );
 
         let error = adapter.stream_from_universal(&chunk).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("multiple reasoning signatures cannot be represented"));
+        assert!(
+            error
+                .to_string()
+                .contains("multiple reasoning signatures cannot be represented")
+        );
     }
 
     #[test]
@@ -2305,5 +2629,209 @@ mod tests {
             .expect("placeholder candidate should be present");
         assert_eq!(candidates.len(), 1);
         assert!(typed.usage_metadata.is_some());
+    }
+
+    fn assert_unsupported_mapping(error: TransformError, field: &str) {
+        let TransformError::ToUniversalFailed(reason) = error else {
+            panic!("expected a to-universal failure, got {error:?}");
+        };
+        assert!(reason.contains("Unsupported mapping"), "{reason}");
+        assert!(reason.contains(field), "{reason}");
+    }
+
+    /// Asserts that native Google payloads pass through byte-for-byte while the
+    /// adapter refuses to convert them to universal form.
+    fn assert_google_provider_only_passthrough(
+        request: Option<Value>,
+        response: Option<Value>,
+        field: &str,
+    ) {
+        use crate::processing::transform::{
+            TransformResult, transform_request, transform_response, transform_stream_chunk,
+        };
+        use bytes::Bytes;
+
+        let adapter = GoogleAdapter;
+        if let Some(request) = request {
+            let bytes = Bytes::from(serde_json::to_vec(&request).unwrap());
+            let result = transform_request(bytes.clone(), ProviderFormat::Google, None).unwrap();
+            assert!(matches!(result.result, TransformResult::PassThrough(ref b) if *b == bytes));
+            assert_unsupported_mapping(adapter.request_to_universal(request).unwrap_err(), field);
+        }
+        if let Some(response) = response {
+            let bytes = Bytes::from(serde_json::to_vec(&response).unwrap());
+            let result = transform_response(bytes.clone(), ProviderFormat::Google).unwrap();
+            assert!(matches!(result.result, TransformResult::PassThrough(ref b) if *b == bytes));
+            let chunk = transform_stream_chunk(bytes.clone(), ProviderFormat::Google).unwrap();
+            assert!(matches!(chunk, TransformResult::PassThrough(ref b) if *b == bytes));
+            assert_unsupported_mapping(
+                adapter.response_to_universal(response.clone()).unwrap_err(),
+                field,
+            );
+            assert_unsupported_mapping(adapter.stream_to_universal(response).unwrap_err(), field);
+        }
+    }
+
+    #[test]
+    fn test_google_continuation_token_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Continue"}]}],
+                "continuationToken": "opaque"
+            })),
+            None,
+            "continuationToken",
+        );
+        assert_google_provider_only_passthrough(
+            None,
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [{"text": "Partial"}]},
+                    "continuationToken": "opaque"
+                }]
+            })),
+            "continuationToken",
+        );
+        assert_google_provider_only_passthrough(
+            None,
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [{"text": "Partial"}]},
+                    "finishReason": "CONTINUATION"
+                }]
+            })),
+            "CONTINUATION",
+        );
+    }
+
+    #[test]
+    fn test_google_request_labels_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+                "labels": {"team": "search"}
+            })),
+            None,
+            "labels",
+        );
+    }
+
+    #[test]
+    fn test_google_audio_transcription_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Transcribe"}]}],
+                "generationConfig": {"audioTranscriptionConfig": {"diarization": true}}
+            })),
+            None,
+            "audioTranscriptionConfig",
+        );
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {
+                    "role": "model",
+                    "parts": [{"audioTranscription": {"text": "Hello"}}]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{"audioTranscription": {"text": "Hello"}}]
+                    }
+                }]
+            })),
+            "audioTranscription",
+        );
+    }
+
+    #[test]
+    fn test_google_media_processing_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/v.mp4", "mimeType": "video/mp4"},
+                        "mediaProcessing": "AGENTIC"
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "video/mp4", "data": "AAAA"},
+                            "mediaProcessing": "STATIC"
+                        }]
+                    }
+                }]
+            })),
+            "mediaProcessing",
+        );
+    }
+
+    #[test]
+    fn test_google_speech_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Read aloud"}]}],
+                "generationConfig": {
+                    "speechConfig": {"voiceConfig": {"voice": "voice_abc"}}
+                }
+            })),
+            None,
+            "voice",
+        );
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{"text": "Hi", "speechMetadata": {"speaker": "Joe"}}]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "Hi", "speechMetadata": {"style": "calm"}}]
+                    }
+                }]
+            })),
+            "speechMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_server_tool_call_native_passthrough() {
+        let part = json!({
+            "toolCall": {
+                "id": "srv_1",
+                "toolType": "GOOGLE_SEARCH_WEB",
+                "toolName": "google_search",
+                "args": {"query": "news"}
+            }
+        });
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [
+                    {"role": "user", "parts": [{"text": "News?"}]},
+                    {"role": "model", "parts": [part.clone()]}
+                ]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [part]}
+                }]
+            })),
+            "toolCall",
+        );
     }
 }

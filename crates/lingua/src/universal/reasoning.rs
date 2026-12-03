@@ -52,7 +52,7 @@ use crate::providers::openai::generated::{
 use crate::providers::openai::params::{
     OpenAIReasoning, OpenAIReasoningEffort as OpenAIReasoningEffortParam,
 };
-use crate::serde_json::{json, Map, Value};
+use crate::serde_json::{Map, Value, json};
 #[cfg(test)]
 use crate::universal::request::SummaryMode;
 use crate::universal::request::{ReasoningCanonical, ReasoningConfig, ReasoningEffort};
@@ -171,10 +171,17 @@ pub fn budget_to_effort(budget: i64, max_tokens: Option<i64>) -> ReasoningEffort
 /// Anthropic's thinking uses `budget_tokens` as canonical. Effort is derived.
 impl From<&Thinking> for ReasoningConfig {
     fn from(thinking: &Thinking) -> Self {
-        let enabled = matches!(
-            thinking.thinking_type,
-            ThinkingType::Enabled | ThinkingType::Adaptive
-        );
+        let enabled = match thinking.thinking_type {
+            ThinkingType::BetweenTools => {
+                return ReasoningConfig {
+                    enabled: Some(true),
+                    canonical: Some(ReasoningCanonical::BetweenTools),
+                    ..Default::default()
+                };
+            }
+            ThinkingType::Enabled | ThinkingType::Adaptive => true,
+            ThinkingType::Disabled => false,
+        };
         let budget_tokens = thinking.budget_tokens;
         let effort = budget_tokens.map(|b| budget_to_effort(b, None));
 
@@ -380,6 +387,16 @@ impl From<&OpenAIReasoning> for ReasoningConfig {
 // =============================================================================
 
 impl ReasoningConfig {
+    pub(crate) fn validate_target(&self, provider: ProviderFormat) -> Result<(), TransformError> {
+        if self.canonical == Some(ReasoningCanonical::BetweenTools) && !provider.is_anthropic() {
+            return Err(TransformError::ValidationFailed {
+                target: provider,
+                reason: "Target does not support between_tools thinking".to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Convert this config to a provider-specific value.
     ///
     /// # Arguments
@@ -395,6 +412,17 @@ impl ReasoningConfig {
         provider: ProviderFormat,
         max_tokens: Option<i64>,
     ) -> Result<Option<Value>, TransformError> {
+        self.validate_target(provider)?;
+        if self.canonical == Some(ReasoningCanonical::BetweenTools) {
+            return crate::serde_json::to_value(Thinking {
+                budget_tokens: None,
+                display: None,
+                thinking_type: ThinkingType::BetweenTools,
+            })
+            .map(Some)
+            .map_err(|error| TransformError::SerializationFailed(error.to_string()));
+        }
+
         match provider {
             ProviderFormat::ChatCompletions => {
                 Ok(to_openai_chat(self, max_tokens).map(Value::String))

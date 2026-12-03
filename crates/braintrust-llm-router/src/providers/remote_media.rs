@@ -6,11 +6,14 @@ use bytes::Bytes;
 use lingua::processing::{adapter_for_format, adapters, normalize_universal_request_for_target};
 use lingua::providers::google::generated::Part;
 use lingua::providers::openai::generated::{
-    ContentInputItemContentList, HilariousType, InputAudio, InputAudioFormat, PurpleContentPart,
-    PurpleType,
+    ContentInputItemContentList, File, HilariousType, InputAudio, InputAudioFormat,
+    PurpleContentPart, PurpleType,
 };
 use lingua::universal::message::{AudioFormat, Message, UserContent, UserContentPart};
-use lingua::util::media::MediaBlock;
+use lingua::util::media::{
+    FileMetadata, MediaBlock, infer_mime_type_from_reference, media_block_to_url,
+    parse_base64_data_url, parse_file_metadata_from_url,
+};
 use lingua::{ProviderFormat, TransformError};
 
 use crate::catalog::ModelSpec;
@@ -18,11 +21,49 @@ use crate::error::{Error, Result};
 
 use super::body_model::rewrite_body_model_if_required;
 use super::json_selection::{
-    select,
     Segment::{Each, Key},
+    select,
 };
 
 const MAX_REMOTE_MEDIA_BYTES: usize = 5 * 1024 * 1024;
+const MAX_REMOTE_PDF_BYTES: usize = 20 * 1024 * 1024;
+const MAX_REMOTE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+
+fn remote_media_limits(
+    url: &str,
+    declared_mime_type: Option<&str>,
+) -> (Option<&'static [&'static str]>, usize) {
+    let inferred_mime_type = if declared_mime_type.is_none() {
+        infer_mime_type_from_reference(None, Some(url))
+    } else {
+        None
+    };
+    if declared_mime_type
+        .or(inferred_mime_type.as_deref())
+        .is_some_and(|mime| {
+            matches!(
+                normalized_media_type(mime).as_str(),
+                "audio/wav" | "audio/mpeg" | "audio/ogg"
+            )
+        })
+    {
+        return (
+            Some(&[
+                "audio/wav",
+                "audio/x-wav",
+                "video/audio/wav",
+                "audio/mpeg",
+                "audio/mp3",
+                "audio/ogg",
+            ]),
+            MAX_REMOTE_AUDIO_BYTES,
+        );
+    }
+    if pdf_url_metadata(url).is_some() {
+        return (Some(&["application/pdf"]), MAX_REMOTE_PDF_BYTES);
+    }
+    (None, MAX_REMOTE_MEDIA_BYTES)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RemoteMediaPolicy {
@@ -50,21 +91,113 @@ impl RemoteMediaPolicy {
         inline_audio: true,
     };
 
+    pub(crate) const NONE: Self = Self {
+        inline_images: false,
+        inline_files: false,
+        inline_audio: false,
+    };
+
     pub(crate) fn for_format(format: ProviderFormat) -> Option<Self> {
         match format {
             ProviderFormat::Google => Some(Self::GOOGLE),
             ProviderFormat::BedrockAnthropic | ProviderFormat::Converse => Some(Self::BEDROCK),
             ProviderFormat::ChatCompletions => Some(Self::OPENAI),
             ProviderFormat::Anthropic
-            | ProviderFormat::Mistral
-            | ProviderFormat::Responses
             | ProviderFormat::VertexAnthropic
+            | ProviderFormat::Responses => Some(Self::NONE),
+            ProviderFormat::Mistral
+            | ProviderFormat::Decisions
+            | ProviderFormat::TypeSafe
             | ProviderFormat::Unknown => None,
         }
     }
 }
 
 type FetchMediaFuture<'a> = Pin<Box<dyn Future<Output = Result<MediaBlock>> + Send + 'a>>;
+
+fn pdf_url_metadata(url: &str) -> Option<FileMetadata> {
+    if !is_remote_media_url(url) {
+        return None;
+    }
+    parse_file_metadata_from_url(url).filter(|metadata| {
+        metadata.filename.to_ascii_lowercase().ends_with(".pdf")
+            || metadata
+                .content_type
+                .as_deref()
+                .is_some_and(|mime| normalized_media_type(mime) == "application/pdf")
+    })
+}
+
+async fn normalize_pdf_images<F>(
+    body: Bytes,
+    target_format: ProviderFormat,
+    fetch: &mut F,
+) -> Result<Bytes>
+where
+    F: for<'a> FnMut(&'a str, Option<&'a str>) -> FetchMediaFuture<'a>,
+{
+    let mut replacements = Vec::new();
+    for (pointer, part) in
+        select::<PurpleContentPart>(&body, &[Key("messages"), Each, Key("content"), Each])?
+    {
+        if part.content_part_type != PurpleType::ImageUrl {
+            continue;
+        }
+        let Some(image) = part.image_url else {
+            continue;
+        };
+        let (filename, mut media) = if let Some(media) = parse_base64_data_url(&image.url) {
+            if normalized_media_type(&media.media_type) != "application/pdf" {
+                continue;
+            }
+            ("file.pdf".to_string(), media)
+        } else if let Some(metadata) = pdf_url_metadata(&image.url) {
+            let media = fetch(&image.url, None).await?;
+            if normalized_media_type(&media.media_type) != "application/pdf" {
+                return Err(Error::InvalidRequest(
+                    "PDF attachment URL did not return application/pdf".into(),
+                ));
+            }
+            (metadata.filename, media)
+        } else {
+            continue;
+        };
+        media.media_type = "application/pdf".into();
+        // image_url has no filename. Anthropic documents cannot represent an
+        // inferred filename, so do not introduce one during normalization.
+        let filename = match target_format {
+            ProviderFormat::Anthropic
+            | ProviderFormat::BedrockAnthropic
+            | ProviderFormat::VertexAnthropic => None,
+            _ => Some(filename),
+        };
+        replacements.push((
+            pointer,
+            File {
+                filename,
+                file_data: Some(media_block_to_url(&media)),
+                file_id: None,
+            },
+        ));
+    }
+    if replacements.is_empty() {
+        return Ok(body);
+    }
+    let mut payload: lingua::serde_json::Value = lingua::serde_json::from_slice(&body)?;
+    for (pointer, file) in replacements {
+        let part = payload
+            .pointer_mut(&pointer)
+            .and_then(|part| part.as_object_mut())
+            .ok_or_else(|| Error::InvalidRequest("selected PDF part is missing".into()))?;
+        part.remove("image_url");
+        part.insert(
+            "type".into(),
+            lingua::serde_json::to_value(PurpleType::File)?,
+        );
+        part.insert("file".into(), lingua::serde_json::to_value(file)?);
+    }
+    Ok(Bytes::from(lingua::serde_json::to_vec(&payload)?))
+}
 
 // An internal fetch operation, not a provider wire format. Paths are obtained while
 // deserializing generated content parts; only the selected data string is replaced.
@@ -93,13 +226,12 @@ fn remote_audio(body: &[u8], format: ProviderFormat) -> Result<Vec<RemoteAudio>>
             for (pointer, part) in
                 select::<PurpleContentPart>(body, &[Key("messages"), Each, Key("content"), Each])?
             {
-                if part.content_part_type == PurpleType::InputAudio {
-                    if let Some(remote) = part
+                if part.content_part_type == PurpleType::InputAudio
+                    && let Some(remote) = part
                         .input_audio
                         .and_then(|input| openai_audio(pointer, input))
-                    {
-                        audio.push(remote);
-                    }
+                {
+                    audio.push(remote);
                 }
             }
         }
@@ -108,13 +240,12 @@ fn remote_audio(body: &[u8], format: ProviderFormat) -> Result<Vec<RemoteAudio>>
                 body,
                 &[Key("input"), Each, Key("content"), Each],
             )? {
-                if part.input_content_type == HilariousType::InputAudio {
-                    if let Some(remote) = part
+                if part.input_content_type == HilariousType::InputAudio
+                    && let Some(remote) = part
                         .input_audio
                         .and_then(|input| openai_audio(pointer, input))
-                    {
-                        audio.push(remote);
-                    }
+                {
+                    audio.push(remote);
                 }
             }
         }
@@ -122,17 +253,17 @@ fn remote_audio(body: &[u8], format: ProviderFormat) -> Result<Vec<RemoteAudio>>
             for (pointer, part) in
                 select::<Part>(body, &[Key("contents"), Each, Key("parts"), Each])?
             {
-                if let Some(blob) = part.inline_data {
-                    if let Some(url) = blob.data.filter(|data| is_remote_media_url(data)) {
-                        let mime_type = blob.mime_type.ok_or_else(|| {
-                            Error::InvalidRequest("remote inlineData requires mimeType".into())
-                        })?;
-                        audio.push(RemoteAudio {
-                            pointer: format!("{pointer}/inlineData/data"),
-                            url,
-                            mime_type,
-                        });
-                    }
+                if let Some(blob) = part.inline_data
+                    && let Some(url) = blob.data.filter(|data| is_remote_media_url(data))
+                {
+                    let mime_type = blob.mime_type.ok_or_else(|| {
+                        Error::InvalidRequest("remote inlineData requires mimeType".into())
+                    })?;
+                    audio.push(RemoteAudio {
+                        pointer: format!("{pointer}/inlineData/data"),
+                        url,
+                        mime_type,
+                    });
                 }
             }
         }
@@ -157,11 +288,11 @@ async fn inline_native_audio<F>(
     fetch: &mut F,
 ) -> Result<Bytes>
 where
-    F: for<'a> FnMut(&'a str) -> FetchMediaFuture<'a>,
+    F: for<'a> FnMut(&'a str, Option<&'a str>) -> FetchMediaFuture<'a>,
 {
     let mut payload: lingua::serde_json::Value = lingua::serde_json::from_slice(&body)?;
     for remote in audio {
-        let media = fetch(&remote.url).await?;
+        let media = fetch(&remote.url, Some(&remote.mime_type)).await?;
         if normalized_media_type(&remote.mime_type) != normalized_media_type(&media.media_type) {
             return Err(Error::InvalidRequest(format!(
                 "remote audio MIME type {} does not match declared MIME type {}",
@@ -201,10 +332,15 @@ pub(crate) async fn prepare_request_with_remote_media(
         format,
         policy,
         rewrite_body_model,
-        move |url| {
+        move |url, declared_mime_type| {
             let additional_ca_bundle = additional_ca_bundle.clone();
             Box::pin(async move {
-                fetch_remote_media_as_base64(url, additional_ca_bundle.as_deref()).await
+                fetch_remote_media_as_base64(
+                    url,
+                    declared_mime_type,
+                    additional_ca_bundle.as_deref(),
+                )
+                .await
             })
         },
     )
@@ -213,16 +349,18 @@ pub(crate) async fn prepare_request_with_remote_media(
 
 async fn fetch_remote_media_as_base64(
     url: &str,
+    declared_mime_type: Option<&str>,
     additional_ca_bundle: Option<&str>,
 ) -> Result<MediaBlock> {
+    let (allowed_types, max_bytes) = remote_media_limits(url, declared_mime_type);
     lingua::util::media::convert_media_to_base64_with_additional_ca_bundle(
         url,
-        None,
-        Some(MAX_REMOTE_MEDIA_BYTES),
+        allowed_types,
+        Some(max_bytes),
         additional_ca_bundle,
     )
     .await
-    .map_err(|e| Error::InvalidRequest(format!("failed to fetch media URL {url}: {e}")))
+    .map_err(|e| Error::InvalidRequest(format!("failed to fetch media URL: {e}")))
 }
 
 #[cfg(test)]
@@ -231,13 +369,18 @@ pub(crate) async fn prepare_request_with_remote_media_and_fetch<F>(
     spec: &ModelSpec,
     format: ProviderFormat,
     policy: RemoteMediaPolicy,
-    fetch: F,
+    mut fetch: F,
 ) -> Result<PreparedRemoteMediaRequest>
 where
     F: for<'a> FnMut(&'a str) -> FetchMediaFuture<'a>,
 {
     prepare_request_with_remote_media_and_fetch_with_model_rewrite(
-        body, spec, format, policy, true, fetch,
+        body,
+        spec,
+        format,
+        policy,
+        true,
+        |url, _declared_mime_type| fetch(url),
     )
     .await
 }
@@ -251,16 +394,30 @@ async fn prepare_request_with_remote_media_and_fetch_with_model_rewrite<F>(
     mut fetch: F,
 ) -> Result<PreparedRemoteMediaRequest>
 where
-    F: for<'a> FnMut(&'a str) -> FetchMediaFuture<'a>,
+    F: for<'a> FnMut(&'a str, Option<&'a str>) -> FetchMediaFuture<'a>,
 {
     let parsed = lingua::parse_json_body(body)?;
-    let payload = parsed.value;
-    let body = parsed.bytes;
     let source_adapter = adapters()
         .iter()
         .map(|adapter| adapter.as_ref())
-        .find(|adapter| adapter.detect_request(&payload))
+        .find(|adapter| adapter.detect_request(&parsed.value))
         .ok_or(TransformError::UnableToDetectRequestFormat)?;
+    let normalized_body = if source_adapter.format() == ProviderFormat::ChatCompletions {
+        normalize_pdf_images(parsed.bytes.clone(), format, &mut fetch).await?
+    } else {
+        parsed.bytes.clone()
+    };
+    let pdf_normalized = normalized_body != parsed.bytes;
+    let parsed = if pdf_normalized {
+        lingua::parse_json_body(normalized_body)?
+    } else {
+        parsed
+    };
+    let payload = parsed.value;
+    let body = parsed.bytes;
+    if source_adapter.format() == ProviderFormat::Responses {
+        reject_remote_responses_audio(&body)?;
+    }
     let requires_json_response = source_adapter
         .request_requires_json_response(&payload)
         .map_err(Error::from)?;
@@ -282,7 +439,7 @@ where
             },
             detected_format: None,
             requires_json_response,
-            lingua_passthrough: true,
+            lingua_passthrough: !pdf_normalized,
         });
     }
 
@@ -330,7 +487,7 @@ async fn prepare_universal_remote_media_request<F>(
     fetch: &mut F,
 ) -> Result<Bytes>
 where
-    F: for<'a> FnMut(&'a str) -> FetchMediaFuture<'a>,
+    F: for<'a> FnMut(&'a str, Option<&'a str>) -> FetchMediaFuture<'a>,
 {
     normalize_universal_request_for_target(&mut request, format);
     inline_remote_media_with_fetch(&mut request, policy, fetch).await?;
@@ -348,7 +505,7 @@ pub(crate) async fn inline_remote_media_with_fetch<F>(
     mut fetch: F,
 ) -> Result<()>
 where
-    F: for<'a> FnMut(&'a str) -> FetchMediaFuture<'a>,
+    F: for<'a> FnMut(&'a str, Option<&'a str>) -> FetchMediaFuture<'a>,
 {
     for message in &mut request.messages {
         let content = match message {
@@ -374,7 +531,7 @@ where
                     if !is_remote_media_url(&url) {
                         continue;
                     }
-                    let media_block = fetch(&url).await?;
+                    let media_block = fetch(&url, None).await?;
                     *image = lingua::serde_json::Value::String(media_block.data);
                     *media_type = Some(media_block.media_type);
                 }
@@ -387,7 +544,7 @@ where
                     if !is_remote_media_url(&url) {
                         continue;
                     }
-                    let media_block = fetch(&url).await?;
+                    let media_block = fetch(&url, None).await?;
                     *data = lingua::serde_json::Value::String(media_block.data);
                     *media_type = media_block.media_type;
                 }
@@ -396,7 +553,7 @@ where
                     if !is_remote_media_url(&url) {
                         continue;
                     }
-                    let media_block = fetch(&url).await?;
+                    let media_block = fetch(&url, Some(audio_mime_type(format))).await?;
                     if !audio_format_matches_media_type(format, &media_block.media_type) {
                         return Err(Error::InvalidRequest(format!(
                             "remote audio MIME type {} does not match input_audio format {format:?}",
@@ -416,12 +573,15 @@ where
     Ok(())
 }
 
-fn audio_format_matches_media_type(format: &AudioFormat, media_type: &str) -> bool {
-    let expected = match format {
+fn audio_mime_type(format: &AudioFormat) -> &'static str {
+    match format {
         AudioFormat::Mp3 => "audio/mpeg",
         AudioFormat::Wav => "audio/wav",
-    };
-    normalized_media_type(media_type) == expected
+    }
+}
+
+fn audio_format_matches_media_type(format: &AudioFormat, media_type: &str) -> bool {
+    normalized_media_type(media_type) == audio_mime_type(format)
 }
 
 fn normalized_media_type(media_type: &str) -> String {
@@ -433,7 +593,7 @@ fn normalized_media_type(media_type: &str) -> String {
         .to_ascii_lowercase();
     match media_type.as_str() {
         "audio/mp3" => "audio/mpeg".into(),
-        "audio/x-wav" => "audio/wav".into(),
+        "audio/x-wav" | "video/audio/wav" => "audio/wav".into(),
         _ => media_type,
     }
 }
@@ -458,6 +618,10 @@ mod tests {
             input_cost_per_mil_tokens: None,
             output_cost_per_mil_tokens: None,
             input_cache_read_cost_per_mil_tokens: None,
+            input_cache_write_cost_per_mil_tokens: None,
+            input_cache_write_5m_cost_per_mil_tokens: None,
+            input_cache_write_1h_cost_per_mil_tokens: None,
+            pricing: None,
             multimodal: None,
             reasoning: None,
             max_input_tokens: None,
@@ -465,6 +629,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            providers: None,
         }
     }
 
@@ -474,6 +639,424 @@ mod tests {
 
     fn openai_spec(model: &str) -> ModelSpec {
         spec(model, ProviderFormat::ChatCompletions)
+    }
+
+    #[test]
+    fn audio_attachment_downloads_allow_full_recordings_without_expanding_image_limits() {
+        for url in [
+            "https://example.com/conversation.wav",
+            "https://example.com/conversation.mp3",
+            "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-type=audio%2Fwav",
+            "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22conversation.wav%22",
+        ] {
+            let (allowed, limit) = remote_media_limits(url, None);
+            assert!(allowed.unwrap().contains(&"audio/wav"));
+            assert!(limit >= 120 * 24_000 * 2 * 2 + 44);
+            assert_eq!(limit, 20 * 1024 * 1024);
+        }
+        for url in [
+            "https://example.com/conversation.ogg",
+            "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-type=audio%2Fogg",
+        ] {
+            let (allowed, limit) = remote_media_limits(url, None);
+            assert!(allowed.unwrap().contains(&"audio/ogg"));
+            assert_eq!(limit, 20 * 1024 * 1024);
+        }
+        for url in [
+            "https://example.com/image.png",
+            "https://example.com/opaque-key",
+        ] {
+            assert_eq!(remote_media_limits(url, None), (None, 5 * 1024 * 1024));
+        }
+        assert_eq!(
+            remote_media_limits("https://example.com/file.pdf", None),
+            (Some(&["application/pdf"][..]), 20 * 1024 * 1024)
+        );
+    }
+
+    struct LoopbackMediaFetch {
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl LoopbackMediaFetch {
+        fn allow() -> Self {
+            let previous = std::env::var_os("BRAINTRUST_URL_SECURITY_ALLOW_CIDRS");
+            unsafe { std::env::set_var("BRAINTRUST_URL_SECURITY_ALLOW_CIDRS", "127.0.0.1/32") };
+            Self { previous }
+        }
+    }
+
+    impl Drop for LoopbackMediaFetch {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(previous) => {
+                    unsafe { std::env::set_var("BRAINTRUST_URL_SECURITY_ALLOW_CIDRS", previous) };
+                }
+                None => unsafe { std::env::remove_var("BRAINTRUST_URL_SECURITY_ALLOW_CIDRS") },
+            }
+        }
+    }
+
+    fn audio_request(format: ProviderFormat, mime_type: &str, data: &str) -> Bytes {
+        let payload = match format {
+            ProviderFormat::Google => json!({
+                "contents": [{"role": "user", "parts": [{
+                    "inlineData": {"mimeType": mime_type, "data": data}
+                }]}]
+            }),
+            ProviderFormat::ChatCompletions => json!({
+                "model": "test-model",
+                "messages": [{"role": "user", "content": [{
+                    "type": "input_audio",
+                    "input_audio": {
+                        "format": if mime_type == "audio/mpeg" { "mp3" } else { "wav" },
+                        "data": data
+                    }
+                }]}]
+            }),
+            _ => panic!("unsupported test format"),
+        };
+        Bytes::from(lingua::serde_json::to_vec(&payload).unwrap())
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(remote_media_fetch)]
+    async fn google_wav_alias_downloads_small_and_full_recordings() {
+        use base64::Engine;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _loopback = LoopbackMediaFetch::allow();
+        let server = MockServer::start().await;
+        for size in [16, MAX_REMOTE_MEDIA_BYTES + 1] {
+            let data = vec![42; size];
+            let endpoint = format!("/{size}.wav");
+            Mock::given(method("GET"))
+                .and(path(&endpoint))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(data.clone())
+                        .insert_header("Content-Type", "video/audio/wav"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = format!("{}{endpoint}", server.uri());
+            let prepared = prepare_request_with_remote_media(
+                audio_request(ProviderFormat::Google, "video/audio/wav", &url),
+                &google_spec("test-model"),
+                ProviderFormat::Google,
+                RemoteMediaPolicy::GOOGLE,
+                true,
+                None,
+            )
+            .await
+            .expect("Google's supported WAV MIME alias should pass download validation");
+            assert_eq!(
+                prepared.bytes,
+                audio_request(
+                    ProviderFormat::Google,
+                    "video/audio/wav",
+                    &base64::engine::general_purpose::STANDARD.encode(data),
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(remote_media_fetch)]
+    async fn declared_audio_downloads_full_recordings_from_opaque_urls() {
+        use base64::Engine;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _loopback = LoopbackMediaFetch::allow();
+        let server = MockServer::start().await;
+        let data = vec![42; MAX_REMOTE_MEDIA_BYTES + 1];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+        for (index, (format, mime_type)) in [
+            (ProviderFormat::ChatCompletions, "audio/wav"),
+            (ProviderFormat::ChatCompletions, "audio/mpeg"),
+            (ProviderFormat::Google, "audio/wav"),
+            (ProviderFormat::Google, "audio/mpeg"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let endpoint = format!("/asset/{index}");
+            Mock::given(method("GET"))
+                .and(path(&endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(data.clone(), mime_type))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = format!("{}{endpoint}", server.uri());
+            let prepared = prepare_request_with_remote_media(
+                audio_request(format, mime_type, &url),
+                &spec("test-model", format),
+                format,
+                RemoteMediaPolicy::for_format(format).unwrap(),
+                true,
+                None,
+            )
+            .await
+            .expect("declared audio should receive the larger limit without URL metadata");
+            assert_eq!(prepared.bytes, audio_request(format, mime_type, &encoded));
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(remote_media_fetch)]
+    async fn audio_downloads_enforce_size_and_mime_limits() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _loopback = LoopbackMediaFetch::allow();
+        let server = MockServer::start().await;
+        for (endpoint, mime_type, size, declared, expected_error) in [
+            (
+                "/image.png",
+                "image/png",
+                MAX_REMOTE_MEDIA_BYTES + 1,
+                None,
+                Some("5 MB limit"),
+            ),
+            (
+                "/file.pdf",
+                "application/pdf",
+                MAX_REMOTE_MEDIA_BYTES + 1,
+                None,
+                None,
+            ),
+            (
+                "/call.ogg",
+                "audio/ogg",
+                MAX_REMOTE_MEDIA_BYTES + 1,
+                None,
+                None,
+            ),
+            (
+                "/asset/oversized",
+                "audio/wav",
+                MAX_REMOTE_AUDIO_BYTES + 1,
+                Some("audio/wav"),
+                Some("20 MB limit"),
+            ),
+            (
+                "/asset/invalid",
+                "image/png",
+                16,
+                Some("audio/wav"),
+                Some("unsupported media type: image/png"),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(vec![42; size], mime_type))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = format!("{}{endpoint}", server.uri());
+            let result = fetch_remote_media_as_base64(&url, declared, None).await;
+            match expected_error {
+                Some(expected_error) => {
+                    let error = result.expect_err("download should be rejected");
+                    assert!(matches!(error, Error::InvalidRequest(_)));
+                    assert!(error.to_string().contains(expected_error), "{error}");
+                }
+                None => assert_eq!(result.unwrap().media_type, mime_type),
+            }
+        }
+
+        Mock::given(method("GET"))
+            .and(path("/asset/mismatched"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(vec![42; 16], "audio/mpeg"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let url = format!("{}/asset/mismatched", server.uri());
+        let error = prepare_request_with_remote_media(
+            audio_request(ProviderFormat::ChatCompletions, "audio/wav", &url),
+            &openai_spec("test-model"),
+            ProviderFormat::ChatCompletions,
+            RemoteMediaPolicy::OPENAI,
+            true,
+            None,
+        )
+        .await
+        .expect_err("a downloaded MP3 must not be accepted as declared WAV");
+        assert!(matches!(error, Error::InvalidRequest(_)));
+        assert!(error.to_string().contains("audio/mpeg"));
+        assert!(
+            error
+                .to_string()
+                .contains("does not match declared MIME type audio/wav")
+        );
+    }
+
+    #[tokio::test]
+    async fn playground_pdf_image_url_becomes_provider_document() {
+        for url in [
+            "data:application/pdf;base64,JVBERi0xLjQ=",
+            "data:APPLICATION/PDF;base64,JVBERi0xLjQ=",
+            "https://bucket.s3.amazonaws.com/opaque-key?X-Amz-Expires=3600&response-content-type=application%2Fpdf&response-content-disposition=attachment%3B%20filename%3D%22invoice.pdf%22",
+            "https://bucket.s3.amazonaws.com/opaque-key?X-Amz-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22invoice.PDF%22",
+            "https://bucket.s3.amazonaws.com/opaque-key?X-Amz-Expires=3600&response-content-type=application%2Fpdf",
+        ] {
+            for format in [
+                ProviderFormat::ChatCompletions,
+                ProviderFormat::Anthropic,
+                ProviderFormat::VertexAnthropic,
+                ProviderFormat::Responses,
+            ] {
+                let body = Bytes::from(lingua::serde_json::to_vec(&json!({
+                    "model": "gpt-5-mini",
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": "Extract this document"},
+                        {"type": "image_url", "image_url": {"url": url}},
+                        {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
+                    ]}]
+                })).unwrap());
+                let prepared = prepare_request_with_remote_media_and_fetch(
+                    body,
+                    &spec("gpt-5-mini", format),
+                    format,
+                    RemoteMediaPolicy::for_format(format).unwrap(),
+                    |fetched_url| {
+                        assert_eq!(fetched_url, url);
+                        Box::pin(async {
+                            Ok(MediaBlock {
+                                media_type: "application/pdf".into(),
+                                data: "JVBERi0xLjQ=".into(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+                let actual: lingua::serde_json::Value =
+                    lingua::serde_json::from_slice(&prepared.bytes).unwrap();
+                let content = &actual["messages"][0]["content"];
+                if format == ProviderFormat::ChatCompletions {
+                    assert_eq!(content[1]["type"], "file");
+                    assert_eq!(
+                        content[1]["file"]["file_data"],
+                        "data:application/pdf;base64,JVBERi0xLjQ="
+                    );
+                    assert_eq!(content[2]["type"], "image_url");
+                } else if matches!(
+                    format,
+                    ProviderFormat::Anthropic | ProviderFormat::VertexAnthropic
+                ) {
+                    assert_eq!(content[1]["type"], "document");
+                    assert_eq!(content[1]["source"]["type"], "base64");
+                    assert_eq!(content[1]["source"]["media_type"], "application/pdf");
+                    assert_eq!(content[1]["source"]["data"], "JVBERi0xLjQ=");
+                    assert_eq!(content[2]["type"], "image");
+                } else {
+                    assert_eq!(actual["input"][0]["content"][1]["type"], "input_file");
+                    assert_eq!(
+                        actual["input"][0]["content"][1]["file_data"],
+                        "data:application/pdf;base64,JVBERi0xLjQ="
+                    );
+                    assert_eq!(actual["input"][0]["content"][2]["type"], "input_image");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn playground_pdf_normalization_distinguishes_inferred_and_explicit_filenames() {
+        for format in [
+            ProviderFormat::Anthropic,
+            ProviderFormat::BedrockAnthropic,
+            ProviderFormat::VertexAnthropic,
+        ] {
+            let unnamed_pdf = Bytes::from_static(br#"{"model":"playground-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:application/pdf;base64,JVBERi0xLjQ="}}]}]}"#);
+            prepare_request_with_remote_media_and_fetch(
+                unnamed_pdf,
+                &spec("claude-sonnet-4-6", format),
+                format,
+                RemoteMediaPolicy::for_format(format).unwrap(),
+                |_| panic!("inline PDFs must not fetch"),
+            )
+            .await
+            .expect("an unnamed PDF must normalize without introducing a filename");
+
+            let body = Bytes::from_static(br#"{"model":"playground-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:application/pdf;base64,JVBERi0xLjQ="}},{"type":"file","file":{"filename":"report.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}]}]}"#);
+            let result = prepare_request_with_remote_media_and_fetch(
+                body,
+                &spec("claude-sonnet-4-6", format),
+                format,
+                RemoteMediaPolicy::for_format(format).unwrap(),
+                |_| panic!("inline PDFs must not fetch"),
+            )
+            .await;
+            let error =
+                result.expect_err("an explicit filename must still be rejected by Anthropic");
+            assert!(matches!(
+                error,
+                Error::Lingua(TransformError::FromUniversalFailed(_))
+            ));
+            assert!(error.to_string().contains("Lingua file filename"));
+        }
+    }
+
+    #[tokio::test]
+    async fn playground_pdf_normalization_preserves_native_fields() {
+        let body = json!({
+            "model": "gpt-5-mini", "custom": {"keep": true},
+            "messages": [{"role": "user", "custom": 42, "content": [
+                {"type": "image_url", "custom": "keep", "image_url": {
+                    "url": "data:application/pdf;base64,JVBERi0xLjQ="
+                }},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "low"}},
+                {"type": "file", "file": {"file_id": "file-existing"}}
+            ]}]
+        });
+        let prepared = prepare_request_with_remote_media_and_fetch(
+            Bytes::from(lingua::serde_json::to_vec(&body).unwrap()),
+            &openai_spec("gpt-5-mini"),
+            ProviderFormat::ChatCompletions,
+            RemoteMediaPolicy::OPENAI,
+            |_| panic!("inline PDFs must not fetch"),
+        )
+        .await
+        .unwrap();
+        let mut expected = body;
+        expected["messages"][0]["content"][0] = json!({
+            "type": "file", "custom": "keep", "file": {
+                "filename": "file.pdf", "file_data": "data:application/pdf;base64,JVBERi0xLjQ="
+            }
+        });
+        let actual: lingua::serde_json::Value =
+            lingua::serde_json::from_slice(&prepared.bytes).unwrap();
+        assert_eq!(actual, expected);
+        assert!(!prepared.lingua_passthrough);
+    }
+
+    #[tokio::test]
+    async fn playground_pdf_download_errors_propagate() {
+        for mismatched_type in [false, true] {
+            let result = normalize_pdf_images(
+                Bytes::from_static(br#"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/file.pdf?secret=token"}}]}]}"#),
+                ProviderFormat::ChatCompletions,
+                &mut move |_, _| Box::pin(async move {
+                    if mismatched_type {
+                        Ok(MediaBlock {media_type: "image/png".into(), data: "iVBORw0KGgo=".into()})
+                    } else {
+                        Err(Error::InvalidRequest("HTTP 403".into()))
+                    }
+                }),
+            ).await.unwrap_err();
+            assert!(matches!(result, Error::InvalidRequest(_)));
+            assert!(!result.to_string().contains("secret=token"));
+            assert!(result.to_string().contains(if mismatched_type {
+                "application/pdf"
+            } else {
+                "HTTP 403"
+            }));
+        }
     }
 
     fn wav_fetch(
@@ -510,7 +1093,7 @@ mod tests {
         );
         assert_eq!(
             RemoteMediaPolicy::for_format(ProviderFormat::Anthropic),
-            None
+            Some(RemoteMediaPolicy::NONE)
         );
     }
 
@@ -663,9 +1246,11 @@ mod tests {
             .await
             .expect_err("Bedrock does not support audio input");
             assert!(matches!(error, Error::InvalidRequest(_)));
-            assert!(error
-                .to_string()
-                .contains("remote audio input is unsupported"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("remote audio input is unsupported")
+            );
         }
     }
 
@@ -675,6 +1260,8 @@ mod tests {
             ("audio/wav", "audio/mpeg", false),
             ("audio/mpeg", "audio/wav", false),
             ("audio/wav", "Audio/X-Wav; charset=binary", true),
+            ("video/audio/wav", "audio/wav", true),
+            ("audio/wav", "video/audio/wav", true),
             ("audio/mp3", "audio/mpeg", true),
             ("audio/flac", "audio/flac", true),
         ] {
@@ -948,10 +1535,12 @@ mod tests {
         let contents = request.contents.as_ref().expect("contents");
         let parts = contents[0].parts.as_ref().expect("parts");
 
-        assert!(parts[0]
-            .inline_data
-            .as_ref()
-            .is_some_and(|inline_data| inline_data.data.is_some()));
+        assert!(
+            parts[0]
+                .inline_data
+                .as_ref()
+                .is_some_and(|inline_data| inline_data.data.is_some())
+        );
         assert_eq!(
             parts[1]
                 .file_data
@@ -989,9 +1578,11 @@ mod tests {
         .await
         .expect_err("certificate-free bundle should fail before sending the request");
 
-        assert!(error
-            .to_string()
-            .contains("additional CA bundle contains no certificates"));
+        assert!(
+            error
+                .to_string()
+                .contains("additional CA bundle contains no certificates")
+        );
     }
 
     #[tokio::test]
