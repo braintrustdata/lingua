@@ -1050,6 +1050,7 @@ impl Router {
                     supports_streaming: !is_typesafe,
                     extra: Default::default(),
                     available_providers: Vec::new(),
+                    retired: None,
                     providers: None,
                 });
                 let mut seen = HashSet::new();
@@ -1914,6 +1915,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -1939,6 +1941,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -2616,6 +2619,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["vertex".to_string()],
+            retired: None,
             providers: None,
         };
 
@@ -2661,6 +2665,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["google".to_string()],
+            retired: None,
             providers: None,
         };
 
@@ -4239,6 +4244,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: providers,
+                retired: None,
                 providers: None,
             };
         let model = "us.anthropic.claude-sonnet-4-6";
@@ -4326,6 +4332,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         };
         let model = "amazon.nova-lite-v1:0";
