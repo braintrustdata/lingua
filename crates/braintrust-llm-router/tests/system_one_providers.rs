@@ -2,16 +2,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use braintrust_llm_router::{
-    BasetenConfig, ClientHeaders, ClientSettings, HeyGenConfig, ModelCatalog, ModelFlavor,
-    ModelSpec, OpenAIConfig, OpenAIProvider, ParallelConfig, PerplexityConfig, ProviderFormat,
-    RetryPolicy, RouterBuilder, ScaleDownConfig, TypeSafeConfig, TypeSafeProvider, api_key_auth,
-    create_provider,
+    BasetenConfig, BoundlessConfig, ClientHeaders, ClientSettings, DigitalOceanConfig, Error,
+    HeyGenConfig, LiquidConfig, ModaicConfig, ModelCatalog, ModelFlavor, ModelSpec, OpenAIConfig,
+    OpenAIProvider, ParallelConfig, PerplexityConfig, ProviderFormat, RetryPolicy, Router,
+    RouterBuilder, ScaleDownConfig, SubquadraticConfig, TypeSafeConfig, TypeSafeProvider,
+    api_key_auth, create_provider,
     serde_json::{self, Value, json},
 };
 use bytes::Bytes;
 use lingua::providers::typesafe::SystemOneResponse;
 use reqwest::Url;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_bytes, body_partial_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn spec(model: &str, provider: &str) -> ModelSpec {
@@ -411,5 +412,334 @@ fn vendor_registration_keeps_native_decision_fallbacks() {
             .resolve_provider_routes("unlisted", ProviderFormat::Decisions, &[])
             .unwrap();
         assert_eq!(routes[0].provider_alias(), "openai");
+    }
+}
+
+// Native extensions must survive even when they are outside Lingua's typed
+// System One adapter. These transports do not translate vendor features.
+const VENDORS: &[(&str, &str, &str, &str)] = &[
+    (
+        "azure_foundry",
+        "my-decision-deployment",
+        "/providers/microsoft/v1/systemone",
+        r#""assets": {"photo": {"type": "image", "format": "png", "data_base64": "aW1hZ2U="}}, "questions": {"visible": {"type": "noul", "instructions": "Is the item visible?"}}"#,
+    ),
+    (
+        "boundless",
+        "laya",
+        "/v1/systemone",
+        r#""max_len": 4096, "questions": {"urgent": {"type": "noul", "instructions": "Is this urgent?"}}"#,
+    ),
+    (
+        "digitalocean",
+        "typesafe-jev-1.13.0",
+        "/v1/systemone",
+        r#""questions": {"rating": {"type": "score", "instructions": "Rate this.", "criteria": [{"label": "low"}, {"label": "high"}]}}"#,
+    ),
+    (
+        "liquid",
+        "d1.2-ultra",
+        "/decisions/v1/systemone",
+        r#""images": [{"mediaType": "image/png", "base64": "aW1hZ2U="}], "audio": [{"mediaType": "audio/wav", "base64": "YXVkaW8="}], "questions": {"visible": {"type": "noul", "instructions": "Is the item visible?"}}"#,
+    ),
+    (
+        "modaic",
+        "mo-latest",
+        "/api/v1/systemone",
+        r#""revision": "main", "capture": false, "reasoning_effort": "high", "questions": {"visible": {"type": "noul", "instructions": "Is the item visible?"}}"#,
+    ),
+    (
+        "subquadratic",
+        "subq-snap-1.3",
+        "/v1/systemone",
+        r#""images": [{"mediaType": "image/png", "base64": "aW1hZ2U="}], "questions": {"visible": {"type": "noul", "instructions": "Is the item visible?"}}"#,
+    ),
+];
+
+#[tokio::test]
+async fn native_system_one_routes_preserve_bodies_and_responses() {
+    for &(alias, model, api_path, extras) in VENDORS {
+        let server = MockServer::start().await;
+        let provider_prefix = api_path.strip_suffix("/v1/systemone").unwrap();
+        // Both unversioned and versioned base URLs preserve an optional proxy
+        // prefix. Foundry takes a resource endpoint, not a provider API base.
+        for (version, preserve_model) in [("", true), ("/v1/", false)] {
+            let endpoint_path = if alias == "azure_foundry" {
+                "/proxy/".to_string()
+            } else {
+                format!("/proxy{provider_prefix}{version}")
+            };
+            let endpoint = Url::parse(&format!("{}{endpoint_path}", server.uri())).unwrap();
+            let provider =
+                create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+            assert_eq!(provider.id(), alias);
+            assert_eq!(provider.provider_formats(), [ProviderFormat::TypeSafe]);
+            let mut catalog = ModelCatalog::empty();
+            catalog.insert(model.into(), spec(model, alias));
+            let router = Router::builder()
+                .with_catalog(Arc::new(catalog))
+                .with_retry_policy(RetryPolicy {
+                    max_attempts: 0,
+                    ..RetryPolicy::default()
+                })
+                .add_provider_arc(alias, provider, api_key_auth("vendor-test-key"), vec![])
+                .build()
+                .unwrap();
+            let payload = format!(
+                "{{ \"model\" : \"client-model\", \"state\": \"Inspect image:photo\", {extras}, \"native_extension\": [1.00, null] }}\n"
+            );
+            let expected = if preserve_model {
+                payload.clone()
+            } else {
+                payload.replace("client-model", model)
+            };
+            let response_model = if alias == "azure_foundry" {
+                "microsoft-decision-1.1"
+            } else {
+                model
+            };
+            let response = format!(
+                "{{ \"model\": \"{response_model}\", \"answers\": {{\"result\": {{\"type\": \"noul\", \"noul\": 0.9}}}}, \"usage\": {{\"input_tokens\": 123, \"output_tokens\": 0}}, \"vendor_extension\": true }}\n"
+            );
+            let auth_header = if alias == "azure_foundry" {
+                ("api-key", "vendor-test-key")
+            } else {
+                ("authorization", "Bearer vendor-test-key")
+            };
+            let expected_value: serde_json::Value = serde_json::from_str(&expected).unwrap();
+            let mock = Mock::given(method("POST"));
+            let mock = if preserve_model {
+                mock.and(body_bytes(expected.into_bytes()))
+            } else {
+                mock.and(body_partial_json(json!({"model": model})))
+            };
+            mock.and(path(format!("/proxy{api_path}")))
+                .and(header(auth_header.0, auth_header.1))
+                .and(header("content-type", "application/json"))
+                .and(header("idempotency-key", "native-request-123"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(response.clone(), "application/json"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let routes = router
+                .resolve_provider_routes(model, ProviderFormat::TypeSafe, &[])
+                .unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].provider_alias(), alias);
+            assert_eq!(routes[0].format(), ProviderFormat::TypeSafe);
+            let (request, metadata) = router
+                .create_decision_request(
+                    Bytes::from(payload),
+                    &routes[0],
+                    preserve_model,
+                    ProviderFormat::TypeSafe,
+                )
+                .unwrap();
+            assert!(metadata.lingua_passthrough);
+            let mut headers = ClientHeaders::default();
+            headers.insert_if_allowed("authorization", "Bearer client-key");
+            headers.insert_if_allowed("api-key", "client-key");
+            headers.insert_if_allowed("idempotency-key", "native-request-123");
+            let result = router.complete_decision(request, &headers).await.unwrap();
+            assert_eq!(result.raw_response, response);
+            assert_eq!(result.response, response);
+            let requests = server.received_requests().await.unwrap();
+            let sent = requests.last().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&sent.body).unwrap(),
+                expected_value
+            );
+            assert!(
+                std::str::from_utf8(&sent.body)
+                    .unwrap()
+                    .contains("[1.00, null]")
+            );
+            if alias == "azure_foundry" {
+                assert!(!sent.headers.contains_key("authorization"));
+            } else {
+                assert!(!sent.headers.contains_key("api-key"));
+            }
+            server.verify().await;
+            server.reset().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn preserves_upstream_errors_and_rejects_chat_and_streaming() {
+    for &(alias, model, api_path, _) in VENDORS {
+        let server = MockServer::start().await;
+        let prefix = if alias == "azure_foundry" {
+            ""
+        } else {
+            api_path.strip_suffix("/v1/systemone").unwrap()
+        };
+        let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
+        let provider =
+            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let auth = api_key_auth("vendor-test-key");
+        let spec = spec(model, alias);
+        let headers = ClientHeaders::default();
+        assert!(matches!(
+            provider
+                .complete(
+                    Bytes::new(),
+                    &auth,
+                    &spec,
+                    ProviderFormat::ChatCompletions,
+                    &headers
+                )
+                .await,
+            Err(Error::NoProvider(ProviderFormat::ChatCompletions))
+        ));
+        assert!(matches!(
+            provider
+                .complete_stream(
+                    Bytes::new(),
+                    &auth,
+                    &spec,
+                    ProviderFormat::TypeSafe,
+                    &headers
+                )
+                .await,
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        Mock::given(method("POST"))
+            .and(path(api_path))
+            .and(header_exists("content-type"))
+            .respond_with(ResponseTemplate::new(422).set_body_string("invalid questions"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = provider
+            .complete(
+                Bytes::from_static(b"{}"),
+                &auth,
+                &spec,
+                ProviderFormat::TypeSafe,
+                &headers,
+            )
+            .await
+            .unwrap_err();
+        let Error::Provider {
+            provider,
+            http: Some(http),
+            ..
+        } = error
+        else {
+            panic!("expected upstream HTTP error, got {error:?}");
+        };
+        assert_eq!(provider, alias);
+        assert_eq!(http.status, 422);
+        assert_eq!(http.body, "invalid questions");
+    }
+}
+
+#[test]
+fn default_endpoints_and_required_foundry_endpoint() {
+    for (endpoint, expected) in [
+        (
+            BoundlessConfig::default().endpoint,
+            "https://api.inference.boundless.network/",
+        ),
+        (
+            DigitalOceanConfig::default().endpoint,
+            "https://inference.do-ai.run/",
+        ),
+        (
+            LiquidConfig::default().endpoint,
+            "https://api.liquid.ai/decisions",
+        ),
+        (ModaicConfig::default().endpoint, "https://modaic.dev/api"),
+        (
+            SubquadraticConfig::default().endpoint,
+            "https://api.subq.ai/",
+        ),
+    ] {
+        assert_eq!(endpoint.as_str(), expected);
+    }
+    assert!(matches!(
+        create_provider("azure_foundry", None, None, None, &HashMap::new(), None),
+        Err(Error::InvalidRequest(message)) if message.contains("requires endpoint")
+    ));
+}
+
+#[test]
+fn vendor_registration_keeps_native_typesafe_as_the_format_default() {
+    let mut builder = Router::builder().with_catalog(Arc::new(ModelCatalog::empty()));
+    for &(alias, _, _, _) in VENDORS {
+        let endpoint = Url::parse("https://example.com").unwrap();
+        let provider =
+            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        builder = builder.add_provider_arc(alias, provider, api_key_auth("key"), vec![]);
+    }
+    let router = builder
+        .add_provider(
+            "typesafe",
+            TypeSafeProvider::new(TypeSafeConfig::default()).unwrap(),
+            api_key_auth("typesafe-key"),
+            vec![],
+        )
+        .build()
+        .unwrap();
+    let routes = router
+        .resolve_provider_routes("jev-unlisted", ProviderFormat::TypeSafe, &[])
+        .unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].provider_alias(), "typesafe");
+}
+
+#[tokio::test]
+async fn transports_preserve_vendor_question_and_answer_extensions() {
+    // These vendor-native types are outside the shared TypeSafe adapter. The
+    // transport must pass them through without decoding or coercing them.
+    for (alias, prefix, question, answer) in [
+        (
+            "liquid",
+            "/decisions",
+            r#"{"type":"text","instructions":"Read the name."}"#,
+            r#"{"type":"text","text":"Alex","span":[0,4],"found":0.9}"#,
+        ),
+        (
+            "modaic",
+            "/api",
+            r#"{"type":"number","instructions":"Read the count."}"#,
+            r#"{"type":"number","number":3,"variance":0.04,"confidence":0.9}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
+        let provider =
+            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let payload = format!(
+            "{{\"model\":\"native-model\",\"state\":\"Alex has 3 items.\",\"questions\":{{\"value\":{question}}}}}"
+        );
+        let response = format!(
+            "{{\"model\":\"native-model\",\"answers\":{{\"value\":{answer}}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":0}}}}"
+        );
+        Mock::given(method("POST"))
+            .and(path(format!("{prefix}/v1/systemone")))
+            .and(header("authorization", "Bearer vendor-test-key"))
+            .and(body_bytes(payload.as_bytes()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(response.clone(), "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let actual = provider
+            .complete(
+                Bytes::from(payload),
+                &api_key_auth("vendor-test-key"),
+                &spec("native-model", alias),
+                ProviderFormat::TypeSafe,
+                &ClientHeaders::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(actual, response);
     }
 }

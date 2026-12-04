@@ -78,13 +78,27 @@ async fn main() -> anyhow::Result<()> {
 |----------|------|-----------|-------|
 | OpenAI | API Key (Bearer) | Yes | |
 | Anthropic | API Key (x-api-key) | Yes | |
+| Microsoft Foundry (`azure_foundry`) | API Key (api-key) | No | System One: `{resource endpoint}/providers/microsoft/v1/systemone` |
+| Boundless (`boundless`) | API Key (Bearer) | No | System One: `https://api.inference.boundless.network/v1/systemone` |
+| DigitalOcean (`digitalocean`) | API Key (Bearer) | No | System One: `https://inference.do-ai.run/v1/systemone` |
 | Google | API Key | Yes | Gemini |
 | Vertex AI | OAuth / Service Account | Yes | |
 | AWS Bedrock | AWS SigV4 | Yes | |
 | Azure OpenAI | API Key / Entra | Yes | |
+| Liquid (`liquid`) | API Key (Bearer) | No | System One: `https://api.liquid.ai/decisions/v1/systemone` |
 | Mistral | API Key | Yes | |
+| Modaic (`modaic`) | API Key (Bearer) | No | System One: `https://modaic.dev/api/v1/systemone` |
 | Nace | API Key (Bearer) | No | Drex decision models; OpenAI Decisions and System One |
 | OpenAI-compatible | API Key | Yes | Together, Groq, Perplexity, etc. |
+| Subquadratic (`subquadratic`) | API Key (Bearer) | No | System One: `https://api.subq.ai/v1/systemone` |
+
+The System One vendor providers serve `ProviderFormat::TypeSafe` and forward native request and response bytes, including vendor extensions.
+Register each with its listed alias and catalog `available_providers`; the router keeps TypeSafe as the native format default.
+Vendor-specific question types pass through the transports, but the shared TypeSafe adapter still validates only its canonical question and answer types.
+For Bearer-auth providers, endpoint overrides are base URLs, including any proxy or vendor path prefix, with an optional `/v1` suffix.
+Microsoft Foundry requires a resource endpoint and uses `model` as the deployment name; its separate `azure_foundry` alias leaves Azure OpenAI's `azure` routes unchanged.
+Foundry API keys use `api-key`, including keys created with `api_key_auth`.
+These providers do not implement health checks because their decision docs do not specify a health endpoint.
 
 ### Additional System One providers
 
