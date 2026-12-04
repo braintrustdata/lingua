@@ -62,10 +62,9 @@ pub struct StreamCaptures {
 use crate::providers::{
     AnthropicProvider, AzureAiGatewayProvider, AzureFoundryProvider, AzureProvider,
     BasetenProvider, BedrockProvider, BoundlessProvider, DatabricksProvider, DigitalOceanProvider,
-    GoogleProvider, HeyGenProvider, LiquidProvider, MistralProvider, ModaicProvider,
-    NaceProvider, OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider,
-    SubquadraticProvider, TypeSafeProvider, VertexProvider, is_openai_compatible,
-    openai_compatible_endpoint,
+    GoogleProvider, HeyGenProvider, LiquidProvider, MistralProvider, ModaicProvider, NaceProvider,
+    OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider, SubquadraticProvider,
+    TypeSafeProvider, VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
 /// Create a provider instance from configuration parameters.

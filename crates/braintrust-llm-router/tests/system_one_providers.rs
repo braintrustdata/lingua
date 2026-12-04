@@ -746,38 +746,44 @@ async fn transports_preserve_vendor_question_and_answer_extensions() {
 }
 
 #[tokio::test]
-async fn rate_limit_errors_include_retry_after() {
-    for &(alias, model, api_path, _) in VENDORS {
-        let server = MockServer::start().await;
-        let prefix = if alias == "azure_foundry" {
-            ""
-        } else {
-            api_path.strip_suffix("/v1/systemone").unwrap()
-        };
-        let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
-        let provider =
-            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
-        Mock::given(method("POST"))
-            .and(path(api_path))
-            .respond_with(
-                ResponseTemplate::new(429)
-                    .insert_header("retry-after", "7")
-                    .set_body_string("rate limited"),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let error = provider
-            .complete(
-                Bytes::from_static(b"{}"),
-                &api_key_auth("vendor-test-key"),
-                &spec(alias, model),
-                ProviderFormat::TypeSafe,
-                &ClientHeaders::default(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.retry_after(), Some(Duration::from_secs(7)), "{alias}");
-        assert!(error.is_retryable(), "{alias}");
+async fn retryable_errors_include_retry_after() {
+    for status in [429, 503] {
+        for &(alias, model, api_path, _) in VENDORS {
+            let server = MockServer::start().await;
+            let prefix = if alias == "azure_foundry" {
+                ""
+            } else {
+                api_path.strip_suffix("/v1/systemone").unwrap()
+            };
+            let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
+            let provider =
+                create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+            Mock::given(method("POST"))
+                .and(path(api_path))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .insert_header("retry-after", "7")
+                        .set_body_string("temporarily unavailable"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = provider
+                .complete(
+                    Bytes::from_static(b"{}"),
+                    &api_key_auth("vendor-test-key"),
+                    &spec(model, alias),
+                    ProviderFormat::TypeSafe,
+                    &ClientHeaders::default(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.retry_after(),
+                Some(Duration::from_secs(7)),
+                "{alias} HTTP {status}: {error:?}"
+            );
+            assert!(error.is_retryable(), "{alias} HTTP {status}: {error:?}");
+        }
     }
 }
