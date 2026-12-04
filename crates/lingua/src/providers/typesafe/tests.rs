@@ -1,6 +1,9 @@
+use super::adapter::TypeSafeAdapter;
 use super::generated::{Question, SystemOneRequest, SystemOneResponse};
 use super::system_one_response_to_universal;
 use crate::error::ConvertError;
+use crate::processing::adapters::DecisionAdapter;
+use crate::processing::transform::TransformError;
 use crate::providers::openai::decisions_generated::{DecisionRequest, DecisionResponse};
 use crate::serde_json::{self, Value, json};
 use crate::universal::UniversalDecisionRequest;
@@ -78,6 +81,38 @@ fn system_one_request_examples_round_trip() {
 }
 
 #[test]
+fn native_requests_standardize_their_responses() {
+    let operation = spec();
+    let responses: BTreeMap<_, _> = spec_examples(&operation.responses["200"])
+        .into_iter()
+        .collect();
+    for (name, payload) in spec_examples(&operation.request_body) {
+        let result = TypeSafeAdapter.request_to_universal(payload.clone());
+        if name == "box" {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, TransformError::ToUniversalFailed(reason) if reason.contains("box")),
+                "{error}"
+            );
+            continue;
+        }
+        let request = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let native: SystemOneRequest = TryFromLLM::try_from(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(native).unwrap(), payload, "{name}");
+        let response = TypeSafeAdapter
+            .response_to_universal(responses[&name].clone(), &request.questions)
+            .unwrap();
+        assert_eq!(response.answers.len(), request.questions.len(), "{name}");
+        assert_eq!(
+            response.answers[0].name, request.questions[0].name,
+            "{name}"
+        );
+        crate::processing::decisions::validate_decision_response(response, &request.questions)
+            .unwrap();
+    }
+}
+
+#[test]
 fn system_one_response_examples_round_trip() {
     let operation = spec();
     let examples = spec_examples(&operation.responses["200"]);
@@ -118,9 +153,44 @@ fn to_universal(request: Value) -> Result<UniversalDecisionRequest, ConvertError
 }
 
 fn convert_text(request: Value) -> Result<String, ConvertError> {
-    to_universal(request)
-        .and_then(<SystemOneRequest as TryFromLLM<_>>::try_from)
-        .map(|request| serde_json::to_string(&request).unwrap())
+    let original = to_universal(request)?;
+    let native: SystemOneRequest = TryFromLLM::try_from(original.clone())?;
+    let universal: UniversalDecisionRequest = TryFromLLM::try_from(native.clone())?;
+    let expected_names: Vec<_> = original
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| Some(question.name.clone().unwrap_or_else(|| index.to_string())))
+        .collect();
+    assert_eq!(
+        universal
+            .questions
+            .iter()
+            .map(|question| question.name.clone())
+            .collect::<Vec<_>>(),
+        expected_names
+    );
+    for (original, restored) in original.questions.into_iter().zip(&universal.questions) {
+        let mut kind = original.kind;
+        match &mut kind {
+            crate::universal::DecisionQuestionKind::Predicate
+            | crate::universal::DecisionQuestionKind::Score { .. } => {}
+            crate::universal::DecisionQuestionKind::Choice { choices } => {
+                for choice in choices {
+                    if let crate::universal::DecisionValue::Bool(value) = choice.value {
+                        choice.value = crate::universal::DecisionValue::String(value.to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(restored.kind, kind);
+    }
+    let restored: SystemOneRequest = TryFromLLM::try_from(universal)?;
+    assert_eq!(
+        serde_json::to_value(&restored).unwrap(),
+        serde_json::to_value(&native).unwrap()
+    );
+    Ok(serde_json::to_string(&native).unwrap())
 }
 
 fn convert(request: Value) -> Result<Value, ConvertError> {
@@ -505,6 +575,35 @@ fn converts_content_and_conversation_images_to_assets() {
         }))
         .unwrap();
         let native: SystemOneRequest = TryFromLLM::try_from(request).unwrap();
+        let universal: UniversalDecisionRequest = TryFromLLM::try_from(native.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&universal.input).unwrap(),
+            if conversation {
+                json!([{"role":"user", "content": [
+                    {"type":"text", "text":"Compare these images."},
+                    {"type":"image", "image":"data:image/png;base64,cG5n"},
+                    {"type":"image", "image":"data:image/jpeg;base64,anBlZw=="}
+                ]}])
+            } else {
+                json!([
+                    {"type":"text", "text":"Compare these images."},
+                    {"type":"image", "image":"data:image/png;base64,cG5n"},
+                    {"type":"image", "image":"data:image/jpeg;base64,anBlZw=="}
+                ])
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&universal.questions[0].instructions).unwrap(),
+            json!([
+                {"type":"text", "text":"Does the first image match this reference?"},
+                {"type":"image", "image":"data:image/png;base64,cmVm"}
+            ])
+        );
+        let restored: SystemOneRequest = TryFromLLM::try_from(universal).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(&native).unwrap()
+        );
         let state = json!([
             {"type": "text", "text": "Compare these images."},
             {"type": "image", "image": "__lingua_image_0__"},
@@ -541,6 +640,106 @@ fn image_placeholders_do_not_replace_user_text() {
         serde_json::to_value(native.state).unwrap(),
         json!([
             {"type": "image", "image": "__lingua_image__0__"}
+        ])
+    );
+}
+
+#[test]
+fn rejects_native_content_without_a_universal_equivalent() {
+    let cases = [
+        ("state", json!({"state":{"document":"x"}})),
+        (
+            "state",
+            json!({"state":[{"type":"text","text":"x","extra":true}]}),
+        ),
+        (
+            "state",
+            json!({"state":{"messages":[{"role":"user","content":"x","extra":true}]}}),
+        ),
+        ("multipart", json!({"assets":{"photo":{"part":"file"}}})),
+        ("format", json!({"assets":{"photo":{"data_base64":"AA=="}}})),
+        ("data_base64", json!({"assets":{"photo":{"format":"png"}}})),
+        (
+            "unused",
+            json!({"assets":{"photo":{"format":"png","data_base64":"AA=="}}}),
+        ),
+        (
+            "overlap",
+            json!({"assets":{"photo":{"format":"png","data_base64":"AA=="},"photo2":{"format":"png","data_base64":"AA=="}}}),
+        ),
+        (
+            "noul criteria",
+            json!({"questions":{"q":{"type":"noul","criteria":{"true":"yes"}}}}),
+        ),
+        (
+            "object instructions",
+            json!({"questions":{"q":{"type":"noul","instructions":{"instruction":"x"}}}}),
+        ),
+        (
+            "choice descriptions",
+            json!({"questions":{"q":{"type":"choice","criteria":{"a":{"description":"x"}}}}}),
+        ),
+        (
+            "score criteria",
+            json!({"questions":{"q":{"type":"score","criteria":[{"label":"a","extra":true}]}}}),
+        ),
+        (
+            "asset reference",
+            json!({"assets":{"photo":{"format":"png","data_base64":"AA=="}},"questions":{"q":{"type":"choice","criteria":{"a":"photo"}}}}),
+        ),
+    ];
+    for (expected, fields) in cases {
+        let mut native: SystemOneRequest =
+            serde_json::from_value(json!({"model":"jev-latest", "state":"x", "questions":{}}))
+                .unwrap();
+        #[derive(Deserialize)]
+        struct Case {
+            state: Option<super::entry::TypeSafeEntry>,
+            questions: Option<indexmap::IndexMap<String, Question>>,
+            assets: Option<indexmap::IndexMap<String, super::generated::Asset>>,
+        }
+        let case: Case = serde_json::from_value(fields).unwrap();
+        if let Some(state) = case.state {
+            native.state = state;
+        }
+        if let Some(questions) = case.questions {
+            native.questions = questions;
+        }
+        if let Some(assets) = case.assets {
+            native.assets = assets;
+        }
+        let error = TypeSafeAdapter
+            .request_to_universal(serde_json::to_value(native).unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(&error, TransformError::ToUniversalFailed(reason) if reason.contains(expected)),
+            "{expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn restores_native_asset_placeholders_inside_text() {
+    let request = TypeSafeAdapter
+        .request_to_universal(json!({
+            "model":"jev-latest", "state":"Before photo after.",
+            "questions":{"q":{"type":"noul","instructions":["photo", "Compare."]}},
+            "assets":{"photo":{"type":"image","format":"jpg","data_base64":"AA=="}}
+        }))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(request.input).unwrap(),
+        json!([
+            {"type":"text","text":"Before "},
+            {"type":"image","image":"data:image/jpeg;base64,AA=="},
+            {"type":"text","text":" after."}
+        ])
+    );
+    assert_eq!(
+        serde_json::to_value(&request.questions[0].instructions).unwrap(),
+        json!([
+            {"type":"image","image":"data:image/jpeg;base64,AA=="},
+            {"type":"text","text":"Compare."}
         ])
     );
 }

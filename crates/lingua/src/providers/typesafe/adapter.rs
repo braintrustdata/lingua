@@ -1,9 +1,8 @@
 /*!
 TypeSafe System One adapter for decision request and response transformation.
 
-System One serves as a decision target: universal requests convert to System One
-requests, and System One responses convert back. System One payloads cannot be
-converted to other decision formats.
+System One requests convert to and from universal decisions. System One responses
+convert to universal answers using the questions from the request.
 */
 
 use super::convert::system_one_response_to_universal;
@@ -34,11 +33,11 @@ impl DecisionAdapter for TypeSafeAdapter {
 
     fn request_to_universal(
         &self,
-        _payload: Value,
+        payload: Value,
     ) -> Result<UniversalDecisionRequest, TransformError> {
-        Err(TransformError::UnsupportedSourceFormat(
-            ProviderFormat::TypeSafe,
-        ))
+        let request: SystemOneRequest = parse_payload(payload)?;
+        <UniversalDecisionRequest as TryFromLLM<_>>::try_from(request)
+            .map_err(|error| TransformError::ToUniversalFailed(error.to_string()))
     }
 
     fn request_from_universal(

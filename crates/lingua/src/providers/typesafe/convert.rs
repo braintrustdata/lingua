@@ -17,7 +17,7 @@ use crate::serde_json;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::message::{
     AssistantContent, AssistantContentPart, Message, TextContentPart, ToolCallArguments,
-    ToolContentPart, UserContent, UserContentPart,
+    ToolContentPart, ToolResultContentPart, UserContent, UserContentPart,
 };
 use crate::universal::{
     DecisionAnswer, DecisionChoice, DecisionChoiceProbability, DecisionInput,
@@ -27,55 +27,57 @@ use crate::universal::{
 };
 use crate::util::media::parse_base64_data_url;
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 const TARGET: &str = "TypeSafe System One";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MessagesState<'a> {
     messages: Vec<StateMessage<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StateMessage<'a> {
-    role: &'static str,
+    role: Cow<'a, str>,
     content: StateContent<'a>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum StateContent<'a> {
-    Text(&'a str),
+    Text(Cow<'a, str>),
     Parts(Vec<StatePart<'a>>),
 }
 
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum StatePart<'a> {
     Text {
-        text: &'a str,
+        text: Cow<'a, str>,
     },
     Image {
         image: String,
     },
     ToolCall {
-        tool_call_id: &'a str,
-        tool_name: &'a str,
+        tool_call_id: Cow<'a, str>,
+        tool_name: Cow<'a, str>,
         arguments: StateArguments<'a>,
     },
     ToolResult {
-        tool_call_id: &'a str,
-        tool_name: &'a str,
-        output: &'a serde_json::Value,
+        tool_call_id: Cow<'a, str>,
+        tool_name: Cow<'a, str>,
+        output: Cow<'a, serde_json::Value>,
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum StateArguments<'a> {
-    Json(&'a serde_json::Map<String, serde_json::Value>),
-    Text(&'a str),
+    Json(Cow<'a, serde_json::Map<String, serde_json::Value>>),
+    Text(Cow<'a, str>),
 }
 
 struct ImageAssets {
@@ -97,7 +99,9 @@ impl ImageAssets {
                 Message::System { content }
                 | Message::Developer { content }
                 | Message::User { content } => has_images(content),
-                _ => false,
+                Message::Assistant { .. }
+                | Message::Tool { .. }
+                | Message::AdditionalTools { .. } => false,
             }),
         };
         if input_has_images
@@ -275,6 +279,459 @@ impl TryFromLLM<UniversalDecisionRequest> for SystemOneRequest {
     }
 }
 
+fn parse_entry<T: serde::de::DeserializeOwned>(
+    entry: &TypeSafeEntry,
+    location: &str,
+) -> Result<T, ConvertError> {
+    let json =
+        serde_json::to_string(entry).map_err(|error| ConvertError::JsonSerializationFailed {
+            field: format!("TypeSafe {location}"),
+            error: error.to_string(),
+        })?;
+    serde_json::from_str(&json).map_err(|error| {
+        invalid(format!(
+            "TypeSafe {location} has no universal equivalent: {error}"
+        ))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InputState<'a> {
+    Content(StateContent<'a>),
+    Messages(MessagesState<'a>),
+}
+
+/// Resolve System One's string placeholders without changing literal text.
+struct RequestAssets {
+    images: IndexMap<String, String>,
+    used: std::collections::HashSet<String>,
+}
+
+impl RequestAssets {
+    fn new(assets: IndexMap<String, Asset>) -> Result<Self, ConvertError> {
+        let mut images = IndexMap::with_capacity(assets.len());
+        for (key, asset) in assets {
+            if key.is_empty()
+                || images
+                    .keys()
+                    .any(|other: &String| other.contains(&key) || key.contains(other))
+            {
+                return Err(invalid(
+                    "TypeSafe asset placeholders must be nonempty and must not overlap",
+                ));
+            }
+            if asset.part.is_some() {
+                return Err(invalid(format!(
+                    "TypeSafe asset {key:?} uses a multipart part; universal input requires inline image data"
+                )));
+            }
+            match asset.type_ {
+                Some(Type::Image) | None => {}
+            }
+            let media_type = match asset
+                .format
+                .ok_or_else(|| missing(format!("assets.{key}.format")))?
+            {
+                Format::Png => "image/png",
+                Format::Jpg | Format::Jpeg => "image/jpeg",
+            };
+            let data = asset
+                .data_base64
+                .ok_or_else(|| missing(format!("assets.{key}.data_base64")))?;
+            images.insert(key, format!("data:{media_type};base64,{data}"));
+        }
+        Ok(Self {
+            images,
+            used: Default::default(),
+        })
+    }
+
+    fn reject_references(&self, text: &str, location: &str) -> Result<(), ConvertError> {
+        if self.images.keys().any(|key| text.contains(key)) {
+            return Err(invalid(format!(
+                "TypeSafe asset reference in {location} has no universal image representation"
+            )));
+        }
+        Ok(())
+    }
+
+    fn reject_json_references<T: Serialize>(
+        &self,
+        value: &T,
+        location: &str,
+    ) -> Result<(), ConvertError> {
+        let json = serde_json::to_string(value).map_err(|error| {
+            ConvertError::JsonSerializationFailed {
+                field: format!("TypeSafe {location}"),
+                error: error.to_string(),
+            }
+        })?;
+        for key in self.images.keys() {
+            let encoded = serde_json::to_string(key).map_err(|error| {
+                ConvertError::JsonSerializationFailed {
+                    field: "TypeSafe asset placeholder".into(),
+                    error: error.to_string(),
+                }
+            })?;
+            if json.contains(&encoded[1..encoded.len() - 1]) {
+                return Err(invalid(format!(
+                    "TypeSafe asset reference in {location} has no universal image representation"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, text: String) -> UserContent {
+        let mut remaining: &str = &text;
+        let mut parts = Vec::new();
+        while let Some((offset, key, image)) = self
+            .images
+            .iter()
+            .filter_map(|(key, image)| remaining.find(key).map(|offset| (offset, key, image)))
+            .min_by_key(|(offset, _, _)| *offset)
+        {
+            if offset > 0 {
+                parts.push(UserContentPart::Text(TextContentPart {
+                    text: remaining[..offset].to_string(),
+                    encrypted_content: None,
+                    cache_control: None,
+                    provider_options: None,
+                }));
+            }
+            parts.push(UserContentPart::Image {
+                image: serde_json::Value::String(image.clone()),
+                media_type: None,
+                provider_options: None,
+            });
+            self.used.insert(key.clone());
+            remaining = &remaining[offset + key.len()..];
+        }
+        if parts.is_empty() {
+            return UserContent::String(text);
+        }
+        if !remaining.is_empty() {
+            parts.push(UserContentPart::Text(TextContentPart {
+                text: remaining.to_string(),
+                encrypted_content: None,
+                cache_control: None,
+                provider_options: None,
+            }));
+        }
+        UserContent::Array(parts)
+    }
+
+    fn content(&mut self, content: StateContent<'_>) -> Result<UserContent, ConvertError> {
+        match content {
+            StateContent::Text(text) => Ok(self.text(text.into_owned())),
+            StateContent::Parts(parts) => {
+                let mut result = Vec::with_capacity(parts.len());
+                for part in parts {
+                    match part {
+                        StatePart::Text { text } => match self.text(text.into_owned()) {
+                            UserContent::String(text) => {
+                                result.push(UserContentPart::Text(TextContentPart {
+                                    text,
+                                    encrypted_content: None,
+                                    cache_control: None,
+                                    provider_options: None,
+                                }))
+                            }
+                            UserContent::Array(parts) => result.extend(parts),
+                        },
+                        StatePart::Image { image } => {
+                            let data = self.images.get(&image).ok_or_else(|| {
+                                invalid(format!(
+                                    "TypeSafe image {image:?} must reference an inline asset"
+                                ))
+                            })?;
+                            self.used.insert(image);
+                            result.push(UserContentPart::Image {
+                                image: serde_json::Value::String(data.clone()),
+                                media_type: None,
+                                provider_options: None,
+                            });
+                        }
+                        StatePart::ToolCall { .. } | StatePart::ToolResult { .. } => {
+                            return Err(invalid(
+                                "TypeSafe tool parts in user content have no universal equivalent",
+                            ));
+                        }
+                    }
+                }
+                Ok(UserContent::Array(result))
+            }
+        }
+    }
+
+    fn instructions(&mut self, entry: Option<TypeSafeEntry>) -> Result<UserContent, ConvertError> {
+        match entry {
+            None => Ok(UserContent::String(String::new())),
+            Some(TypeSafeEntry::Text(text)) => Ok(self.text(text)),
+            Some(entry @ (TypeSafeEntry::Array(_) | TypeSafeEntry::Json(_))) => {
+                let entries: Vec<String> = parse_entry(
+                    &entry,
+                    "instructions (expected an array of text/image placeholders)",
+                )?;
+                self.content(StateContent::Parts(
+                    entries
+                        .into_iter()
+                        .map(|text| StatePart::Text { text: text.into() })
+                        .collect(),
+                ))
+            }
+            Some(TypeSafeEntry::Object(_)) => Err(invalid(
+                "TypeSafe JSON object instructions have no universal equivalent",
+            )),
+        }
+    }
+}
+
+impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
+    type Error = ConvertError;
+
+    fn try_from(request: SystemOneRequest) -> Result<Self, ConvertError> {
+        let mut assets = RequestAssets::new(request.assets)?;
+        let mut questions = Vec::with_capacity(request.questions.len());
+        for (name, question) in request.questions {
+            let (instructions, kind) = match question {
+                Question::Noul {
+                    instructions,
+                    criteria,
+                } => {
+                    if criteria.is_some() {
+                        return Err(invalid(format!(
+                            "TypeSafe noul criteria for question {name:?} have no universal predicate equivalent"
+                        )));
+                    }
+                    (instructions, DecisionQuestionKind::Predicate)
+                }
+                Question::Choice {
+                    instructions,
+                    criteria,
+                } => {
+                    let mut choices = Vec::with_capacity(criteria.len());
+                    for (value, description) in criteria {
+                        assets.reject_references(&value, "choice name")?;
+                        let description = match description {
+                            None => None,
+                            Some(TypeSafeEntry::Text(text)) => {
+                                assets.reject_references(&text, "choice description")?;
+                                Some(text)
+                            }
+                            Some(
+                                TypeSafeEntry::Object(_)
+                                | TypeSafeEntry::Array(_)
+                                | TypeSafeEntry::Json(_),
+                            ) => {
+                                return Err(invalid(
+                                    "TypeSafe JSON choice descriptions have no universal equivalent",
+                                ));
+                            }
+                        };
+                        choices.push(DecisionChoice {
+                            value: DecisionValue::String(value),
+                            description,
+                        });
+                    }
+                    (instructions, DecisionQuestionKind::Choice { choices })
+                }
+                Question::Score {
+                    instructions,
+                    criteria,
+                } => {
+                    let mut levels = Vec::with_capacity(criteria.len());
+                    for entry in criteria {
+                        let level = match entry {
+                            TypeSafeEntry::Text(label) => DecisionScoreLevel {
+                                label,
+                                description: None,
+                            },
+                            entry @ (TypeSafeEntry::Object(_) | TypeSafeEntry::Json(_)) => {
+                                #[derive(Deserialize)]
+                                #[serde(deny_unknown_fields)]
+                                struct Level {
+                                    label: String,
+                                    description: String,
+                                }
+                                let level: Level = parse_entry(
+                                    &entry,
+                                    "score criteria (expected label/description objects)",
+                                )?;
+                                DecisionScoreLevel {
+                                    label: level.label,
+                                    description: Some(level.description),
+                                }
+                            }
+                            TypeSafeEntry::Array(_) => {
+                                return Err(invalid(
+                                    "TypeSafe array score criteria have no universal equivalent",
+                                ));
+                            }
+                        };
+                        assets.reject_references(&level.label, "score label")?;
+                        if let Some(description) = &level.description {
+                            assets.reject_references(description, "score description")?;
+                        }
+                        levels.push(level);
+                    }
+                    (instructions, DecisionQuestionKind::Score { levels })
+                }
+                Question::Box { .. } => {
+                    return Err(ConvertError::UnsupportedMapping {
+                        from: format!("TypeSafe box question {name:?}"),
+                        to: "universal decision questions",
+                    });
+                }
+            };
+            questions.push(DecisionQuestion {
+                name: Some(name),
+                instructions: assets.instructions(instructions)?,
+                kind,
+            });
+        }
+        let state: InputState<'_> = parse_entry(
+            &request.state,
+            "state (expected text, text/image parts, or a messages transcript)",
+        )?;
+        let input = match state {
+            InputState::Content(content) => DecisionInput::Content(assets.content(content)?),
+            InputState::Messages(state) => DecisionInput::Messages(
+                state
+                    .messages
+                    .into_iter()
+                    .map(|message| universal_message(message, &mut assets))
+                    .collect::<Result<_, _>>()?,
+            ),
+        };
+        for key in assets.images.keys() {
+            if !assets.used.contains(key) {
+                return Err(invalid(format!(
+                    "TypeSafe asset {key:?} is unused; universal input has no place for unattached assets"
+                )));
+            }
+        }
+        Ok(Self {
+            model: Some(request.model),
+            input,
+            questions,
+            params: Default::default(),
+        })
+    }
+}
+
+fn universal_message(
+    message: StateMessage<'_>,
+    assets: &mut RequestAssets,
+) -> Result<Message, ConvertError> {
+    match message.role.as_ref() {
+        "system" => Ok(Message::System {
+            content: assets.content(message.content)?,
+        }),
+        "developer" => Ok(Message::Developer {
+            content: assets.content(message.content)?,
+        }),
+        "user" => Ok(Message::User {
+            content: assets.content(message.content)?,
+        }),
+        "assistant" => {
+            let content = match message.content {
+                StateContent::Text(text) => {
+                    assets.reject_references(&text, "assistant text")?;
+                    AssistantContent::String(text.into_owned())
+                }
+                StateContent::Parts(parts) => {
+                    let mut content = Vec::with_capacity(parts.len());
+                    for part in parts {
+                        let part = match part {
+                            StatePart::Text { text } => {
+                                assets.reject_references(&text, "assistant text")?;
+                                AssistantContentPart::Text(TextContentPart {
+                                    text: text.into_owned(),
+                                    encrypted_content: None,
+                                    cache_control: None,
+                                    provider_options: None,
+                                })
+                            }
+                            StatePart::ToolCall {
+                                tool_call_id,
+                                tool_name,
+                                arguments,
+                            } => {
+                                assets.reject_references(&tool_call_id, "tool call id")?;
+                                assets.reject_references(&tool_name, "tool name")?;
+                                assets.reject_json_references(&arguments, "tool arguments")?;
+                                AssistantContentPart::ToolCall {
+                                    tool_call_id: tool_call_id.into_owned(),
+                                    tool_name: tool_name.into_owned(),
+                                    arguments: match arguments {
+                                        StateArguments::Json(value) => {
+                                            ToolCallArguments::Valid(value.into_owned())
+                                        }
+                                        StateArguments::Text(text) => {
+                                            ToolCallArguments::Invalid(text.into_owned())
+                                        }
+                                    },
+                                    status: None,
+                                    caller: None,
+                                    encrypted_content: None,
+                                    provider_options: None,
+                                    provider_executed: None,
+                                }
+                            }
+                            StatePart::Image { .. } | StatePart::ToolResult { .. } => {
+                                return Err(invalid(
+                                    "TypeSafe assistant image/tool-result parts have no universal equivalent",
+                                ));
+                            }
+                        };
+                        content.push(part);
+                    }
+                    AssistantContent::Array(content)
+                }
+            };
+            Ok(Message::Assistant { content, id: None })
+        }
+        "tool" => {
+            let StateContent::Parts(parts) = message.content else {
+                return Err(invalid("TypeSafe tool messages require tool-result parts"));
+            };
+            let content = parts
+                .into_iter()
+                .map(|part| match part {
+                    StatePart::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        output,
+                    } => {
+                        assets.reject_references(&tool_call_id, "tool call id")?;
+                        assets.reject_references(&tool_name, "tool name")?;
+                        assets.reject_json_references(&output, "tool output")?;
+                        Ok(ToolContentPart::ToolResult(ToolResultContentPart {
+                            tool_call_id: tool_call_id.into_owned(),
+                            tool_name: tool_name.into_owned(),
+                            output: output.into_owned(),
+                            custom_tool_call: None,
+                            caller: None,
+                            provider_options: None,
+                        }))
+                    }
+                    StatePart::Text { .. }
+                    | StatePart::Image { .. }
+                    | StatePart::ToolCall { .. } => {
+                        Err(invalid("TypeSafe tool messages require tool-result parts"))
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(Message::Tool { content })
+        }
+        role => Err(invalid(format!(
+            "TypeSafe transcript role {role:?} has no universal equivalent"
+        ))),
+    }
+}
+
 /// The key System One uses for the question at `index`.
 fn question_key(question: &DecisionQuestion, index: usize) -> Cow<'_, str> {
     match &question.name {
@@ -310,13 +767,15 @@ fn state_user_content<'a>(
     assets: &mut ImageAssets,
 ) -> Result<StateContent<'a>, ConvertError> {
     match content {
-        UserContent::String(text) => Ok(StateContent::Text(text)),
+        UserContent::String(text) => Ok(StateContent::Text(text.into())),
         UserContent::Array(parts) => parts
             .iter()
             .map(|part| match part {
                 UserContentPart::Text(text) => {
                     validate_text(text, location)?;
-                    Ok(StatePart::Text { text: &text.text })
+                    Ok(StatePart::Text {
+                        text: Cow::Borrowed(&text.text),
+                    })
                 }
                 UserContentPart::Image {
                     image,
@@ -353,11 +812,11 @@ fn state_message<'a>(
         Message::Developer { content } => ("developer", state_user_content(content, &location, assets)?),
         Message::User { content } => ("user", state_user_content(content, &location, assets)?),
         Message::Assistant { content, .. } => ("assistant", match content {
-            AssistantContent::String(text) => StateContent::Text(text),
+            AssistantContent::String(text) => StateContent::Text(text.into()),
             AssistantContent::Array(parts) => StateContent::Parts(parts.iter().map(|part| match part {
                 AssistantContentPart::Text(text) => {
                     validate_text(text, &location)?;
-                    Ok(StatePart::Text { text: &text.text })
+                    Ok(StatePart::Text { text: Cow::Borrowed(&text.text) })
                 }
                 AssistantContentPart::ToolCall { tool_call_id, tool_name, arguments, status,
                     caller, encrypted_content, provider_options, provider_executed, .. } => {
@@ -369,10 +828,10 @@ fn state_message<'a>(
                         return Err(unsupported(format!("{location} tool call caller, encrypted_content, provider_options, or provider_executed")));
                     }
                     Ok(StatePart::ToolCall {
-                        tool_call_id, tool_name,
+                        tool_call_id: Cow::Borrowed(tool_call_id), tool_name: Cow::Borrowed(tool_name),
                         arguments: match arguments {
-                            ToolCallArguments::Valid(value) => StateArguments::Json(value),
-                            ToolCallArguments::Invalid(text) | ToolCallArguments::Custom(text) => StateArguments::Text(text),
+                            ToolCallArguments::Valid(value) => StateArguments::Json(Cow::Borrowed(value)),
+                            ToolCallArguments::Invalid(text) | ToolCallArguments::Custom(text) => StateArguments::Text(Cow::Borrowed(text)),
                         },
                     })
                 }
@@ -389,16 +848,19 @@ fn state_message<'a>(
                     return Err(unsupported(format!("{location} tool result caller or provider_options")));
                 }
                 Ok(StatePart::ToolResult {
-                    tool_call_id: &result.tool_call_id,
-                    tool_name: &result.tool_name,
-                    output: &result.output,
+                    tool_call_id: Cow::Borrowed(&result.tool_call_id),
+                    tool_name: Cow::Borrowed(&result.tool_name),
+                    output: Cow::Borrowed(&result.output),
                 })
             }
             ToolContentPart::ToolDiscoveryResult(_) => Err(unsupported(format!("{location} tool discovery result"))),
         }).collect::<Result<_, _>>()?)),
         Message::AdditionalTools { .. } => return Err(unsupported(format!("{location} additional_tools"))),
     };
-    Ok(StateMessage { role, content })
+    Ok(StateMessage {
+        role: role.into(),
+        content,
+    })
 }
 
 fn convert_instructions(
