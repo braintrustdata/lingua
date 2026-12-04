@@ -102,7 +102,7 @@ tracing = { version = "0.1" }
 # Router dev dependencies
 wiremock = "0.6.5"
 proptest = "1.4"
-criterion = { version = "0.5", features = ["async_tokio"] }
+criterion = { version = "0.8", features = ["async_tokio"] }
 pretty_assertions = "1.4"
 tempfile = "3.10"
 tokio-stream = "0.1"
