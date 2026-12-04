@@ -5,8 +5,8 @@ use std::time::Duration;
 use braintrust_llm_router::{
     BasetenConfig, BoundlessConfig, ClientHeaders, ClientSettings, DigitalOceanConfig, Error,
     HeyGenConfig, LiquidConfig, ModaicConfig, ModelCatalog, ModelFlavor, ModelSpec, OpenAIConfig,
-    OpenAIProvider, ParallelConfig, PerplexityConfig, ProviderFormat, RetryPolicy, Router,
-    RouterBuilder, ScaleDownConfig, SubquadraticConfig, TypeSafeConfig, TypeSafeProvider,
+    OpenAIProvider, ParallelConfig, PerplexityConfig, Provider, ProviderFormat, RetryPolicy,
+    Router, RouterBuilder, ScaleDownConfig, SubquadraticConfig, TypeSafeConfig, TypeSafeProvider,
     api_key_auth, create_provider,
     serde_json::{self, Value, json},
 };
@@ -24,6 +24,23 @@ fn spec(model: &str, provider: &str) -> ModelSpec {
         "supports_streaming": false,
         "available_providers": [provider]
     }))
+    .unwrap()
+}
+
+fn test_provider(alias: &str, endpoint: &Url) -> Arc<dyn Provider> {
+    // Tests own separate Tokio runtimes while wiremock reuses server addresses.
+    // Do not reuse a pooled connection whose dispatch task belonged to another test.
+    create_provider(
+        alias,
+        Some(endpoint),
+        None,
+        None,
+        &HashMap::new(),
+        Some(ClientSettings {
+            pool_max_idle_per_host: 0,
+            ..ClientSettings::default()
+        }),
+    )
     .unwrap()
 }
 
@@ -78,8 +95,7 @@ async fn native_system_one_requests_and_responses() {
     ] {
         let server = MockServer::start().await;
         let endpoint = Url::parse(&format!("{}{base_path}", server.uri())).unwrap();
-        let provider =
-            create_provider(vendor, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let provider = test_provider(vendor, &endpoint);
         assert_eq!(provider.id(), vendor);
         assert!(
             provider
@@ -182,18 +198,7 @@ async fn factory_routes_decisions_and_keeps_model_override_behavior() {
     for vendor in ["baseten", "heygen", "parallel", "perplexity", "scaledown"] {
         let server = MockServer::start().await;
         let endpoint = Url::parse(&server.uri()).unwrap();
-        let provider = create_provider(
-            vendor,
-            Some(&endpoint),
-            None,
-            None,
-            &HashMap::new(),
-            Some(ClientSettings {
-                pool_max_idle_per_host: 0,
-                ..ClientSettings::default()
-            }),
-        )
-        .unwrap();
+        let provider = test_provider(vendor, &endpoint);
         let mut catalog = ModelCatalog::empty();
         let mut model = spec("upstream-model", vendor);
         // Catalogs can describe decision models with a chat format and flavor.
@@ -280,8 +285,7 @@ async fn existing_openai_paths_remain_available() {
         let server = MockServer::start().await;
         // Keep the existing chat base path, including a proxy prefix.
         let endpoint = Url::parse(&format!("{}/proxy/v1", server.uri())).unwrap();
-        let provider =
-            create_provider(vendor, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let provider = test_provider(vendor, &endpoint);
         for (format, suffix) in [
             (ProviderFormat::ChatCompletions, "chat/completions"),
             (ProviderFormat::Responses, "responses"),
@@ -332,8 +336,7 @@ async fn native_extensions_are_preserved_without_inventing_system_one_answers() 
     ] {
         let server = MockServer::start().await;
         let endpoint = Url::parse(&server.uri()).unwrap();
-        let provider =
-            create_provider(vendor, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let provider = test_provider(vendor, &endpoint);
         Mock::given(method("POST"))
             .and(path("/v1/decisions"))
             .respond_with(
@@ -471,8 +474,7 @@ async fn native_system_one_routes_preserve_bodies_and_responses() {
                 format!("/proxy{provider_prefix}{version}")
             };
             let endpoint = Url::parse(&format!("{}{endpoint_path}", server.uri())).unwrap();
-            let provider =
-                create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+            let provider = test_provider(alias, &endpoint);
             assert_eq!(provider.id(), alias);
             assert_eq!(provider.provider_formats(), [ProviderFormat::TypeSafe]);
             let mut catalog = ModelCatalog::empty();
@@ -578,8 +580,7 @@ async fn preserves_upstream_errors_and_rejects_chat_and_streaming() {
             api_path.strip_suffix("/v1/systemone").unwrap()
         };
         let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
-        let provider =
-            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let provider = test_provider(alias, &endpoint);
         let auth = api_key_auth("vendor-test-key");
         let spec = spec(model, alias);
         let headers = ClientHeaders::default();
@@ -713,8 +714,7 @@ async fn transports_preserve_vendor_question_and_answer_extensions() {
     ] {
         let server = MockServer::start().await;
         let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
-        let provider =
-            create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+        let provider = test_provider(alias, &endpoint);
         let payload = format!(
             "{{\"model\":\"native-model\",\"state\":\"Alex has 3 items.\",\"questions\":{{\"value\":{question}}}}}"
         );
@@ -756,8 +756,7 @@ async fn retryable_errors_include_retry_after() {
                 api_path.strip_suffix("/v1/systemone").unwrap()
             };
             let endpoint = Url::parse(&format!("{}{prefix}", server.uri())).unwrap();
-            let provider =
-                create_provider(alias, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
+            let provider = test_provider(alias, &endpoint);
             Mock::given(method("POST"))
                 .and(path(api_path))
                 .respond_with(
