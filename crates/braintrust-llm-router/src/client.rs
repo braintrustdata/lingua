@@ -849,6 +849,27 @@ mod tests {
         )));
     }
 
+    fn is_connection_refused(error: &reqwest_middleware::Error) -> bool {
+        fn refused(source: &(dyn StdError + 'static)) -> bool {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == ErrorKind::ConnectionRefused)
+        }
+        match error {
+            reqwest_middleware::Error::Reqwest(error) => {
+                let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+                while let Some(current) = source {
+                    if refused(current) {
+                        return true;
+                    }
+                    source = current.source();
+                }
+                false
+            }
+            reqwest_middleware::Error::Middleware(error) => error.chain().any(refused),
+        }
+    }
+
     #[tokio::test]
     #[serial]
     async fn pinned_clients_connect_to_the_latest_supplied_addresses() {
@@ -860,30 +881,29 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let port = server.address().port();
-        let url = format!("http://pinned.test:{port}/pinned");
-
-        // TEST-NET-1 is unroutable, so a connection pinned there cannot succeed.
-        let unreachable = format!("192.0.2.1:{port}");
-        let first = build_middleware_client(&pinned_settings("pinned.test", &[&unreachable]))
+        // Without a port in the URL, connections use the pinned address's port, so
+        // both pins can stay on localhost.
+        let url = "http://pinned.test/pinned";
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free local port")
+            .to_string();
+        let first = build_middleware_client(&pinned_settings("pinned.test", &[&closed]))
             .expect("first client");
         let error = first
-            .get(&url)
+            .get(url)
             .send()
             .await
-            .expect_err("pinned to an unroutable address");
-        assert!(
-            format!("{error:?}").contains("tcp connect error"),
-            "unexpected error: {error:?}"
-        );
+            .expect_err("pinned to a closed port");
+        assert!(is_connection_refused(&error), "unexpected error: {error:?}");
 
-        let reachable = format!("127.0.0.1:{port}");
+        let reachable = server.address().to_string();
         let second = build_middleware_client(&pinned_settings("pinned.test", &[&reachable]))
             .expect("second client");
         assert_eq!(cached_clients_pinning("pinned.test"), 1);
         for client in [&second, &first] {
             let response = client
-                .get(&url)
+                .get(url)
                 .send()
                 .await
                 .expect("pinned to the mock server");
