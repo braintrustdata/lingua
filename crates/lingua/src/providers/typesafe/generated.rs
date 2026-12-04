@@ -45,7 +45,8 @@ pub enum Answer {
     Choice {
         ///The name of the choice with the highest probability among the question's criteria.
         choice: ::std::string::String,
-        confidence: f64,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        confidence: ::std::option::Option<f64>,
         ///Probability of each choice in criteria, keyed by choice name, from 0 to 1. Shows how likely the alternatives are; values sum to approximately 1.
         probabilities: ::indexmap::IndexMap<::std::string::String, f64>,
     },
@@ -54,7 +55,8 @@ pub enum Answer {
     ///An expected score with its rubric, confidence, and score-level probabilities.
     #[serde(rename = "score")]
     Score {
-        confidence: f64,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        confidence: ::std::option::Option<f64>,
         ///The requested criteria mapped to their score levels, so you can interpret the score.
         legend: ::indexmap::IndexMap<::std::string::String, super::TypeSafeEntry>,
         ///Probability of each score level, from 0 to 1, using the same keys as legend. Shows how likely the alternatives are; values sum to approximately 1.
@@ -72,6 +74,8 @@ pub enum Answer {
         ///Confidence for the given box, from 0 to 1, with 1 being more confident. Null when the model does not provide confidence.
         confidence: ::std::option::Option<f64>,
     },
+    #[serde(rename = "refusal")]
+    Refusal,
 }
 impl ::std::convert::From<&Self> for Answer {
     fn from(value: &Answer) -> Self {

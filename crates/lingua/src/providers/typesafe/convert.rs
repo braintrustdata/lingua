@@ -757,7 +757,7 @@ fn universal_message(
 }
 
 /// The key System One uses for the question at `index`.
-fn question_key(question: &DecisionQuestion, index: usize) -> Cow<'_, str> {
+pub(super) fn question_key(question: &DecisionQuestion, index: usize) -> Cow<'_, str> {
     match &question.name {
         Some(name) => Cow::Borrowed(name),
         None => Cow::Owned(index.to_string()),
@@ -955,14 +955,12 @@ fn score_criterion(level: DecisionScoreLevel) -> TypeSafeEntry {
 }
 
 /// Convert a TypeSafe System One response to universal answers, in the order of
-/// `questions`, the questions of the request it answers.
+/// `questions`, the supported questions of the request it answers. Answers not
+/// selected by this projection are omitted.
 pub fn system_one_response_to_universal(
     response: SystemOneResponse,
     questions: &[DecisionQuestion],
 ) -> Result<UniversalDecisionResponse, ConvertError> {
-    if response.answers.len() > questions.len() {
-        return Err(invalid("TypeSafe must return one answer per question"));
-    }
     let mut answers = Vec::with_capacity(questions.len());
     for (index, question) in questions.iter().enumerate() {
         let key = question_key(question, index);
@@ -994,6 +992,12 @@ fn convert_answer(
     answer: &Answer,
 ) -> Result<DecisionResult, ConvertError> {
     match (kind, answer) {
+        (
+            DecisionQuestionKind::Predicate
+            | DecisionQuestionKind::Choice { .. }
+            | DecisionQuestionKind::Score { .. },
+            Answer::Refusal,
+        ) => Ok(DecisionResult::Refusal),
         (DecisionQuestionKind::Predicate, Answer::Noul { noul }) => {
             Ok(DecisionResult::Predicate { probability: *noul })
         }
@@ -1021,7 +1025,7 @@ fn convert_answer(
                 })?;
             Ok(DecisionResult::Choice {
                 choice: selected,
-                confidence: Some(*confidence),
+                confidence: *confidence,
                 probabilities: choices
                     .iter()
                     .map(|candidate| {
@@ -1053,7 +1057,7 @@ fn convert_answer(
             }
             Ok(DecisionResult::Score {
                 score: *score,
-                confidence: Some(*confidence),
+                confidence: *confidence,
                 probabilities: (0u32..)
                     .zip(levels)
                     .map(|(level, score_level)| {
@@ -1066,7 +1070,15 @@ fn convert_answer(
                     .collect::<Result<_, ConvertError>>()?,
             })
         }
-        (_, answer) => Err(invalid(format!(
+        (
+            DecisionQuestionKind::Predicate
+            | DecisionQuestionKind::Choice { .. }
+            | DecisionQuestionKind::Score { .. },
+            answer @ (Answer::Noul { .. }
+            | Answer::Choice { .. }
+            | Answer::Score { .. }
+            | Answer::Box { .. }),
+        ) => Err(invalid(format!(
             "TypeSafe returned a {} answer for {} question \"{key}\"",
             answer_type_name(answer),
             question_kind_name(kind)
@@ -1091,6 +1103,7 @@ fn answer_type_name(answer: &Answer) -> &'static str {
         Answer::Choice { .. } => "choice",
         Answer::Score { .. } => "score",
         Answer::Box { .. } => "box",
+        Answer::Refusal => "refusal",
     }
 }
 

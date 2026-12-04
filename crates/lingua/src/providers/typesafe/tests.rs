@@ -826,3 +826,139 @@ fn reports_unsupported_questions_without_losing_supported_neighbors() {
         assert!(!skipped.reason.is_empty());
     }
 }
+
+#[test]
+fn standardizes_system_one_refusals() {
+    let extracted = TypeSafeAdapter
+        .request_questions(json!({"questions":{
+            "p":{"type":"noul","instructions":"Predicate?"},
+            "c":{"type":"choice","instructions":"Choice?","criteria":{"a":null,"b":null}},
+            "s":{"type":"score","instructions":"Score?","criteria":["low","high"]}
+        }}))
+        .unwrap();
+    let payload = json!({
+        "model":"parallel", "usage":{"input_tokens":3,"output_tokens":0},
+        "answers":{"p":{"type":"refusal"},"c":{"type":"refusal"},"s":{"type":"refusal"}}
+    });
+    TypeSafeAdapter.validate_response(payload.clone()).unwrap();
+    let response = TypeSafeAdapter
+        .response_to_universal(payload, &extracted.questions)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(response.answers).unwrap(),
+        json!([
+            {"name":"p","type":"refusal"},{"name":"c","type":"refusal"},{"name":"s","type":"refusal"}
+        ])
+    );
+}
+
+#[test]
+fn standardizes_system_one_answers_without_confidence() {
+    let extracted = TypeSafeAdapter
+        .request_questions(json!({"questions":{
+            "c":{"type":"choice","instructions":"Choice?","criteria":{"a":null,"b":null}},
+            "s":{"type":"score","instructions":"Score?","criteria":["low","high"]}
+        }}))
+        .unwrap();
+    for score in [
+        json!({"type":"score","score":0.75,"legend":{"0":"low","1":"high"},"probabilities":{"0":0.25,"1":0.75}}),
+        json!({"type":"score","score":0.75,"confidence":null,"legend":{"0":"low","1":"high"},"probabilities":{"0":0.25,"1":0.75}}),
+    ] {
+        let payload = json!({
+            "model":"parallel", "usage":{"input_tokens":2,"output_tokens":2},
+            "answers":{
+                "c":{"type":"choice","choice":"a","probabilities":{"a":0.75,"b":0.25}},
+                "s":score
+            }
+        });
+        TypeSafeAdapter.validate_response(payload.clone()).unwrap();
+        let response = TypeSafeAdapter
+            .response_to_universal(payload, &extracted.questions)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(response.answers).unwrap(),
+            json!([
+                {"type":"choice","name":"c","choice":"a","probabilities":[{"value":"a","probability":0.75},{"value":"b","probability":0.25}]},
+                {"type":"score","name":"s","score":0.75,"probabilities":[{"level":0,"label":"low","probability":0.25},{"level":1,"label":"high","probability":0.75}]}
+            ])
+        );
+    }
+}
+
+#[test]
+fn standardizes_supported_answers_next_to_skipped_vendor_answers() {
+    for question_type in ["locate", "spans", "number", "text", "datetime", "box"] {
+        let extracted = TypeSafeAdapter
+            .request_questions(json!({"questions":{
+                "skipped":{"type":question_type,"instructions":"Unsupported?"},
+                "supported":{"type":"noul","instructions":"Supported?"}
+            }}))
+            .unwrap();
+        assert_eq!(extracted.skipped.len(), 1);
+        let payload = json!({
+            "model":"perplexity", "usage":{"input_tokens":1,"output_tokens":1},
+            "answers":{
+                "skipped":{"type":question_type,"spans":[]},
+                "supported":{"type":"noul","noul":0.8}
+            }
+        });
+        TypeSafeAdapter.validate_response(payload.clone()).unwrap();
+        let response = TypeSafeAdapter
+            .response_to_universal(payload, &extracted.questions)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(response.answers).unwrap(),
+            json!([
+                {"name":"supported","type":"predicate","probability":0.8}
+            ])
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_supported_answers_with_vendor_answers_present() {
+    let extracted = TypeSafeAdapter
+        .request_questions(json!({"questions":{
+            "supported":{"type":"choice","instructions":"Choice?","criteria":{"a":null,"b":null}},
+            "skipped":{"type":"locate","instructions":"Find it."}
+        }}))
+        .unwrap();
+    for answer in [
+        json!({"type":"noul","noul":0.5}),
+        json!({"type":"locate","spans":[]}),
+        json!({"type":"choice","choice":"a","probabilities":{"a":1.2,"b":-0.2}}),
+        json!({"type":"choice","choice":"a","confidence":1.2,"probabilities":{"a":1,"b":0}}),
+        json!({"type":"choice","choice":"a","confidence":"invalid","probabilities":{"a":1,"b":0}}),
+        json!({"type":"choice","choice":"a","probabilities":{"a":1}}),
+    ] {
+        let error = TypeSafeAdapter
+            .response_to_universal(
+                json!({
+                    "model":"vendor", "usage":{"input_tokens":1,"output_tokens":1},
+                    "answers":{"supported":answer,"skipped":{"type":"locate","spans":[]}}
+                }),
+                &extracted.questions,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TransformError::ToUniversalFailed(_) | TransformError::DeserializationFailed(_)
+            ),
+            "{error}"
+        );
+    }
+    let missing = TypeSafeAdapter
+        .response_to_universal(
+            json!({
+                "model":"vendor", "usage":{"input_tokens":1,"output_tokens":1},
+                "answers":{"skipped":{"type":"locate","spans":[]}}
+            }),
+            &extracted.questions,
+        )
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("answers.supported"),
+        "{missing}"
+    );
+}

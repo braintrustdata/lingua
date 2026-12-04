@@ -5,8 +5,8 @@ System One requests convert to and from universal decisions. System One response
 convert to universal answers using the questions from the request.
 */
 
-use super::convert::{question_without_assets, system_one_response_to_universal};
-use super::generated::{Question, SystemOneRequest, SystemOneResponse};
+use super::convert::{question_key, question_without_assets, system_one_response_to_universal};
+use super::generated::{Answer, Question, SystemOneRequest, SystemOneResponse, Usage};
 use crate::capabilities::ProviderFormat;
 use crate::processing::adapters::{
     DecisionAdapter, DecisionRequestQuestions, SkippedDecisionQuestion, parse_payload,
@@ -19,6 +19,16 @@ use crate::universal::{DecisionQuestion, UniversalDecisionRequest, UniversalDeci
 use bytes::Bytes;
 use indexmap::IndexMap;
 use serde::Deserialize;
+use std::collections::HashSet;
+
+/// A typed envelope for vendor responses whose unselected answer variants may
+/// extend the generated System One enum. Supported answers still use `Answer`.
+#[derive(Deserialize)]
+struct ResponseEnvelope {
+    model: String,
+    usage: Usage,
+    answers: IndexMap<String, Value>,
+}
 
 /// Adapter for the TypeSafe System One API.
 pub struct TypeSafeAdapter;
@@ -33,7 +43,24 @@ impl DecisionAdapter for TypeSafeAdapter {
     }
 
     fn validate_response(&self, payload: Value) -> Result<(), TransformError> {
-        parse_payload::<SystemOneResponse>(payload).map(drop)
+        let response: ResponseEnvelope = parse_payload(payload)?;
+        #[derive(Deserialize)]
+        struct AnswerHeader {
+            #[serde(rename = "type")]
+            answer_type: String,
+        }
+        for payload in response.answers.into_values() {
+            let header: AnswerHeader = parse_payload(payload.clone())?;
+            match header.answer_type.as_ref() {
+                "noul" | "choice" | "score" | "refusal" => {
+                    parse_payload::<Answer>(payload)?;
+                }
+                // Unsupported vendor answers remain opaque; their shape is not a
+                // universal contract and their native body passes through unchanged.
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn request_questions(
@@ -94,11 +121,32 @@ impl DecisionAdapter for TypeSafeAdapter {
         payload: Value,
         questions: &[DecisionQuestion],
     ) -> Result<UniversalDecisionResponse, TransformError> {
-        system_one_response_to_universal(parse_payload(payload)?, questions)
-            .map_err(|error| TransformError::ToUniversalFailed(error.to_string()))
-            .and_then(|response| {
-                crate::processing::decisions::validate_decision_response(response, questions)
-            })
+        let response: ResponseEnvelope = parse_payload(payload)?;
+        let keys: HashSet<_> = questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| question_key(question, index))
+            .collect();
+        // `request_questions` may have omitted unsupported questions. Parse only
+        // the answers selected by the caller's question projection.
+        let answers = response
+            .answers
+            .into_iter()
+            .filter(|(key, _)| keys.contains::<str>(key))
+            .map(|(key, payload)| parse_payload::<Answer>(payload).map(|answer| (key, answer)))
+            .collect::<Result<_, _>>()?;
+        system_one_response_to_universal(
+            SystemOneResponse {
+                model: response.model,
+                usage: response.usage,
+                answers,
+            },
+            questions,
+        )
+        .map_err(|error| TransformError::ToUniversalFailed(error.to_string()))
+        .and_then(|response| {
+            crate::processing::decisions::validate_decision_response(response, questions)
+        })
     }
 
     fn response_from_universal(

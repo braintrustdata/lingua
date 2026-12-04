@@ -66,6 +66,33 @@ fn root_schema(spec: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         definitions.insert(name.to_string(), schema.clone());
     }
 
+    // The System One body is shared by vendors that omit confidence and may
+    // decline any question. Model those response extensions in canonical types.
+    for name in ["ChoiceAnswer", "ScoreAnswer"] {
+        let required = definitions
+            .get_mut(name)
+            .and_then(|schema| schema.get_mut("required"))
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| format!("TypeSafe {name} has no required fields"))?;
+        required.retain(|field| field.as_str() != Some("confidence"));
+    }
+    definitions.insert(
+        "RefusalAnswer".into(),
+        serde_json::json!({
+            "title": "RefusalAnswer",
+            "description": "The model declined to answer the question.",
+            "type": "object",
+            "properties": {"type": {"type": "string", "const": "refusal"}},
+            "required": ["type"]
+        }),
+    );
+    definitions
+        .get_mut("Answer")
+        .and_then(|schema| schema.get_mut("oneOf"))
+        .and_then(Value::as_array_mut)
+        .ok_or("TypeSafe Answer schema is not a oneOf")?
+        .push(serde_json::json!({"$ref": "#/components/schemas/RefusalAnswer"}));
+
     for union in UNIONS {
         let variants = definitions
             .get(union)
