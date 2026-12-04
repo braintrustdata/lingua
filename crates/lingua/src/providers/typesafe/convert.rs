@@ -17,7 +17,7 @@ use crate::serde_json;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::message::{
     AssistantContent, AssistantContentPart, Message, TextContentPart, ToolCallArguments,
-    ToolContentPart, ToolResultContentPart, UserContent, UserContentPart,
+    ToolContentPart, UserContent, UserContentPart,
 };
 use crate::universal::{
     DecisionAnswer, DecisionChoice, DecisionChoiceProbability, DecisionInput,
@@ -32,14 +32,12 @@ use std::borrow::Cow;
 
 const TARGET: &str = "TypeSafe System One";
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct MessagesState<'a> {
     messages: Vec<StateMessage<'a>>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StateMessage<'a> {
     role: Cow<'a, str>,
     content: StateContent<'a>,
@@ -295,13 +293,6 @@ fn parse_entry<T: serde::de::DeserializeOwned>(
     })
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum InputState<'a> {
-    Content(StateContent<'a>),
-    Messages(MessagesState<'a>),
-}
-
 /// Resolve System One's string placeholders without changing literal text.
 struct RequestAssets {
     images: IndexMap<String, String>,
@@ -352,32 +343,6 @@ impl RequestAssets {
             return Err(invalid(format!(
                 "TypeSafe asset reference in {location} has no universal image representation"
             )));
-        }
-        Ok(())
-    }
-
-    fn reject_json_references<T: Serialize>(
-        &self,
-        value: &T,
-        location: &str,
-    ) -> Result<(), ConvertError> {
-        let value =
-            serde_json::to_value(value).map_err(|error| ConvertError::JsonSerializationFailed {
-                field: format!("TypeSafe {location}"),
-                error: error.to_string(),
-            })?;
-        // Tool data is opaque JSON inside an already typed message. Walk decoded
-        // values without interpreting provider fields, JSON syntax, or map keys.
-        let mut pending = vec![value];
-        while let Some(value) = pending.pop() {
-            match value {
-                serde_json::Value::String(text) => self.reject_references(&text, location)?,
-                serde_json::Value::Array(items) => pending.extend(items),
-                serde_json::Value::Object(fields) => pending.extend(fields.into_values()),
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_) => {}
-            }
         }
         Ok(())
     }
@@ -614,20 +579,13 @@ impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
             .into_iter()
             .map(|(name, question)| assets.question(name, question))
             .collect::<Result<_, _>>()?;
-        let state: InputState<'_> = parse_entry(
+        // Native JSON is content to evaluate, not an instruction to restore chat
+        // roles from Lingua's outbound transcript serialization.
+        let content: StateContent<'_> = parse_entry(
             &request.state,
-            "state (expected text, text/image parts, or a messages transcript)",
+            "state (expected text or text/image parts; JSON transcripts have no universal equivalent)",
         )?;
-        let input = match state {
-            InputState::Content(content) => DecisionInput::Content(assets.content(content)?),
-            InputState::Messages(state) => DecisionInput::Messages(
-                state
-                    .messages
-                    .into_iter()
-                    .map(|message| universal_message(message, &mut assets))
-                    .collect::<Result<_, _>>()?,
-            ),
-        };
+        let input = DecisionInput::Content(assets.content(content)?);
         for key in assets.images.keys() {
             if !assets.used.contains(key) {
                 return Err(invalid(format!(
@@ -641,117 +599,6 @@ impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
             questions,
             params: Default::default(),
         })
-    }
-}
-
-fn universal_message(
-    message: StateMessage<'_>,
-    assets: &mut RequestAssets,
-) -> Result<Message, ConvertError> {
-    match message.role.as_ref() {
-        "system" => Ok(Message::System {
-            content: assets.content(message.content)?,
-        }),
-        "developer" => Ok(Message::Developer {
-            content: assets.content(message.content)?,
-        }),
-        "user" => Ok(Message::User {
-            content: assets.content(message.content)?,
-        }),
-        "assistant" => {
-            let content = match message.content {
-                StateContent::Text(text) => {
-                    assets.reject_references(&text, "assistant text")?;
-                    AssistantContent::String(text.into_owned())
-                }
-                StateContent::Parts(parts) => {
-                    let mut content = Vec::with_capacity(parts.len());
-                    for part in parts {
-                        let part = match part {
-                            StatePart::Text { text } => {
-                                assets.reject_references(&text, "assistant text")?;
-                                AssistantContentPart::Text(TextContentPart {
-                                    text: text.into_owned(),
-                                    encrypted_content: None,
-                                    cache_control: None,
-                                    provider_options: None,
-                                })
-                            }
-                            StatePart::ToolCall {
-                                tool_call_id,
-                                tool_name,
-                                arguments,
-                            } => {
-                                assets.reject_references(&tool_call_id, "tool call id")?;
-                                assets.reject_references(&tool_name, "tool name")?;
-                                assets.reject_json_references(&arguments, "tool arguments")?;
-                                AssistantContentPart::ToolCall {
-                                    tool_call_id: tool_call_id.into_owned(),
-                                    tool_name: tool_name.into_owned(),
-                                    arguments: match arguments {
-                                        StateArguments::Json(value) => {
-                                            ToolCallArguments::Valid(value.into_owned())
-                                        }
-                                        StateArguments::Text(text) => {
-                                            ToolCallArguments::Invalid(text.into_owned())
-                                        }
-                                    },
-                                    status: None,
-                                    caller: None,
-                                    encrypted_content: None,
-                                    provider_options: None,
-                                    provider_executed: None,
-                                }
-                            }
-                            StatePart::Image { .. } | StatePart::ToolResult { .. } => {
-                                return Err(invalid(
-                                    "TypeSafe assistant image/tool-result parts have no universal equivalent",
-                                ));
-                            }
-                        };
-                        content.push(part);
-                    }
-                    AssistantContent::Array(content)
-                }
-            };
-            Ok(Message::Assistant { content, id: None })
-        }
-        "tool" => {
-            let StateContent::Parts(parts) = message.content else {
-                return Err(invalid("TypeSafe tool messages require tool-result parts"));
-            };
-            let content = parts
-                .into_iter()
-                .map(|part| match part {
-                    StatePart::ToolResult {
-                        tool_call_id,
-                        tool_name,
-                        output,
-                    } => {
-                        assets.reject_references(&tool_call_id, "tool call id")?;
-                        assets.reject_references(&tool_name, "tool name")?;
-                        assets.reject_json_references(&output, "tool output")?;
-                        Ok(ToolContentPart::ToolResult(ToolResultContentPart {
-                            tool_call_id: tool_call_id.into_owned(),
-                            tool_name: tool_name.into_owned(),
-                            output: output.into_owned(),
-                            custom_tool_call: None,
-                            caller: None,
-                            provider_options: None,
-                        }))
-                    }
-                    StatePart::Text { .. }
-                    | StatePart::Image { .. }
-                    | StatePart::ToolCall { .. } => {
-                        Err(invalid("TypeSafe tool messages require tool-result parts"))
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Message::Tool { content })
-        }
-        role => Err(invalid(format!(
-            "TypeSafe transcript role {role:?} has no universal equivalent"
-        ))),
     }
 }
 

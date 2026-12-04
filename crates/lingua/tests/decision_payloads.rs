@@ -78,15 +78,16 @@ fn typesafe_snapshots_are_valid_system_one_payloads() {
         adapter
             .validate_request(payload.clone())
             .unwrap_or_else(|e| panic!("{case} request: {e}"));
-        let request = adapter
-            .request_to_universal(payload)
-            .unwrap_or_else(|e| panic!("{case} request to universal: {e}"));
+        let questions = adapter
+            .request_questions(payload)
+            .unwrap_or_else(|e| panic!("{case} request questions: {e}"));
+        assert!(questions.skipped.is_empty(), "{case}: {questions:?}");
         if dir.join("response.json").exists() {
             adapter
                 .validate_response(read(dir.join("response.json")))
                 .unwrap_or_else(|e| panic!("{case} response: {e}"));
             adapter
-                .response_to_universal(read(dir.join("response.json")), &request.questions)
+                .response_to_universal_projected(read(dir.join("response.json")), &questions)
                 .unwrap_or_else(|e| panic!("{case} response to universal: {e}"));
         }
     }

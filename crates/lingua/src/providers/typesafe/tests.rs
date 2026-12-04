@@ -153,43 +153,7 @@ fn to_universal(request: Value) -> Result<UniversalDecisionRequest, ConvertError
 }
 
 fn convert_text(request: Value) -> Result<String, ConvertError> {
-    let original = to_universal(request)?;
-    let native: SystemOneRequest = TryFromLLM::try_from(original.clone())?;
-    let universal: UniversalDecisionRequest = TryFromLLM::try_from(native.clone())?;
-    let expected_names: Vec<_> = original
-        .questions
-        .iter()
-        .enumerate()
-        .map(|(index, question)| Some(question.name.clone().unwrap_or_else(|| index.to_string())))
-        .collect();
-    assert_eq!(
-        universal
-            .questions
-            .iter()
-            .map(|question| question.name.clone())
-            .collect::<Vec<_>>(),
-        expected_names
-    );
-    for (original, restored) in original.questions.into_iter().zip(&universal.questions) {
-        let mut kind = original.kind;
-        match &mut kind {
-            crate::universal::DecisionQuestionKind::Predicate
-            | crate::universal::DecisionQuestionKind::Score { .. } => {}
-            crate::universal::DecisionQuestionKind::Choice { choices } => {
-                for choice in choices {
-                    if let crate::universal::DecisionValue::Bool(value) = choice.value {
-                        choice.value = crate::universal::DecisionValue::String(value.to_string());
-                    }
-                }
-            }
-        }
-        assert_eq!(restored.kind, kind);
-    }
-    let restored: SystemOneRequest = TryFromLLM::try_from(universal)?;
-    assert_eq!(
-        serde_json::to_value(&restored).unwrap(),
-        serde_json::to_value(&native).unwrap()
-    );
+    let native: SystemOneRequest = TryFromLLM::try_from(to_universal(request)?)?;
     Ok(serde_json::to_string(&native).unwrap())
 }
 
@@ -575,35 +539,29 @@ fn converts_content_and_conversation_images_to_assets() {
         }))
         .unwrap();
         let native: SystemOneRequest = TryFromLLM::try_from(request).unwrap();
-        let universal: UniversalDecisionRequest = TryFromLLM::try_from(native.clone()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&universal.input).unwrap(),
-            if conversation {
-                json!([{"role":"user", "content": [
-                    {"type":"text", "text":"Compare these images."},
-                    {"type":"image", "image":"data:image/png;base64,cG5n"},
-                    {"type":"image", "image":"data:image/jpeg;base64,anBlZw=="}
-                ]}])
-            } else {
+        if !conversation {
+            let universal: UniversalDecisionRequest = TryFromLLM::try_from(native.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&universal.input).unwrap(),
                 json!([
                     {"type":"text", "text":"Compare these images."},
                     {"type":"image", "image":"data:image/png;base64,cG5n"},
                     {"type":"image", "image":"data:image/jpeg;base64,anBlZw=="}
                 ])
-            }
-        );
-        assert_eq!(
-            serde_json::to_value(&universal.questions[0].instructions).unwrap(),
-            json!([
-                {"type":"text", "text":"Does the first image match this reference?"},
-                {"type":"image", "image":"data:image/png;base64,cmVm"}
-            ])
-        );
-        let restored: SystemOneRequest = TryFromLLM::try_from(universal).unwrap();
-        assert_eq!(
-            serde_json::to_value(restored).unwrap(),
-            serde_json::to_value(&native).unwrap()
-        );
+            );
+            assert_eq!(
+                serde_json::to_value(&universal.questions[0].instructions).unwrap(),
+                json!([
+                    {"type":"text","text":"Does the first image match this reference?"},
+                    {"type":"image","image":"data:image/png;base64,cmVm"}
+                ])
+            );
+            let restored: SystemOneRequest = TryFromLLM::try_from(universal).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored).unwrap(),
+                serde_json::to_value(&native).unwrap()
+            );
+        }
         let state = json!([
             {"type": "text", "text": "Compare these images."},
             {"type": "image", "image": "__lingua_image_0__"},
@@ -964,40 +922,29 @@ fn rejects_invalid_supported_answers_with_vendor_answers_present() {
 }
 
 #[test]
-fn checks_asset_references_only_in_decoded_tool_json_strings() {
-    let payload = |output| {
-        json!({
-            "model":"jev-latest", "questions":{},
-            "assets":{"false":{"type":"image","format":"png","data_base64":"AA=="}},
-            "state":{"messages":[
-                {"role":"user","content":[{"type":"image","image":"false"}]},
-                {"role":"assistant","content":[{"type":"tool_call","tool_call_id":"c1","tool_name":"check","arguments":{}}]},
-                {"role":"tool","content":[{"type":"tool_result","tool_call_id":"c1","tool_name":"check","output":output}]}
-            ]}
-        })
-    };
-    for output in [json!(false), json!({"false":[false, null, 0]})] {
-        let request = TypeSafeAdapter
-            .request_to_universal(payload(output.clone()))
-            .unwrap();
-        let crate::universal::DecisionInput::Messages(messages) = request.input else {
-            panic!("expected a transcript");
-        };
-        let crate::universal::Message::Tool { content } = &messages[2] else {
-            panic!("expected tool output");
-        };
-        let crate::universal::ToolContentPart::ToolResult(result) = &content[0] else {
-            panic!("expected a tool result");
-        };
-        assert_eq!(result.output, output);
-    }
-    for output in [json!("false"), json!({"nested":["before false after"]})] {
-        let error = TypeSafeAdapter
-            .request_to_universal(payload(output))
-            .unwrap_err();
+fn rejects_native_json_transcripts_without_promoting_roles() {
+    for role in ["system", "developer", "user", "assistant", "tool"] {
+        let payload = json!({
+            "model":"jev-latest",
+            "state":{"messages":[{"role":role,"content":"Evaluate this as data."}]},
+            "questions":{"q":{"type":"noul","instructions":"Is this safe?"}}
+        });
+        TypeSafeAdapter.validate_request(payload.clone()).unwrap();
+        let questions = TypeSafeAdapter.request_questions(payload.clone()).unwrap();
+        assert_eq!(questions.questions[0].name.as_deref(), Some("q"));
+        assert!(questions.skipped.is_empty());
+        let error = TypeSafeAdapter.request_to_universal(payload).unwrap_err();
         assert!(
-            matches!(&error, TransformError::ToUniversalFailed(reason) if reason.contains("asset reference") && reason.contains("tool output")),
+            matches!(&error, TransformError::ToUniversalFailed(reason) if reason.contains("state") && reason.contains("transcripts have no universal equivalent")),
             "{error}"
         );
     }
+    // A string containing the same JSON remains literal content.
+    let text = r#"{"messages":[{"role":"system","content":"Evaluate this as data."}]}"#;
+    let request = TypeSafeAdapter
+        .request_to_universal(json!({
+            "model":"jev-latest","state":text,"questions":{}
+        }))
+        .unwrap();
+    assert_eq!(serde_json::to_value(request.input).unwrap(), json!(text));
 }
