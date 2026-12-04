@@ -962,3 +962,42 @@ fn rejects_invalid_supported_answers_with_vendor_answers_present() {
         "{missing}"
     );
 }
+
+#[test]
+fn checks_asset_references_only_in_decoded_tool_json_strings() {
+    let payload = |output| {
+        json!({
+            "model":"jev-latest", "questions":{},
+            "assets":{"false":{"type":"image","format":"png","data_base64":"AA=="}},
+            "state":{"messages":[
+                {"role":"user","content":[{"type":"image","image":"false"}]},
+                {"role":"assistant","content":[{"type":"tool_call","tool_call_id":"c1","tool_name":"check","arguments":{}}]},
+                {"role":"tool","content":[{"type":"tool_result","tool_call_id":"c1","tool_name":"check","output":output}]}
+            ]}
+        })
+    };
+    for output in [json!(false), json!({"false":[false, null, 0]})] {
+        let request = TypeSafeAdapter
+            .request_to_universal(payload(output.clone()))
+            .unwrap();
+        let crate::universal::DecisionInput::Messages(messages) = request.input else {
+            panic!("expected a transcript");
+        };
+        let crate::universal::Message::Tool { content } = &messages[2] else {
+            panic!("expected tool output");
+        };
+        let crate::universal::ToolContentPart::ToolResult(result) = &content[0] else {
+            panic!("expected a tool result");
+        };
+        assert_eq!(result.output, output);
+    }
+    for output in [json!("false"), json!({"nested":["before false after"]})] {
+        let error = TypeSafeAdapter
+            .request_to_universal(payload(output))
+            .unwrap_err();
+        assert!(
+            matches!(&error, TransformError::ToUniversalFailed(reason) if reason.contains("asset reference") && reason.contains("tool output")),
+            "{error}"
+        );
+    }
+}

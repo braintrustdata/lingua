@@ -176,6 +176,14 @@ pub fn transform_decision_request(
             response_context: DecisionResponseContext::PassThrough { format: source },
         });
     }
+    // Cross-format routing also needs to serialize the response in the source
+    // format. TypeSafe can recover request metadata but has no response serializer.
+    if source == ProviderFormat::TypeSafe {
+        return Err(TransformError::ValidationFailed {
+            target,
+            reason: "TypeSafe cross-format decision requests are unsupported because TypeSafe response serialization is not implemented".into(),
+        });
+    }
     let request = source_adapter.request_to_universal(payload)?;
     let questions = request.questions.clone();
     Ok(DecisionRequestTransform {
@@ -295,6 +303,50 @@ mod tests {
             ),
             Err(TransformError::DeserializationFailed(_))
         ));
+    }
+
+    #[cfg(feature = "typesafe")]
+    #[test]
+    fn rejects_typesafe_cross_format_routes_before_upstream_request() {
+        let body = Bytes::from_static(br#"{"model":"jev-latest","state":"x","questions":{"q":{"type":"noul","instructions":"?"}}}"#);
+        let adapter = source_adapter(ProviderFormat::TypeSafe).unwrap();
+        let extracted = adapter
+            .request_questions(parse_json_value(&body).unwrap())
+            .unwrap();
+        assert_eq!(extracted.questions[0].name.as_deref(), Some("q"));
+        assert!(extracted.skipped.is_empty());
+        adapter
+            .request_to_universal(parse_json_value(&body).unwrap())
+            .unwrap();
+        let error = transform_decision_request(
+            body.clone(),
+            ProviderFormat::TypeSafe,
+            ProviderFormat::Decisions,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, TransformError::ValidationFailed { target: ProviderFormat::Decisions, reason } if reason.contains("TypeSafe") && reason.contains("response")),
+            "{error}"
+        );
+        assert!(error.is_client_error());
+        let passthrough = transform_decision_request(
+            body.clone(),
+            ProviderFormat::TypeSafe,
+            ProviderFormat::TypeSafe,
+        )
+        .unwrap();
+        assert_eq!(passthrough.payload, body);
+        assert!(matches!(
+            passthrough.response_context,
+            DecisionResponseContext::PassThrough {
+                format: ProviderFormat::TypeSafe
+            }
+        ));
+        let response = Bytes::from_static(br#"{"model":"jev-latest","answers":{"q":{"type":"refusal"}},"usage":{"input_tokens":1,"output_tokens":0}}"#);
+        assert_eq!(
+            transform_decision_response(response.clone(), &passthrough.response_context).unwrap(),
+            response
+        );
     }
 
     #[test]

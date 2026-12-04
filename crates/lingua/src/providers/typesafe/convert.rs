@@ -361,23 +361,22 @@ impl RequestAssets {
         value: &T,
         location: &str,
     ) -> Result<(), ConvertError> {
-        let json = serde_json::to_string(value).map_err(|error| {
-            ConvertError::JsonSerializationFailed {
+        let value =
+            serde_json::to_value(value).map_err(|error| ConvertError::JsonSerializationFailed {
                 field: format!("TypeSafe {location}"),
                 error: error.to_string(),
-            }
-        })?;
-        for key in self.images.keys() {
-            let encoded = serde_json::to_string(key).map_err(|error| {
-                ConvertError::JsonSerializationFailed {
-                    field: "TypeSafe asset placeholder".into(),
-                    error: error.to_string(),
-                }
             })?;
-            if json.contains(&encoded[1..encoded.len() - 1]) {
-                return Err(invalid(format!(
-                    "TypeSafe asset reference in {location} has no universal image representation"
-                )));
+        // Tool data is opaque JSON inside an already typed message. Walk decoded
+        // values without interpreting provider fields, JSON syntax, or map keys.
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            match value {
+                serde_json::Value::String(text) => self.reject_references(&text, location)?,
+                serde_json::Value::Array(items) => pending.extend(items),
+                serde_json::Value::Object(fields) => pending.extend(fields.into_values()),
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_) => {}
             }
         }
         Ok(())
