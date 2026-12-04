@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -10,7 +10,7 @@ use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
 use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
-use crate::providers::{ClientHeaders, v1_api_url};
+use crate::providers::{ClientHeaders, parse_retry_after, v1_api_url};
 use crate::streaming::RawResponseStream;
 
 #[derive(Debug, Clone)]
@@ -124,7 +124,7 @@ impl crate::providers::Provider for AzureFoundryProvider {
             return Err(Error::Provider {
                 provider: "azure_foundry".to_string(),
                 source: anyhow::anyhow!("HTTP {status}: {text}"),
-                retry_after: None,
+                retry_after: parse_retry_after(status, &headers, SystemTime::now()),
                 http: Some(UpstreamHttpError::new(status.as_u16(), headers, text)),
             });
         }

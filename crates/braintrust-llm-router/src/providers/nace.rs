@@ -3,32 +3,19 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::ProviderFormat;
-use reqwest::header::{HeaderValue, RETRY_AFTER};
-use reqwest::{StatusCode, Url};
+use reqwest::Url;
+use reqwest::header::HeaderValue;
 use reqwest_middleware::ClientWithMiddleware;
 
 use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
 use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
-use crate::providers::{ClientHeaders, v1_api_url};
+use crate::providers::{ClientHeaders, parse_retry_after, v1_api_url};
 use crate::streaming::RawResponseStream;
 
 const NACE_CLIENT: HeaderValue =
     HeaderValue::from_static(concat!("braintrust/", env!("CARGO_PKG_VERSION")));
-
-fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
-    let value = value.trim();
-    if value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return value.parse::<u64>().ok().map(Duration::from_secs);
-    }
-    let retry_at = httpdate::parse_http_date(value).ok()?;
-    Some(match retry_at.duration_since(now) {
-        Ok(delay) => delay,
-        // An elapsed HTTP date permits an immediate retry.
-        Err(_) => Duration::ZERO,
-    })
-}
 
 #[derive(Debug, Clone)]
 pub struct NaceConfig {
@@ -96,14 +83,7 @@ impl NaceProvider {
         }
         let status = response.status();
         let headers = response.headers().clone();
-        let retry_after = if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            headers
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| parse_retry_after(value, SystemTime::now()))
-        } else {
-            None
-        };
+        let retry_after = parse_retry_after(status, &headers, SystemTime::now());
         let text = response
             .text()
             .await
@@ -187,34 +167,5 @@ impl crate::providers::Provider for NaceProvider {
         let response = self.client.get(url).headers(headers).send().await?;
         Self::response_bytes(response).await?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retry_after_accepts_seconds_and_http_dates() {
-        let now = httpdate::parse_http_date("Sun, 15 Nov 2026 12:00:00 GMT").unwrap();
-        for (value, expected) in [
-            ("7", Some(Duration::from_secs(7))),
-            ("0", Some(Duration::ZERO)),
-            (" 7 ", Some(Duration::from_secs(7))),
-            (
-                "Sun, 15 Nov 2026 12:00:07 GMT",
-                Some(Duration::from_secs(7)),
-            ),
-            ("Sun, 15 Nov 2026 12:00:00 GMT", Some(Duration::ZERO)),
-            ("Sun, 15 Nov 2026 11:59:59 GMT", Some(Duration::ZERO)),
-            ("", None),
-            ("invalid", None),
-            ("-1", None),
-            ("+7", None),
-            ("1.5", None),
-            ("18446744073709551616", None),
-        ] {
-            assert_eq!(parse_retry_after(value, now), expected, "{value:?}");
-        }
     }
 }
