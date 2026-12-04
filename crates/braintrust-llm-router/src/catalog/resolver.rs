@@ -86,6 +86,15 @@ impl ModelResolver {
                 return Err(Error::NoProvider(format));
             }
             return Ok((spec, format, listed_providers));
+        } else if spec.retired == Some(true)
+            || spec.providers.as_ref().is_some_and(|providers| {
+                !providers.is_empty()
+                    && providers
+                        .keys()
+                        .all(|provider| spec.is_provider_retired(provider))
+            })
+        {
+            return Err(Error::NoProvider(format));
         } else if lingua::is_vertex_model(model) {
             "vertex".to_string()
         } else if is_gemini_api_model(model) {
@@ -152,6 +161,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -427,6 +437,50 @@ mod tests {
             Err(Error::NoProvider(ProviderFormat::ChatCompletions))
         ));
         assert_eq!(resolver.resolve("legacy").unwrap().2, ["openai"]);
+    }
+
+    #[test]
+    fn resolve_does_not_infer_a_default_for_retired_models_with_no_available_providers() {
+        let catalog = ModelCatalog::from_json_str(
+            r#"{
+                "model-retired": {
+                    "format": "openai", "flavor": "chat",
+                    "available_providers": [], "retired": true
+                },
+                "providers-retired": {
+                    "format": "openai", "flavor": "chat",
+                    "available_providers": [],
+                    "providers": {
+                        "openrouter": {"retired": true},
+                        "azure": {"retirement_date": "2000-01-01"}
+                    }
+                },
+                "empty-provider-history": {
+                    "format": "openai", "flavor": "chat",
+                    "available_providers": [], "retired": false, "providers": {}
+                },
+                "mixed-provider-history": {
+                    "format": "openai", "flavor": "chat",
+                    "available_providers": [],
+                    "providers": {
+                        "openrouter": {"retired": true},
+                        "azure": {"retired": false}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let resolver = ModelResolver::new(Arc::new(catalog));
+
+        for model in ["model-retired", "providers-retired"] {
+            assert!(matches!(
+                resolver.resolve(model),
+                Err(Error::NoProvider(ProviderFormat::ChatCompletions))
+            ));
+        }
+        for model in ["empty-provider-history", "mixed-provider-history"] {
+            assert_eq!(resolver.resolve(model).unwrap().2, ["openai"]);
+        }
     }
 
     #[test]

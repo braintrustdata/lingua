@@ -1,0 +1,29 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 17 times 23?"
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "17 × 23 = **391**\n\nHere's one way to see it:\n- 17 × 20 = 340\n- 17 × 3 = 51\n- 340 + 51 = 391"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "What should I do next?"
+    }
+  ],
+  "thinking": {
+    "type": "between_tools"
+  },
+  "output_config": {
+    "effort": "low"
+  }
+}

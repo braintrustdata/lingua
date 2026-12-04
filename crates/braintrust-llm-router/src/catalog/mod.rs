@@ -431,6 +431,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                retired: None,
                 providers: None,
             },
         );
@@ -507,6 +508,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: vec!["custom-provider".to_string()],
+                retired: None,
                 providers: None,
             },
         );

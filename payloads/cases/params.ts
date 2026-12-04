@@ -115,6 +115,12 @@ const gemini4ReasoningBudgetRequest = {
   reasoning_budget: number;
 };
 
+const sonnet55BetweenToolsThinking: NonNullable<
+  AnthropicMessageCreateParams["thinking"]
+> = {
+  type: "between_tools",
+};
+
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
@@ -705,6 +711,55 @@ export const paramsCases: TestCaseCollection = {
     },
     google: null,
     bedrock: null,
+  },
+
+  // Capture a text-only response when Sonnet 5.5 has no tools to call.
+  anthropicSonnet55BetweenToolsLowEffortParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-sonnet-5-5",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+      thinking: sonnet55BetweenToolsThinking,
+      output_config: { effort: "low" },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["anthropic"],
+  },
+
+  // Capture a tool call and follow-up with between-tools thinking at high effort.
+  anthropicSonnet55BetweenToolsHighEffortParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: {
+      model: "claude-sonnet-5-5",
+      max_tokens: 4096,
+      messages: [
+        {
+          role: "user",
+          content: "Call get_weather for Tokyo, then report the temperature.",
+        },
+      ],
+      thinking: sonnet55BetweenToolsThinking,
+      output_config: { effort: "high" },
+      tools: [
+        {
+          name: "get_weather",
+          description: "Get the temperature for a location.",
+          input_schema: {
+            type: "object",
+            properties: { location: { type: "string" } },
+            required: ["location"],
+          },
+        },
+      ],
+      tool_choice: { type: "auto" },
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["anthropic"],
   },
 
   anthropicSonnet5AdaptiveThinkingDisplaySummarizedParam: {

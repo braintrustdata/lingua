@@ -7,6 +7,7 @@ use base64::Engine as _;
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use reqwest::Response;
+use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use lingua::ProviderFormat;
@@ -128,6 +129,18 @@ struct SessionTransformStream {
     done: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum ResponsesErrorEvent {
+    #[serde(rename = "error")]
+    Error {
+        #[serde(rename = "sequence_number")]
+        _sequence_number: u64,
+        #[serde(rename = "error")]
+        _error: serde::de::IgnoredAny,
+    },
+}
+
 impl Stream for SessionTransformStream {
     type Item = Result<StreamChunk>;
 
@@ -176,6 +189,15 @@ impl Stream for SessionTransformStream {
                             continue;
                         }
                         Err(lingua::TransformError::UnableToDetectStreamFormat) => {
+                            if this.session.target_format() == ProviderFormat::ChatCompletions
+                                && serde_json::from_slice::<ResponsesErrorEvent>(&data).is_ok()
+                            {
+                                this.done = true;
+                                return Poll::Ready(Some(Err(Error::ResponsesStreamError {
+                                    data,
+                                })));
+                            }
+
                             #[cfg(feature = "tracing")]
                             log_stream_transform_detection_failure(
                                 &data,
@@ -563,6 +585,35 @@ mod tests {
         assert!(String::from_utf8_lossy(&event).contains("test"));
         buffer = rest;
         assert!(!buffer.is_empty());
+    }
+
+    // A provider error terminates conversion without discarding earlier output.
+    #[test]
+    fn responses_error_event_terminates_chat_completions_stream() {
+        let delta = Bytes::from_static(
+            br#"{"type":"response.output_text.delta","sequence_number":0,"output_index":0,"content_index":0,"delta":"partial"}"#,
+        );
+        let error = Bytes::from_static(
+            br#"{"type":"error","sequence_number":1,"error":{"code":"flex_unavailable","message":"The stream failed.","headers":{"retry-after":"300"}}}"#,
+        );
+        let raw = Box::pin(futures::stream::iter([
+            Ok(StreamChunk::data(delta.clone())),
+            Ok(StreamChunk::with_event(error.clone(), "error".to_string())),
+            Ok(StreamChunk::data(delta)),
+        ]));
+        let mut stream =
+            transform_provider_stream(raw, ProviderFormat::ChatCompletions, None, None, None);
+
+        futures::executor::block_on(async {
+            let first = stream.next().await.unwrap().unwrap();
+            let chunk: serde_json::Value = serde_json::from_slice(&first.data).unwrap();
+            assert_eq!(chunk["choices"][0]["delta"]["content"], "partial");
+            assert!(matches!(
+                stream.next().await,
+                Some(Err(Error::ResponsesStreamError { data })) if data == error
+            ));
+            assert!(stream.next().await.is_none());
+        });
     }
 
     #[test]

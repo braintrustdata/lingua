@@ -12,6 +12,9 @@ static OPUS_4_7_OR_LATER_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid Opus 4.7+ / Sonnet 5+ / Fable model regex")
 });
+static SONNET_5_5_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[./:@])claude-sonnet-5[-.]5($|[-/:@])").expect("valid Sonnet 5.5 model regex")
+});
 static OPUS_5_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[./:@])claude-opus-5($|[-./:@])").expect("valid Opus 5 model regex")
 });
@@ -56,6 +59,10 @@ fn part_supports_output_config_effort(model_part: &str) -> bool {
 pub fn supports_adaptive_thinking(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     is_opus_4_7_or_later(&lower)
+}
+
+pub(crate) fn supports_between_tools(model: &str) -> bool {
+    SONNET_5_5_RE.is_match(&model.to_ascii_lowercase())
 }
 
 /// Check if a model accepts `thinking: {type: "disabled"}`.
