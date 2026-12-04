@@ -1125,7 +1125,10 @@ fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String
     // Add serde skip_serializing_if for Optional fields
     processed = add_serde_skip_if_none(&processed);
 
-    processed
+    processed.replace(
+        "pub enum MessageContent {",
+        "#[serde(from = \"crate::import_parse::ListOr<InputContentBlock, String>\")]\npub enum MessageContent {",
+    )
 }
 
 fn add_anthropic_tool_search_tool_variants(processed: &str) -> String {
@@ -1378,7 +1381,10 @@ fn post_process_quicktype_output_for_openai(quicktype_output: &str) -> String {
         .replace("BetaDetailEnum", "DetailEnum")
         .replace("PurplePromptCacheBreakpoint", "PromptCacheBreakpoint");
 
-    processed
+    processed.replace(
+        "pub enum InputItemContent {",
+        "#[serde(from = \"crate::import_parse::ListOr<ContentInputItemContentList, String>\")]\npub enum InputItemContent {",
+    )
 }
 
 fn add_openai_compatibility_aliases(processed: &str) -> String {

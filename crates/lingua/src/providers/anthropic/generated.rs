@@ -318,6 +318,7 @@ pub struct InputMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "anthropic/")]
+#[serde(from = "crate::import_parse::ListOr<InputContentBlock, String>")]
 pub enum MessageContent {
     InputContentBlockArray(Vec<InputContentBlock>),
     PurpleString(String),
