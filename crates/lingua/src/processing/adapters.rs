@@ -156,6 +156,8 @@ pub trait ProviderAdapter: Send + Sync {
 /// This is a question projection, not validation or conversion of the full request.
 /// Supported questions retain their relative order; skipped indices refer to the
 /// original request. Check `skipped` before treating this as a complete question set.
+/// Pass this projection to [`DecisionAdapter::response_to_universal_projected`]
+/// so positional formats can omit answers at the original skipped indices.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionRequestQuestions {
     pub questions: Vec<DecisionQuestion>,
@@ -226,6 +228,19 @@ pub trait DecisionAdapter: Send + Sync {
         payload: Value,
         questions: &[DecisionQuestion],
     ) -> Result<UniversalDecisionResponse, TransformError>;
+
+    /// Standardize only the answers selected by `request_questions`.
+    ///
+    /// Unlike full response conversion, unsupported answers for skipped questions
+    /// remain opaque. Positional formats must apply the original skipped indices
+    /// before parsing selected answers. Named formats can use the default.
+    fn response_to_universal_projected(
+        &self,
+        payload: Value,
+        projection: &DecisionRequestQuestions,
+    ) -> Result<UniversalDecisionResponse, TransformError> {
+        self.response_to_universal(payload, &projection.questions)
+    }
 
     /// Convert a universal decision response to a provider response body.
     fn response_from_universal(
