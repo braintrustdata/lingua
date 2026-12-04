@@ -86,6 +86,38 @@ async fn main() -> anyhow::Result<()> {
 | Nace | API Key (Bearer) | No | Drex decision models; OpenAI Decisions and System One |
 | OpenAI-compatible | API Key | Yes | Together, Groq, Perplexity, etc. |
 
+### Additional System One providers
+
+These provider aliases match Braintrust secret types and accept native System One decision bodies.
+Perplexity and Baseten also keep their existing OpenAI-compatible chat and Responses routes.
+
+| Alias | Decision endpoint | Auth |
+|-------|-------------------|------|
+| `baseten` | `https://inference.baseten.co/v1/systemone` | Bearer |
+| `heygen` | `https://api.heygen.com/v3/models/decisions` | `X-Api-Key` |
+| `parallel` | `https://api.parallel.ai/v1/decisions` | `x-api-key` |
+| `perplexity` | `https://api.perplexity.ai/v1/decisions` | Bearer |
+| `scaledown` | `https://api.scaledown.ai/v1/scaledown` | `x-api-key` |
+
+Use `create_provider` with the alias and an optional base URL override.
+HeyGen accepts a base URL with or without `/v3/models`; the other providers accept a base URL with or without `/v1`.
+Request bytes, including vendor media and options, pass through unchanged at the provider boundary.
+Supply Parallel's `mode: "fast"` in the native body, or omit it to use the documented default.
+The current Parallel docs do not name a `parallel-decisions-fast` model slug; the provider forwards the caller's model unchanged.
+HeyGen responses are unwrapped from `data`; Parallel responses without `model` receive the resolved model name, preserving `mode` and `citations`.
+Decision streaming is unsupported.
+ScaleDown, HeyGen, and Parallel have no documented health check endpoint, so `health_check` returns an explicit error.
+
+The current System One adapter supports `noul`, `choice`, `score`, and `box` answers.
+Parallel `refusal` answers, Parallel choice/score answers without `confidence`, and Perplexity `locate` answers fail System One validation instead of receiving invented values.
+The provider retains these native responses so callers can inspect them directly.
+Vendor-specific requests can also exceed the shared System One request schema, so callers of the router's validating decision entry points must use shapes supported by that schema.
+
+[Baseten's docs](https://docs.baseten.co/inference/model-apis/decision-models) document `/v1/systemone`, not `/v1/decisions`, and list `decision-models/baseten-*-latest` model slugs.
+Baseten's OpenAI-format `/decisions` routes remain available; native System One calls use `/systemone`.
+[HeyGen](https://developers.heygen.com/docs/models/heygen-decision), [Parallel](https://docs.parallel.ai/decisions/decisions-quickstart), [Perplexity](https://docs.perplexity.ai/docs/decisions/decisions), and [ScaleDown](https://docs.scaledown.ai/api-reference/decisions) document the native request and response extensions.
+ScaleDown's current reference supports score-only requests and uses the `.ai` domain.
+
 ### Nace Drex decisions
 
 Run the [Nace example](examples/nace.rs) with `NACE_API_KEY` set:

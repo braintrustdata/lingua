@@ -60,8 +60,9 @@ pub struct StreamCaptures {
 }
 
 use crate::providers::{
-    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
-    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider,
+    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BasetenProvider, BedrockProvider,
+    DatabricksProvider, GoogleProvider, HeyGenProvider, MistralProvider, NaceProvider,
+    OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider, TypeSafeProvider,
     VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
@@ -137,6 +138,13 @@ pub fn create_provider(
             metadata,
             client_settings,
         )?)),
+        "baseten" => Ok(Arc::new(BasetenProvider::from_config(
+            endpoint,
+            endpoint_template,
+            timeout,
+            metadata,
+            client_settings,
+        )?)),
         "bedrock" => Ok(Arc::new(BedrockProvider::from_config(
             endpoint,
             timeout,
@@ -148,12 +156,34 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "heygen" => Ok(Arc::new(HeyGenProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "mistral" => Ok(Arc::new(MistralProvider::from_config(
             endpoint,
             timeout,
             client_settings,
         )?)),
         "nace" => Ok(Arc::new(NaceProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "parallel" => Ok(Arc::new(ParallelProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "perplexity" => Ok(Arc::new(PerplexityProvider::from_config(
+            endpoint,
+            endpoint_template,
+            timeout,
+            metadata,
+            client_settings,
+        )?)),
+        "scaledown" => Ok(Arc::new(ScaleDownProvider::from_config(
             endpoint,
             timeout,
             client_settings,
@@ -1712,9 +1742,15 @@ impl RouterBuilder {
                 if entry.provider.id() == "google" && format == ProviderFormat::ChatCompletions {
                     continue;
                 }
-                // Drex routes select Nace by model. Leave shared format defaults
-                // available to the native OpenAI Decisions and TypeSafe providers.
-                if entry.provider.id() == "nace" {
+                // Select vendor decision APIs by catalog or explicit defaults.
+                // Leave inferred defaults to the native format providers.
+                if entry.provider.id() == "nace"
+                    || (format.is_decision()
+                        && matches!(
+                            entry.provider.id(),
+                            "baseten" | "heygen" | "parallel" | "perplexity" | "scaledown"
+                        ))
+                {
                     continue;
                 }
                 #[cfg(feature = "tracing")]
