@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -202,15 +202,26 @@ fn build_client(settings: &ClientSettings, pins: Option<Arc<PinnedAddrs>>) -> Re
     builder.build().map_err(Error::from)
 }
 
-/// Shared clients are keyed by the domains they pin, not by the addresses those
-/// domains resolved to. Callers re-resolve and re-validate hosts on their own
-/// schedule; keying by address would build and retain a new client every time a
-/// provider's DNS answer changes (CDN rotation, record order).
+/// Shared clients are keyed by the domains and ports they pin, not by the IP
+/// addresses those domains resolved to. Callers re-resolve and re-validate hosts
+/// on their own schedule; keying by IP would build and retain a new client every
+/// time a provider's DNS answer changes (CDN rotation, record order).
+///
+/// Ports stay in the key because they choose the destination: a URL without an
+/// explicit port connects to the pinned address's port. Clients for the same
+/// domain on different ports must not share, and overwrite, each other's pins.
 fn shared_client_key(settings: &ClientSettings) -> ClientSettings {
     let mut key = settings.clone();
     for override_entry in &mut key.dns_overrides {
         override_entry.domain.make_ascii_lowercase();
-        override_entry.addrs.clear();
+        let mut ports = override_entry
+            .addrs
+            .iter()
+            .map(|addr| SocketAddr::from((Ipv4Addr::UNSPECIFIED, addr.port())))
+            .collect::<Vec<_>>();
+        ports.sort_unstable();
+        ports.dedup();
+        override_entry.addrs = ports;
     }
     key
 }
@@ -845,29 +856,46 @@ mod tests {
         assert_eq!(cached_clients_pinning("rotating.example.com"), 1);
         assert!(has_cached_client(&pinned_settings(
             "rotating.example.com",
-            &[]
+            &["127.0.0.1:443"]
         )));
     }
 
-    fn is_connection_refused(error: &reqwest_middleware::Error) -> bool {
-        fn refused(source: &(dyn StdError + 'static)) -> bool {
+    /// Whether a request failed to connect, rather than failing name resolution or
+    /// reaching a server. Hosts without IPv6 loopback report `AddrNotAvailable`.
+    fn is_connection_failure(error: &reqwest_middleware::Error) -> bool {
+        fn failed(source: &(dyn StdError + 'static)) -> bool {
             source
                 .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == ErrorKind::ConnectionRefused)
+                .is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
+                    )
+                })
         }
         match error {
             reqwest_middleware::Error::Reqwest(error) => {
                 let mut source: Option<&(dyn StdError + 'static)> = Some(error);
                 while let Some(current) = source {
-                    if refused(current) {
+                    if failed(current) {
                         return true;
                     }
                     source = current.source();
                 }
                 false
             }
-            reqwest_middleware::Error::Middleware(error) => error.chain().any(refused),
+            reqwest_middleware::Error::Middleware(error) => error.chain().any(failed),
         }
+    }
+
+    async fn mock_server_answering(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pinned"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
     }
 
     #[tokio::test]
@@ -875,29 +903,23 @@ mod tests {
     async fn pinned_clients_connect_to_the_latest_supplied_addresses() {
         clear_override_client();
         clear_cached_clients();
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/pinned"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        // Without a port in the URL, connections use the pinned address's port, so
-        // both pins can stay on localhost.
+        let server = mock_server_answering(200).await;
+        // Without a port in the URL, connections use the pinned address's port.
         let url = "http://pinned.test/pinned";
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("free local port")
-            .to_string();
-        let first = build_middleware_client(&pinned_settings("pinned.test", &[&closed]))
+        let port = server.address().port();
+        // The mock server listens on IPv4 loopback only, so IPv6 loopback on the same
+        // port does not reach it.
+        let unreachable = format!("[::1]:{port}");
+        let first = build_middleware_client(&pinned_settings("pinned.test", &[&unreachable]))
             .expect("first client");
         let error = first
             .get(url)
             .send()
             .await
-            .expect_err("pinned to a closed port");
-        assert!(is_connection_refused(&error), "unexpected error: {error:?}");
+            .expect_err("pinned to an address nothing listens on");
+        assert!(is_connection_failure(&error), "unexpected error: {error:?}");
 
-        let reachable = server.address().to_string();
+        let reachable = format!("127.0.0.1:{port}");
         let second = build_middleware_client(&pinned_settings("pinned.test", &[&reachable]))
             .expect("second client");
         assert_eq!(cached_clients_pinning("pinned.test"), 1);
@@ -908,6 +930,38 @@ mod tests {
                 .await
                 .expect("pinned to the mock server");
             assert_eq!(response.status(), 200);
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn pinned_clients_for_one_domain_on_different_ports_keep_their_own_pins() {
+        clear_override_client();
+        clear_cached_clients();
+        let first_server = mock_server_answering(200).await;
+        let second_server = mock_server_answering(202).await;
+        let url = "http://pinned.test/pinned";
+        // Build both clients before either sends, so a shared client would already
+        // hold the second server's pin when the first request resolves.
+        let first = build_middleware_client(&pinned_settings(
+            "pinned.test",
+            &[&first_server.address().to_string()],
+        ))
+        .expect("first client");
+        let second = build_middleware_client(&pinned_settings(
+            "pinned.test",
+            &[&second_server.address().to_string()],
+        ))
+        .expect("second client");
+
+        assert_eq!(cached_clients_pinning("pinned.test"), 2);
+        for (client, status) in [(&first, 200), (&second, 202), (&first, 200)] {
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .expect("pinned to a mock server");
+            assert_eq!(response.status(), status);
         }
     }
 
