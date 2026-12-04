@@ -1,34 +1,44 @@
 pub(crate) mod anthropic;
 mod azure;
 mod azure_ai_gateway;
+mod baseten;
 mod bedrock;
 mod body_model;
 mod databricks;
 mod google;
+mod heygen;
 mod json_selection;
 mod mistral;
 mod nace;
 mod openai;
+mod parallel;
+mod perplexity;
 mod remote_media;
+mod scaledown;
 mod typesafe;
 mod vertex;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider};
 pub use azure::{AzureConfig, AzureProvider};
 pub use azure_ai_gateway::AzureAiGatewayProvider;
+pub use baseten::{BasetenConfig, BasetenProvider};
 pub use bedrock::{BedrockConfig, BedrockProvider};
 pub(crate) use body_model::rewrite_body_model_if_required;
 pub use databricks::{DatabricksConfig, DatabricksProvider};
 pub use google::{GoogleConfig, GoogleProvider};
+pub use heygen::{HeyGenConfig, HeyGenProvider};
 pub use mistral::{MistralConfig, MistralProvider};
 pub use nace::{NaceConfig, NaceProvider};
 pub use openai::{
     OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider, is_openai_compatible,
     openai_compatible_endpoint,
 };
+pub use parallel::{ParallelConfig, ParallelProvider};
+pub use perplexity::{PerplexityConfig, PerplexityProvider};
 pub(crate) use remote_media::{
     RemoteMediaPolicy, prepare_request_with_remote_media, reject_remote_responses_audio,
 };
+pub use scaledown::{ScaleDownConfig, ScaleDownProvider};
 pub(crate) use typesafe::typesafe_client_headers;
 pub use typesafe::{TypeSafeConfig, TypeSafeProvider};
 pub use vertex::{VertexConfig, VertexProvider};

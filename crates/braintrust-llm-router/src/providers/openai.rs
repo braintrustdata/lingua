@@ -118,7 +118,7 @@ impl OpenAIProvider {
         Self::new_with_client_settings(config, client_settings.unwrap_or_default())
     }
 
-    fn resolve_base(&self, model: Option<&str>) -> Result<Url> {
+    pub(super) fn resolve_base(&self, model: Option<&str>) -> Result<Url> {
         if let Some(template) = &self.endpoint_template {
             let replacement = model.filter(|s| !s.is_empty()).unwrap_or("default");
             let resolved = template.replace("<model>", replacement);
@@ -207,6 +207,53 @@ impl OpenAIProvider {
         }
     }
 
+    pub(super) async fn complete_at_url(
+        &self,
+        url: Url,
+        payload: Bytes,
+        auth: &AuthConfig,
+        client_headers: &ClientHeaders,
+    ) -> Result<Bytes> {
+        let mut headers = self.build_headers(client_headers);
+        auth.apply_headers(&mut headers)?;
+
+        let response = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await?;
+
+        #[cfg(feature = "tracing")]
+        {
+            let span = tracing::Span::current();
+            span.record("http.url", tracing::field::display(&url));
+            span.record("http.status_code", response.status().as_u16());
+        }
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let headers = response.headers().clone();
+            let text = response
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("failed to read response body: {error}"));
+            return Err(Error::Provider {
+                provider: self.provider_alias.clone(),
+                source: anyhow::anyhow!("HTTP {status}: {text}"),
+                retry_after: None,
+                http: Some(UpstreamHttpError::new(
+                    status.as_u16(),
+                    headers,
+                    text.clone(),
+                )),
+            });
+        }
+
+        Ok(response.bytes().await?)
+    }
+
     fn apply_headers(&self, headers: &mut HeaderMap) {
         if let Some(org) = &self.config.organization {
             headers.insert(
@@ -259,44 +306,8 @@ impl crate::providers::Provider for OpenAIProvider {
     ) -> Result<Bytes> {
         let url = self.completion_url(&spec.model, format)?;
 
-        let mut headers = self.build_headers(client_headers);
-        auth.apply_headers(&mut headers)?;
-
-        let response = self
-            .client
-            .post(url.clone())
-            .headers(headers)
-            .body(payload)
-            .send()
-            .await?;
-
-        #[cfg(feature = "tracing")]
-        {
-            let span = tracing::Span::current();
-            span.record("http.url", tracing::field::display(&url));
-            span.record("http.status_code", response.status().as_u16());
-        }
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let headers = response.headers().clone();
-            let text = response
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("failed to read response body: {error}"));
-            return Err(Error::Provider {
-                provider: "openai".to_string(),
-                source: anyhow::anyhow!("HTTP {status}: {text}"),
-                retry_after: None,
-                http: Some(UpstreamHttpError::new(
-                    status.as_u16(),
-                    headers,
-                    text.clone(),
-                )),
-            });
-        }
-
-        Ok(response.bytes().await?)
+        self.complete_at_url(url, payload, auth, client_headers)
+            .await
     }
 
     async fn complete_stream(
