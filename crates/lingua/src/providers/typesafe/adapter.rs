@@ -5,15 +5,20 @@ System One requests convert to and from universal decisions. System One response
 convert to universal answers using the questions from the request.
 */
 
-use super::convert::system_one_response_to_universal;
-use super::generated::{SystemOneRequest, SystemOneResponse};
+use super::convert::{question_without_assets, system_one_response_to_universal};
+use super::generated::{Question, SystemOneRequest, SystemOneResponse};
 use crate::capabilities::ProviderFormat;
-use crate::processing::adapters::{DecisionAdapter, parse_payload, serialize_payload};
+use crate::processing::adapters::{
+    DecisionAdapter, DecisionRequestQuestions, SkippedDecisionQuestion, parse_payload,
+    serialize_payload,
+};
 use crate::processing::transform::TransformError;
 use crate::serde_json::Value;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::{DecisionQuestion, UniversalDecisionRequest, UniversalDecisionResponse};
 use bytes::Bytes;
+use indexmap::IndexMap;
+use serde::Deserialize;
 
 /// Adapter for the TypeSafe System One API.
 pub struct TypeSafeAdapter;
@@ -29,6 +34,42 @@ impl DecisionAdapter for TypeSafeAdapter {
 
     fn validate_response(&self, payload: Value) -> Result<(), TransformError> {
         parse_payload::<SystemOneResponse>(payload).map(drop)
+    }
+
+    fn request_questions(
+        &self,
+        payload: Value,
+    ) -> Result<DecisionRequestQuestions, TransformError> {
+        // Only project the question field. Native input, assets, and provider options
+        // do not need to be understood to describe the response's answer types.
+        #[derive(Deserialize)]
+        struct QuestionRequest {
+            questions: IndexMap<String, Value>,
+        }
+        #[derive(Deserialize)]
+        struct QuestionHeader {
+            #[serde(rename = "type")]
+            question_type: String,
+        }
+        let request: QuestionRequest = parse_payload(payload)?;
+        let mut result = DecisionRequestQuestions::default();
+        for (index, (name, payload)) in request.questions.into_iter().enumerate() {
+            let header: QuestionHeader = parse_payload(payload.clone())?;
+            let question = parse_payload::<Question>(payload).and_then(|question| {
+                question_without_assets(name.clone(), question)
+                    .map_err(|error| TransformError::ToUniversalFailed(error.to_string()))
+            });
+            match question {
+                Ok(question) => result.questions.push(question),
+                Err(error) => result.skipped.push(SkippedDecisionQuestion {
+                    index,
+                    name: Some(name),
+                    question_type: header.question_type,
+                    reason: error.to_string(),
+                }),
+            }
+        }
+        Ok(result)
     }
 
     fn request_to_universal(

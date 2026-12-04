@@ -488,109 +488,133 @@ impl RequestAssets {
     }
 }
 
+impl RequestAssets {
+    fn question(
+        &mut self,
+        name: String,
+        question: Question,
+    ) -> Result<DecisionQuestion, ConvertError> {
+        let (instructions, kind) = match question {
+            Question::Noul {
+                instructions,
+                criteria,
+            } => {
+                if criteria.is_some() {
+                    return Err(invalid(format!(
+                        "TypeSafe noul criteria for question {name:?} have no universal predicate equivalent"
+                    )));
+                }
+                (instructions, DecisionQuestionKind::Predicate)
+            }
+            Question::Choice {
+                instructions,
+                criteria,
+            } => {
+                let mut choices = Vec::with_capacity(criteria.len());
+                for (value, description) in criteria {
+                    self.reject_references(&value, "choice name")?;
+                    let description = match description {
+                        None => None,
+                        Some(TypeSafeEntry::Text(text)) => {
+                            self.reject_references(&text, "choice description")?;
+                            Some(text)
+                        }
+                        Some(
+                            TypeSafeEntry::Object(_)
+                            | TypeSafeEntry::Array(_)
+                            | TypeSafeEntry::Json(_),
+                        ) => {
+                            return Err(invalid(
+                                "TypeSafe JSON choice descriptions have no universal equivalent",
+                            ));
+                        }
+                    };
+                    choices.push(DecisionChoice {
+                        value: DecisionValue::String(value),
+                        description,
+                    });
+                }
+                (instructions, DecisionQuestionKind::Choice { choices })
+            }
+            Question::Score {
+                instructions,
+                criteria,
+            } => {
+                let mut levels = Vec::with_capacity(criteria.len());
+                for entry in criteria {
+                    let level = match entry {
+                        TypeSafeEntry::Text(label) => DecisionScoreLevel {
+                            label,
+                            description: None,
+                        },
+                        entry @ (TypeSafeEntry::Object(_) | TypeSafeEntry::Json(_)) => {
+                            #[derive(Deserialize)]
+                            #[serde(deny_unknown_fields)]
+                            struct Level {
+                                label: String,
+                                description: String,
+                            }
+                            let level: Level = parse_entry(
+                                &entry,
+                                "score criteria (expected label/description objects)",
+                            )?;
+                            DecisionScoreLevel {
+                                label: level.label,
+                                description: Some(level.description),
+                            }
+                        }
+                        TypeSafeEntry::Array(_) => {
+                            return Err(invalid(
+                                "TypeSafe array score criteria have no universal equivalent",
+                            ));
+                        }
+                    };
+                    self.reject_references(&level.label, "score label")?;
+                    if let Some(description) = &level.description {
+                        self.reject_references(description, "score description")?;
+                    }
+                    levels.push(level);
+                }
+                (instructions, DecisionQuestionKind::Score { levels })
+            }
+            Question::Box { .. } => {
+                return Err(ConvertError::UnsupportedMapping {
+                    from: format!("TypeSafe box question {name:?}"),
+                    to: "universal decision questions",
+                });
+            }
+        };
+        Ok(DecisionQuestion {
+            name: Some(name),
+            instructions: self.instructions(instructions)?,
+            kind,
+        })
+    }
+}
+
+/// Extract native question definitions without interpreting request image assets.
+/// Instruction placeholders remain unchanged for this metadata-only operation.
+pub(super) fn question_without_assets(
+    name: String,
+    question: Question,
+) -> Result<DecisionQuestion, ConvertError> {
+    let mut assets = RequestAssets {
+        images: IndexMap::new(),
+        used: Default::default(),
+    };
+    assets.question(name, question)
+}
+
 impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
     type Error = ConvertError;
 
     fn try_from(request: SystemOneRequest) -> Result<Self, ConvertError> {
         let mut assets = RequestAssets::new(request.assets)?;
-        let mut questions = Vec::with_capacity(request.questions.len());
-        for (name, question) in request.questions {
-            let (instructions, kind) = match question {
-                Question::Noul {
-                    instructions,
-                    criteria,
-                } => {
-                    if criteria.is_some() {
-                        return Err(invalid(format!(
-                            "TypeSafe noul criteria for question {name:?} have no universal predicate equivalent"
-                        )));
-                    }
-                    (instructions, DecisionQuestionKind::Predicate)
-                }
-                Question::Choice {
-                    instructions,
-                    criteria,
-                } => {
-                    let mut choices = Vec::with_capacity(criteria.len());
-                    for (value, description) in criteria {
-                        assets.reject_references(&value, "choice name")?;
-                        let description = match description {
-                            None => None,
-                            Some(TypeSafeEntry::Text(text)) => {
-                                assets.reject_references(&text, "choice description")?;
-                                Some(text)
-                            }
-                            Some(
-                                TypeSafeEntry::Object(_)
-                                | TypeSafeEntry::Array(_)
-                                | TypeSafeEntry::Json(_),
-                            ) => {
-                                return Err(invalid(
-                                    "TypeSafe JSON choice descriptions have no universal equivalent",
-                                ));
-                            }
-                        };
-                        choices.push(DecisionChoice {
-                            value: DecisionValue::String(value),
-                            description,
-                        });
-                    }
-                    (instructions, DecisionQuestionKind::Choice { choices })
-                }
-                Question::Score {
-                    instructions,
-                    criteria,
-                } => {
-                    let mut levels = Vec::with_capacity(criteria.len());
-                    for entry in criteria {
-                        let level = match entry {
-                            TypeSafeEntry::Text(label) => DecisionScoreLevel {
-                                label,
-                                description: None,
-                            },
-                            entry @ (TypeSafeEntry::Object(_) | TypeSafeEntry::Json(_)) => {
-                                #[derive(Deserialize)]
-                                #[serde(deny_unknown_fields)]
-                                struct Level {
-                                    label: String,
-                                    description: String,
-                                }
-                                let level: Level = parse_entry(
-                                    &entry,
-                                    "score criteria (expected label/description objects)",
-                                )?;
-                                DecisionScoreLevel {
-                                    label: level.label,
-                                    description: Some(level.description),
-                                }
-                            }
-                            TypeSafeEntry::Array(_) => {
-                                return Err(invalid(
-                                    "TypeSafe array score criteria have no universal equivalent",
-                                ));
-                            }
-                        };
-                        assets.reject_references(&level.label, "score label")?;
-                        if let Some(description) = &level.description {
-                            assets.reject_references(description, "score description")?;
-                        }
-                        levels.push(level);
-                    }
-                    (instructions, DecisionQuestionKind::Score { levels })
-                }
-                Question::Box { .. } => {
-                    return Err(ConvertError::UnsupportedMapping {
-                        from: format!("TypeSafe box question {name:?}"),
-                        to: "universal decision questions",
-                    });
-                }
-            };
-            questions.push(DecisionQuestion {
-                name: Some(name),
-                instructions: assets.instructions(instructions)?,
-                kind,
-            });
-        }
+        let questions = request
+            .questions
+            .into_iter()
+            .map(|(name, question)| assets.question(name, question))
+            .collect::<Result<_, _>>()?;
         let state: InputState<'_> = parse_entry(
             &request.state,
             "state (expected text, text/image parts, or a messages transcript)",

@@ -439,7 +439,7 @@ fn assistant_content_from_decision(
     }
 }
 
-fn question_from_param(
+pub(super) fn question_from_param(
     question: decisions::QuestionParam,
     index: usize,
 ) -> Result<DecisionQuestion, ConvertError> {

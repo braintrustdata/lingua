@@ -743,3 +743,86 @@ fn restores_native_asset_placeholders_inside_text() {
         ])
     );
 }
+
+#[test]
+fn extracts_questions_without_converting_native_image_placement() {
+    for input_fields in [
+        json!({"images":["data:image/png;base64,AA=="], "state":{"image":"photo"}}),
+        json!({"state":[{"type":"image_url","image_url":"https://example.com/image.png"}]}),
+        json!({"document":{"url":"https://example.com/document.pdf"}}),
+    ] {
+        #[derive(Deserialize)]
+        struct NativeInput {
+            images: Option<Value>,
+            state: Option<Value>,
+            document: Option<Value>,
+        }
+        let fields: NativeInput = serde_json::from_value(input_fields).unwrap();
+        let payload = json!({
+            "model":"jev-latest", "state":fields.state, "images":fields.images,
+            "document":fields.document, "mode":"fast", "service_tier":"default", "max_len":100,
+            "questions":{
+                "q":{"type":"choice","instructions":"Which?","criteria":{"z":"Last","a":null}},
+                "p":{"type":"noul","instructions":"Is it present?"}
+            }
+        });
+        assert!(
+            TypeSafeAdapter
+                .request_to_universal(payload.clone())
+                .is_err()
+        );
+        let extracted = TypeSafeAdapter.request_questions(payload).unwrap();
+        assert!(extracted.skipped.is_empty());
+        assert_eq!(
+            extracted
+                .questions
+                .iter()
+                .map(|question| question.name.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("q"), Some("p")]
+        );
+        assert_eq!(
+            serde_json::to_value(&extracted.questions[0]).unwrap(),
+            json!({
+                "name":"q", "type":"choice", "instructions":"Which?",
+                "choices":[{"value":"z","description":"Last"},{"value":"a"}]
+            })
+        );
+        TypeSafeAdapter.response_to_universal(json!({
+            "model":"jev-latest", "usage":{"input_tokens":1,"output_tokens":1},
+            "answers":{
+                "q":{"type":"choice","choice":"z","confidence":1,"probabilities":{"z":1,"a":0}},
+                "p":{"type":"noul","noul":1}
+            }
+        }), &extracted.questions).unwrap();
+    }
+}
+
+#[test]
+fn reports_unsupported_questions_without_losing_supported_neighbors() {
+    for question_type in ["box", "locate", "spans", "number", "text", "datetime"] {
+        let payload = json!({
+            "state":{"document":"x"}, "images":["image"],
+            "questions":{
+                "before":{"type":"noul","instructions":"Before?"},
+                "unsupported":{"type":question_type,"instructions":"Find something.","provider_option":true},
+                "after":{"type":"score","instructions":"After?","criteria":["low",{"label":"high","description":"High"}]}
+            }
+        });
+        let extracted = TypeSafeAdapter.request_questions(payload).unwrap();
+        assert_eq!(
+            extracted
+                .questions
+                .iter()
+                .map(|question| question.name.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("before"), Some("after")]
+        );
+        assert_eq!(extracted.skipped.len(), 1);
+        let skipped = &extracted.skipped[0];
+        assert_eq!(skipped.index, 1);
+        assert_eq!(skipped.name.as_deref(), Some("unsupported"));
+        assert_eq!(skipped.question_type, question_type);
+        assert!(!skipped.reason.is_empty());
+    }
+}
