@@ -200,6 +200,7 @@ impl OpenAIProvider {
             | ProviderFormat::Google
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::TypeSafe
             | ProviderFormat::BedrockAnthropic
             | ProviderFormat::VertexAnthropic

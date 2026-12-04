@@ -539,3 +539,62 @@ async fn routes_uncatalogued_jev_to_typesafe_when_openai_is_available() {
         assert_eq!(routes[0].model(), "jev-unlisted");
     }
 }
+
+#[tokio::test]
+async fn routes_google_decisions_with_native_passthrough() {
+    use braintrust_llm_router::{GoogleConfig, GoogleProvider};
+    let server = MockServer::start().await;
+    let request = Bytes::from_static(include_bytes!(
+        "../../../payloads/snapshots/geminiDecisionRequest/google-decisions/request.json"
+    ));
+    let response = include_str!(
+        "../../../payloads/snapshots/geminiDecisionRequest/google-decisions/response.json"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1beta/decisions"))
+        .and(header("x-goog-api-key", "google-key"))
+        .and(wiremock::matchers::body_bytes(request.to_vec()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(response))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut catalog = ModelCatalog::empty();
+    // Existing model metadata can describe the Google model with its chat format.
+    catalog.insert(
+        "gemini-decision-1".into(),
+        spec(
+            "gemini-decision-1",
+            ProviderFormat::Google,
+            ModelFlavor::Decisions,
+            "google",
+        ),
+    );
+    let router = RouterBuilder::new()
+        .with_catalog(Arc::new(catalog))
+        .add_provider(
+            "google",
+            GoogleProvider::new(GoogleConfig {
+                endpoint: Url::parse(&format!("{}/v1beta/", server.uri())).unwrap(),
+                timeout: None,
+            })
+            .unwrap(),
+            auth("google-key"),
+            vec![ProviderFormat::Google],
+        )
+        .build()
+        .unwrap();
+    let routes = router
+        .resolve_provider_routes("gemini-decision-1", ProviderFormat::GoogleDecisions, &[])
+        .unwrap();
+    assert_eq!(routes[0].format(), ProviderFormat::GoogleDecisions);
+    assert_eq!(routes[0].provider_alias(), "google");
+    let (prepared, metadata) = router
+        .create_decision_request(request, &routes[0], false, ProviderFormat::GoogleDecisions)
+        .unwrap();
+    assert!(metadata.lingua_passthrough);
+    let result = router
+        .complete_decision(prepared, &ClientHeaders::default())
+        .await
+        .unwrap();
+    assert_eq!(result.response, response.as_bytes());
+}

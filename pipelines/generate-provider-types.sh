@@ -74,6 +74,10 @@ download_provider_spec() {
             SPEC_URL="https://api.typesafe.ai/openapi.json"
             SPEC_FILE="$PROJECT_ROOT/specs/typesafe/openapi.json"
             ;;
+        "google-decisions")
+            echo "Using the Gemini Decisions schema transcribed from the official API reference."
+            return
+            ;;
         "google")
             echo "Downloading Google Discovery spec..."
             SPEC_URL='https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta'

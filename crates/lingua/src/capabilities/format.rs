@@ -33,6 +33,9 @@ pub enum ProviderFormat {
     Responses,
     /// OpenAI Decisions API format (typed predicate, choice, and score answers)
     Decisions,
+    /// Google Gemini Decisions API format
+    #[serde(rename = "google-decisions")]
+    GoogleDecisions,
     /// TypeSafe System One API format (decision models such as Jev)
     #[serde(rename = "typesafe")]
     TypeSafe,
@@ -66,7 +69,10 @@ impl ProviderFormat {
     /// Returns true for decision APIs, which answer typed questions instead of
     /// exchanging chat messages.
     pub fn is_decision(&self) -> bool {
-        matches!(self, ProviderFormat::Decisions | ProviderFormat::TypeSafe)
+        matches!(
+            self,
+            ProviderFormat::Decisions | ProviderFormat::TypeSafe | ProviderFormat::GoogleDecisions
+        )
     }
 }
 
@@ -81,6 +87,7 @@ impl std::fmt::Display for ProviderFormat {
             ProviderFormat::Responses => "responses",
             ProviderFormat::Decisions => "decisions",
             ProviderFormat::TypeSafe => "typesafe",
+            ProviderFormat::GoogleDecisions => "google-decisions",
             ProviderFormat::BedrockAnthropic => "bedrock_anthropic",
             ProviderFormat::VertexAnthropic => "vertex_anthropic",
             ProviderFormat::Unknown => "unknown",
@@ -102,6 +109,7 @@ impl std::str::FromStr for ProviderFormat {
             "responses" => Ok(ProviderFormat::Responses),
             "decisions" => Ok(ProviderFormat::Decisions),
             "typesafe" => Ok(ProviderFormat::TypeSafe),
+            "google-decisions" => Ok(ProviderFormat::GoogleDecisions),
             _ => Err(()),
         }
     }

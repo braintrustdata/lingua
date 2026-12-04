@@ -107,6 +107,7 @@ impl RemoteMediaPolicy {
             | ProviderFormat::Responses => Some(Self::NONE),
             ProviderFormat::Mistral
             | ProviderFormat::Decisions
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::TypeSafe
             | ProviderFormat::Unknown => None,
         }

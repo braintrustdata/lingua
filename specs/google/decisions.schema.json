@@ -1,0 +1,575 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Gemini Decisions wire schema, transcribed from https://aistudio.google.com/api-reference/decisions and https://aistudio.google.com/api-reference/decisions/create-decision on 2026-12-04. Opaque content annotations and processing are native-only.",
+  "definitions": {
+    "TextContent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "array",
+          "items": {}
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "InputContent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "text"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "image"
+              ]
+            },
+            "data": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "audio"
+              ]
+            },
+            "data": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "channels": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "sample_rate": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "processing": {}
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "video"
+              ]
+            },
+            "data": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            },
+            "processing": {}
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "document"
+              ]
+            },
+            "data": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            },
+            "processing": {}
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Question": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "noul"
+              ]
+            },
+            "instructions": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/definitions/TextContent"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/TextContent"
+                  }
+                }
+              ]
+            },
+            "criteria": {
+              "type": "object",
+              "properties": {
+                "true_description": {
+                  "type": "string"
+                },
+                "false_description": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "instructions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "choice"
+              ]
+            },
+            "instructions": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/definitions/TextContent"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/TextContent"
+                  }
+                }
+              ]
+            },
+            "criteria": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "instructions",
+            "criteria"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "score"
+              ]
+            },
+            "instructions": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/definitions/TextContent"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/TextContent"
+                  }
+                }
+              ]
+            },
+            "criteria": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "instructions",
+            "criteria"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DecisionRequest": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "input": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/definitions/InputContent"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/InputContent"
+              }
+            }
+          ]
+        },
+        "questions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Question"
+          }
+        }
+      },
+      "required": [
+        "model",
+        "input",
+        "questions"
+      ],
+      "additionalProperties": false
+    },
+    "Answer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "noul"
+              ]
+            },
+            "noul": {
+              "type": "number"
+            },
+            "confidence": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "noul",
+            "confidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "choice"
+              ]
+            },
+            "choice": {
+              "type": "string"
+            },
+            "probabilities": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "confidence": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "choice",
+            "probabilities",
+            "confidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "score"
+              ]
+            },
+            "score": {
+              "type": "number"
+            },
+            "probabilities": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "legend": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "confidence": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "score",
+            "probabilities",
+            "legend",
+            "confidence"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ModalityTokens": {
+      "type": "object",
+      "properties": {
+        "modality": {
+          "type": "string",
+          "enum": [
+            "text",
+            "image",
+            "audio",
+            "video",
+            "document"
+          ]
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "total_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "initial_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_cached_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_tool_use_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_thought_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "input_tokens_by_modality": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ModalityTokens"
+          }
+        },
+        "cached_tokens_by_modality": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ModalityTokens"
+          }
+        },
+        "output_tokens_by_modality": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ModalityTokens"
+          }
+        },
+        "tool_use_tokens_by_modality": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ModalityTokens"
+          }
+        },
+        "grounding_tool_count": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "PromptFeedback": {
+      "type": "object",
+      "properties": {
+        "block_reason": {
+          "type": "string",
+          "enum": [
+            "safety",
+            "other",
+            "blocklist",
+            "prohibited_content",
+            "image_safety"
+          ]
+        },
+        "block_reason_message": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "DecisionResponse": {
+      "type": "object",
+      "properties": {
+        "answers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Answer"
+          }
+        },
+        "usage": {
+          "$ref": "#/definitions/Usage"
+        },
+        "prompt_feedback": {
+          "$ref": "#/definitions/PromptFeedback"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

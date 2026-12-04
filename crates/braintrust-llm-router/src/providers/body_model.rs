@@ -10,6 +10,7 @@ fn body_model_field(format: ProviderFormat) -> Option<&'static str> {
         | ProviderFormat::Anthropic
         | ProviderFormat::Mistral
         | ProviderFormat::Decisions
+        | ProviderFormat::GoogleDecisions
         | ProviderFormat::TypeSafe => Some("model"),
         ProviderFormat::Google
         | ProviderFormat::Converse

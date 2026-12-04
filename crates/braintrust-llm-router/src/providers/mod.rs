@@ -281,6 +281,7 @@ pub(crate) fn enable_streaming_payload(payload: Bytes, format: ProviderFormat) -
         | ProviderFormat::BedrockAnthropic
         | ProviderFormat::VertexAnthropic
         | ProviderFormat::Decisions
+        | ProviderFormat::GoogleDecisions
         | ProviderFormat::TypeSafe
         | ProviderFormat::Unknown => return payload,
     }

@@ -120,7 +120,7 @@ fn format_identifier(format: ProviderFormat) -> String {
         ProviderFormat::Anthropic => "anthropic",
         ProviderFormat::BedrockAnthropic => "bedrock",
         ProviderFormat::VertexAnthropic => "vertex",
-        ProviderFormat::Google => "google",
+        ProviderFormat::Google | ProviderFormat::GoogleDecisions => "google",
         ProviderFormat::Mistral => "mistral",
         ProviderFormat::Converse => "bedrock",
         ProviderFormat::Responses => "openai", // Responses API uses OpenAI provider
