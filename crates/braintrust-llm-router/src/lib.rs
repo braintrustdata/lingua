@@ -29,13 +29,15 @@ pub use error::{Error, Result, UpstreamHttpError};
 pub use lingua::{FinishReason, UniversalStreamChoice, UniversalStreamChunk};
 pub use lingua::{ProviderFormat, providers::openai::capabilities::normalize_openai_model_name};
 pub use providers::{
-    AnthropicConfig, AnthropicProvider, AzureConfig, AzureProvider, BasetenConfig, BasetenProvider,
-    BedrockConfig, BedrockProvider, ClientHeaders, DatabricksConfig, DatabricksProvider,
-    GoogleConfig, GoogleProvider, HeyGenConfig, HeyGenProvider, MistralConfig, MistralProvider,
-    NaceConfig, NaceProvider, OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider,
-    ParallelConfig, ParallelProvider, PerplexityConfig, PerplexityProvider, Provider,
-    ScaleDownConfig, ScaleDownProvider, TypeSafeConfig, TypeSafeProvider, VertexConfig,
-    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
+    AnthropicConfig, AnthropicProvider, AzureConfig, AzureFoundryConfig, AzureFoundryProvider,
+    AzureProvider, BasetenConfig, BasetenProvider, BedrockConfig, BedrockProvider, BoundlessConfig,
+    BoundlessProvider, ClientHeaders, DatabricksConfig, DatabricksProvider, DigitalOceanConfig,
+    DigitalOceanProvider, GoogleConfig, GoogleProvider, HeyGenConfig, HeyGenProvider, LiquidConfig,
+    LiquidProvider, MistralConfig, MistralProvider, ModaicConfig, ModaicProvider, NaceConfig,
+    NaceProvider, OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider, ParallelConfig,
+    ParallelProvider, PerplexityConfig, PerplexityProvider, Provider, ScaleDownConfig,
+    ScaleDownProvider, SubquadraticConfig, SubquadraticProvider, TypeSafeConfig, TypeSafeProvider,
+    VertexConfig, VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 pub use retry::{RetryPolicy, RetryStrategy};
 pub use router::{

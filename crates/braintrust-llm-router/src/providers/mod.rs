@@ -1,33 +1,44 @@
 pub(crate) mod anthropic;
 mod azure;
 mod azure_ai_gateway;
+mod azure_foundry;
 mod baseten;
 mod bedrock;
 mod body_model;
+mod boundless;
 mod databricks;
+mod digitalocean;
 mod google;
 mod heygen;
 mod json_selection;
+mod liquid;
 mod mistral;
+mod modaic;
 mod nace;
 mod openai;
 mod parallel;
 mod perplexity;
 mod remote_media;
 mod scaledown;
+mod subquadratic;
 mod typesafe;
 mod vertex;
 
 pub use anthropic::{AnthropicConfig, AnthropicProvider};
 pub use azure::{AzureConfig, AzureProvider};
 pub use azure_ai_gateway::AzureAiGatewayProvider;
+pub use azure_foundry::{AzureFoundryConfig, AzureFoundryProvider};
 pub use baseten::{BasetenConfig, BasetenProvider};
 pub use bedrock::{BedrockConfig, BedrockProvider};
 pub(crate) use body_model::rewrite_body_model_if_required;
+pub use boundless::{BoundlessConfig, BoundlessProvider};
 pub use databricks::{DatabricksConfig, DatabricksProvider};
+pub use digitalocean::{DigitalOceanConfig, DigitalOceanProvider};
 pub use google::{GoogleConfig, GoogleProvider};
 pub use heygen::{HeyGenConfig, HeyGenProvider};
+pub use liquid::{LiquidConfig, LiquidProvider};
 pub use mistral::{MistralConfig, MistralProvider};
+pub use modaic::{ModaicConfig, ModaicProvider};
 pub use nace::{NaceConfig, NaceProvider};
 pub use openai::{
     OpenAICompatibleEndpoint, OpenAIConfig, OpenAIProvider, is_openai_compatible,
@@ -39,6 +50,7 @@ pub(crate) use remote_media::{
     RemoteMediaPolicy, prepare_request_with_remote_media, reject_remote_responses_audio,
 };
 pub use scaledown::{ScaleDownConfig, ScaleDownProvider};
+pub use subquadratic::{SubquadraticConfig, SubquadraticProvider};
 pub(crate) use typesafe::typesafe_client_headers;
 pub use typesafe::{TypeSafeConfig, TypeSafeProvider};
 pub use vertex::{VertexConfig, VertexProvider};
@@ -46,10 +58,11 @@ pub use vertex::{VertexConfig, VertexProvider};
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::serde_json::{self, Value};
-use reqwest::Url;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::{StatusCode, Url};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
@@ -75,6 +88,23 @@ fn v1_api_url(endpoint: &Url, path: &str) -> Result<Url> {
         segments.push(path);
     }
     Ok(url)
+}
+
+/// Read a retry delay only for rate-limit and server errors.
+fn parse_retry_after(status: StatusCode, headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    if status != StatusCode::TOO_MANY_REQUESTS && !status.is_server_error() {
+        return None;
+    }
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse::<u64>().ok().map(Duration::from_secs);
+    }
+    let retry_at = httpdate::parse_http_date(value).ok()?;
+    Some(match retry_at.duration_since(now) {
+        Ok(delay) => delay,
+        // An elapsed HTTP date permits an immediate retry.
+        Err(_) => Duration::ZERO,
+    })
 }
 
 /// Header prefixes blocked from forwarding to upstream LLM providers.
@@ -362,6 +392,36 @@ impl dyn Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates() {
+        let now = httpdate::parse_http_date("Sun, 15 Nov 2026 12:00:00 GMT").unwrap();
+        for (value, expected) in [
+            ("7", Some(Duration::from_secs(7))),
+            ("0", Some(Duration::ZERO)),
+            (" 7 ", Some(Duration::from_secs(7))),
+            (
+                "Sun, 15 Nov 2026 12:00:07 GMT",
+                Some(Duration::from_secs(7)),
+            ),
+            ("Sun, 15 Nov 2026 12:00:00 GMT", Some(Duration::ZERO)),
+            ("Sun, 15 Nov 2026 11:59:59 GMT", Some(Duration::ZERO)),
+            ("", None),
+            ("invalid", None),
+            ("-1", None),
+            ("+7", None),
+            ("1.5", None),
+            ("18446744073709551616", None),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(RETRY_AFTER, HeaderValue::from_str(value).unwrap());
+            assert_eq!(
+                parse_retry_after(StatusCode::TOO_MANY_REQUESTS, &headers, now),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
 
     #[test]
     fn v1_api_url_preserves_proxy_prefixes_and_appends_version_once() {

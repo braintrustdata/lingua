@@ -60,10 +60,11 @@ pub struct StreamCaptures {
 }
 
 use crate::providers::{
-    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BasetenProvider, BedrockProvider,
-    DatabricksProvider, GoogleProvider, HeyGenProvider, MistralProvider, NaceProvider,
-    OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider, TypeSafeProvider,
-    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
+    AnthropicProvider, AzureAiGatewayProvider, AzureFoundryProvider, AzureProvider,
+    BasetenProvider, BedrockProvider, BoundlessProvider, DatabricksProvider, DigitalOceanProvider,
+    GoogleProvider, HeyGenProvider, LiquidProvider, MistralProvider, ModaicProvider, NaceProvider,
+    OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider, SubquadraticProvider,
+    TypeSafeProvider, VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -127,6 +128,11 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "azure_foundry" => Ok(Arc::new(AzureFoundryProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "google" => Ok(Arc::new(GoogleProvider::from_config(
             endpoint,
             timeout,
@@ -151,6 +157,11 @@ pub fn create_provider(
             metadata,
             client_settings,
         )?)),
+        "boundless" => Ok(Arc::new(BoundlessProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "databricks" => Ok(Arc::new(DatabricksProvider::from_config(
             endpoint,
             timeout,
@@ -161,7 +172,22 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "digitalocean" => Ok(Arc::new(DigitalOceanProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "liquid" => Ok(Arc::new(LiquidProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "mistral" => Ok(Arc::new(MistralProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "modaic" => Ok(Arc::new(ModaicProvider::from_config(
             endpoint,
             timeout,
             client_settings,
@@ -184,6 +210,11 @@ pub fn create_provider(
             client_settings,
         )?)),
         "scaledown" => Ok(Arc::new(ScaleDownProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "subquadratic" => Ok(Arc::new(SubquadraticProvider::from_config(
             endpoint,
             timeout,
             client_settings,
@@ -1748,7 +1779,17 @@ impl RouterBuilder {
                     || (format.is_decision()
                         && matches!(
                             entry.provider.id(),
-                            "baseten" | "heygen" | "parallel" | "perplexity" | "scaledown"
+                            "azure_foundry"
+                                | "baseten"
+                                | "boundless"
+                                | "digitalocean"
+                                | "heygen"
+                                | "liquid"
+                                | "modaic"
+                                | "parallel"
+                                | "perplexity"
+                                | "scaledown"
+                                | "subquadratic"
                         ))
                 {
                     continue;
@@ -5105,9 +5146,19 @@ mod tests {
         ] {
             let server = MockServer::start().await;
             let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
-            let provider =
-                create_provider("relace", Some(&endpoint), None, None, &HashMap::new(), None)
-                    .expect("Relace provider");
+            let provider = create_provider(
+                "relace",
+                Some(&endpoint),
+                None,
+                None,
+                &HashMap::new(),
+                // Mock servers can reuse addresses from tests whose runtime has ended.
+                Some(ClientSettings {
+                    pool_max_idle_per_host: 0,
+                    ..ClientSettings::default()
+                }),
+            )
+            .expect("Relace provider");
             assert!(provider.matches_provider_alias("relace"));
             assert!(!provider.matches_provider_alias("openai"));
 
