@@ -37,16 +37,11 @@ test("Gemini Decisions passes native request and response through WASM", () => {
   ).toMatchObject({ passThrough: true, data: JSON.parse(response) });
 });
 
-test("Gemini Decisions question types convert through the WASM adapter", () => {
-  expect(
-    transform_decision_request(request, "google-decisions", "decisions")
-  ).toMatchObject({
-    data: {
-      questions: [
-        { type: "predicate", name: "is_defect" },
-        { type: "choice", name: "next_action" },
-        { type: "score", name: "churn_risk" },
-      ],
-    },
-  });
-});
+test.each(["decisions", "typesafe"])(
+  "Gemini Decisions rejects routing to %s without a reverse response serializer",
+  (target) => {
+    expect(() =>
+      transform_decision_request(request, "google-decisions", target)
+    ).toThrow("Google Decisions response serialization is not implemented");
+  }
+);

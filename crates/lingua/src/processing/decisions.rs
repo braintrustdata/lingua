@@ -179,11 +179,20 @@ pub fn transform_decision_request(
         });
     }
     // Cross-format routing also needs to serialize the response in the source
-    // format. TypeSafe can recover request metadata but has no response serializer.
-    if source == ProviderFormat::TypeSafe {
+    // format. TypeSafe and Google have no response serializer.
+    if matches!(
+        source,
+        ProviderFormat::TypeSafe | ProviderFormat::GoogleDecisions
+    ) {
+        let name = match source {
+            ProviderFormat::TypeSafe => "TypeSafe",
+            _ => "Google Decisions",
+        };
         return Err(TransformError::ValidationFailed {
             target,
-            reason: "TypeSafe cross-format decision requests are unsupported because TypeSafe response serialization is not implemented".into(),
+            reason: format!(
+                "{name} cross-format decision requests are unsupported because {name} response serialization is not implemented"
+            ),
         });
     }
     let request = source_adapter.request_to_universal(payload)?;

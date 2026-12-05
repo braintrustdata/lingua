@@ -90,6 +90,23 @@ fn google_decisions_docs_roundtrip_and_answers() {
     );
 }
 
+#[cfg(all(feature = "openai", feature = "typesafe"))]
+#[test]
+fn google_decisions_rejects_cross_format_routes_before_upstream_request() {
+    let body = Bytes::from_static(REQUEST.as_bytes());
+    for target in [ProviderFormat::Decisions, ProviderFormat::TypeSafe] {
+        let error =
+            transform_decision_request(body.clone(), ProviderFormat::GoogleDecisions, target)
+                .unwrap_err();
+        assert!(error.is_client_error());
+        assert!(
+            matches!(&error, lingua::TransformError::ValidationFailed { target: actual, reason }
+                if *actual == target && reason.contains("Google Decisions response serialization is not implemented")),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn google_decisions_native_passthrough_preserves_bytes_and_criteria() {
     let mut payload = request();
