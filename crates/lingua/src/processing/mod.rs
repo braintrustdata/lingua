@@ -8,9 +8,9 @@ pub mod trajectory;
 pub mod transform;
 
 pub use adapters::{
-    DecisionAdapter, ProviderAdapter, adapter_for_format, adapters, collect_extras,
-    decision_adapter_for_format, insert_opt_bool, insert_opt_f64, insert_opt_i64,
-    insert_opt_string, insert_opt_value,
+    DecisionAdapter, DecisionRequestQuestions, ProviderAdapter, SkippedDecisionQuestion,
+    adapter_for_format, adapters, collect_extras, decision_adapter_for_format, insert_opt_bool,
+    insert_opt_f64, insert_opt_i64, insert_opt_string, insert_opt_value,
 };
 pub use decisions::{
     DecisionRequestTransform, DecisionResponseContext, transform_decision_request,
