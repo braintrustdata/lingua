@@ -146,3 +146,92 @@ where
         _ => None,
     }
 }
+
+#[cfg(all(test, any(feature = "anthropic", feature = "openai")))]
+mod tests {
+    use crate::serde_json::json;
+    use serde::Deserialize;
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn chat_completions_content_deserializes_string_and_array() {
+        use crate::providers::openai::convert::ChatCompletionRequestMessageContentExt;
+        use crate::providers::openai::generated::PurpleType;
+
+        let content = ChatCompletionRequestMessageContentExt::deserialize(&json!("hello"))
+            .expect("string content should deserialize");
+        assert!(
+            matches!(content, ChatCompletionRequestMessageContentExt::String(text) if text == "hello")
+        );
+
+        let content = ChatCompletionRequestMessageContentExt::deserialize(&json!([
+            {"type": "text", "text": "hello"}
+        ]))
+        .expect("array content should deserialize");
+        let ChatCompletionRequestMessageContentExt::Parts(parts) = content else {
+            panic!("expected Chat Completions content parts");
+        };
+        let [part] = parts.as_slice() else {
+            panic!("expected one Chat Completions content part");
+        };
+        assert_eq!(part.base.content_part_type, PurpleType::Text);
+        assert_eq!(part.base.text.as_deref(), Some("hello"));
+    }
+
+    #[cfg(feature = "anthropic")]
+    #[test]
+    fn anthropic_content_deserializes_string_and_array() {
+        use crate::providers::anthropic::generated::{InputContentBlockType, MessageContent};
+
+        let content = MessageContent::deserialize(&json!("hello"))
+            .expect("string content should deserialize");
+        assert_eq!(content, MessageContent::PurpleString("hello".to_owned()));
+
+        let content = MessageContent::deserialize(&json!([{"type": "text", "text": "hello"}]))
+            .expect("array content should deserialize");
+        let MessageContent::InputContentBlockArray(blocks) = content else {
+            panic!("expected Anthropic content blocks");
+        };
+        let [block] = blocks.as_slice() else {
+            panic!("expected one Anthropic content block");
+        };
+        assert_eq!(block.input_content_block_type, InputContentBlockType::Text);
+        assert_eq!(block.text.as_deref(), Some("hello"));
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn responses_content_deserializes_string_and_array() {
+        use crate::providers::openai::generated::{HilariousType, InputItemContent};
+
+        let content = InputItemContent::deserialize(&json!("hello"))
+            .expect("string content should deserialize");
+        assert_eq!(content, InputItemContent::String("hello".to_owned()));
+
+        let content = InputItemContent::deserialize(&json!([
+            {"type": "input_text", "text": "hello"}
+        ]))
+        .expect("array content should deserialize");
+        let InputItemContent::InputContentArray(parts) = content else {
+            panic!("expected Responses content parts");
+        };
+        let [part] = parts.as_slice() else {
+            panic!("expected one Responses content part");
+        };
+        assert_eq!(part.input_content_type, HilariousType::InputText);
+        assert_eq!(part.text.as_deref(), Some("hello"));
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn content_list_rejects_long_string_without_echoing_it() {
+        let fragment = "long message content";
+        let content = json!(fragment.repeat(16 * 1024));
+        let error = super::deserialize_content_list::<_, serde::de::IgnoredAny>(&content)
+            .expect_err("list-only content should reject strings")
+            .to_string();
+
+        assert!(!error.contains(fragment), "error echoed the input text");
+        assert_eq!(error, "expected a content list");
+    }
+}
