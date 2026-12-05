@@ -633,6 +633,7 @@ enum LenientAssistantContentPartCompat {
 struct ReasoningAssistantMessageCompat {
     #[serde(rename = "role")]
     _role: ReasoningAssistantRole,
+    #[serde(deserialize_with = "crate::import_parse::deserialize_content_list")]
     content: Vec<LenientAssistantContentPartCompat>,
     #[serde(default)]
     tool_calls: Vec<openai::ToolCall>,
