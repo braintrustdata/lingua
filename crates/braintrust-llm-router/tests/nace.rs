@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const MODEL: &str = "drex-max-v1.1";
+const MODEL: &str = "drex-max-v1.2";
 const CLIENT: &str = concat!("braintrust/", env!("CARGO_PKG_VERSION"));
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
@@ -120,7 +120,13 @@ async fn nace_format_defaults_and_explicit_fallbacks_do_not_claim_other_models()
                 }
             }
         }
-        for model in ["drex-latest", "nacedm-latest"] {
+        for model in [
+            "drex-max-v1.2",
+            "drex-max-v1.1",
+            "drex-v2.0",
+            "drex-latest",
+            "nacedm-latest",
+        ] {
             let routes = router
                 .resolve_provider_routes(model, ProviderFormat::Decisions, &[])
                 .unwrap();
@@ -173,6 +179,9 @@ async fn uncatalogued_decisions_select_provider_by_model_in_either_registration_
         .unwrap();
 
         for (model, expected) in [
+            ("drex-max-v1.2", "custom-nace"),
+            ("drex-max-v1.1", "custom-nace"),
+            ("drex-v2.0", "custom-nace"),
             ("drex-latest", "custom-nace"),
             ("nacedm-latest", "custom-nace"),
             ("gpt-unlisted", "openai"),

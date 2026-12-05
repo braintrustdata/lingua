@@ -1,4 +1,4 @@
-//! Call Drex through the Nace provider with a NACE_API_KEY.
+//! Call Drex Max v1.2 through the Nace provider with a NACE_API_KEY.
 //! Run: cargo run -p braintrust-llm-router --example nace
 
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use bytes::Bytes;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let api_key = std::env::var("NACE_API_KEY")?;
-    let model = "drex-latest";
-    // A local catalog makes this example usable before the shared catalog is updated.
+    let model = "drex-max-v1.2";
+    // A local catalog keeps this example independent of shared catalog updates.
     let catalog = ModelCatalog::from_json_str(
-        r#"{"drex-latest": {
+        r#"{"drex-max-v1.2": {
             "format": "openai", "flavor": "decisions",
             "available_providers": ["nace"], "supports_streaming": false
         }}"#,
