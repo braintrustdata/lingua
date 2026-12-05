@@ -388,7 +388,23 @@ pub fn decision_adapter_for_format(format: ProviderFormat) -> Option<&'static dy
         ProviderFormat::Decisions => Some(&crate::providers::openai::DecisionsAdapter),
         #[cfg(feature = "typesafe")]
         ProviderFormat::TypeSafe => Some(&crate::providers::typesafe::TypeSafeAdapter),
-        _ => None,
+        #[cfg(feature = "google")]
+        ProviderFormat::GoogleDecisions => Some(&crate::providers::google::GoogleDecisionsAdapter),
+        #[cfg(not(feature = "openai"))]
+        ProviderFormat::Decisions => None,
+        #[cfg(not(feature = "typesafe"))]
+        ProviderFormat::TypeSafe => None,
+        #[cfg(not(feature = "google"))]
+        ProviderFormat::GoogleDecisions => None,
+        ProviderFormat::ChatCompletions
+        | ProviderFormat::Anthropic
+        | ProviderFormat::Google
+        | ProviderFormat::Mistral
+        | ProviderFormat::Converse
+        | ProviderFormat::Responses
+        | ProviderFormat::BedrockAnthropic
+        | ProviderFormat::VertexAnthropic
+        | ProviderFormat::Unknown => None,
     }
 }
 

@@ -3964,9 +3964,18 @@ mod tests {
         for provider in ["openai", "bedrock"] {
             let server = MockServer::start().await;
             let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
-            let provider =
-                create_provider(provider, Some(&endpoint), None, None, &HashMap::new(), None)
-                    .unwrap();
+            let provider = create_provider(
+                provider,
+                Some(&endpoint),
+                None,
+                None,
+                &HashMap::new(),
+                Some(crate::ClientSettings {
+                    pool_max_idle_per_host: 0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
             let router = Router::builder()
                 .with_catalog(Arc::new(ModelCatalog::empty()))
                 .add_provider_arc("custom-endpoint", provider, dummy_auth(), vec![])

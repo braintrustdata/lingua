@@ -111,6 +111,7 @@ impl Provider for PerplexityProvider {
             ProviderFormat::Decisions
             | ProviderFormat::Anthropic
             | ProviderFormat::Google
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
             | ProviderFormat::BedrockAnthropic
@@ -139,6 +140,7 @@ impl Provider for PerplexityProvider {
             ProviderFormat::Decisions
             | ProviderFormat::Anthropic
             | ProviderFormat::Google
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
             | ProviderFormat::BedrockAnthropic

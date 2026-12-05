@@ -202,7 +202,7 @@ Lingua supports optional provider dependencies through feature flags to minimize
 
 - **`openai`** - OpenAI API types and translators
 - **`anthropic`** - Anthropic API types and translators
-- **`google`** - Google Gemini API types and translators
+- **`google`** - Google Gemini API types and translators, including Gemini Decisions (`google-decisions`)
 - **`bedrock`** - Amazon Bedrock API types and translators (pulls in AWS SDK)
 
 ### Usage

@@ -539,3 +539,147 @@ async fn routes_uncatalogued_jev_to_typesafe_when_openai_is_available() {
         assert_eq!(routes[0].model(), "jev-unlisted");
     }
 }
+
+#[tokio::test]
+async fn routes_google_decisions_with_native_passthrough() {
+    use braintrust_llm_router::{GoogleConfig, GoogleProvider};
+    let server = MockServer::start().await;
+    let request = Bytes::from_static(include_bytes!(
+        "../../../payloads/snapshots/geminiDecisionRequest/google-decisions/request.json"
+    ));
+    let response = include_str!(
+        "../../../payloads/snapshots/geminiDecisionRequest/google-decisions/response.json"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1beta/decisions"))
+        .and(header("x-goog-api-key", "google-key"))
+        .and(wiremock::matchers::body_bytes(request.to_vec()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(response))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut catalog = ModelCatalog::empty();
+    // Existing model metadata can describe the Google model with its chat format.
+    catalog.insert(
+        "gemini-decision-1".into(),
+        spec(
+            "gemini-decision-1",
+            ProviderFormat::Google,
+            ModelFlavor::Decisions,
+            "google",
+        ),
+    );
+    let router = RouterBuilder::new()
+        .with_catalog(Arc::new(catalog))
+        .add_provider(
+            "google",
+            GoogleProvider::new(GoogleConfig {
+                endpoint: Url::parse(&format!("{}/v1beta/", server.uri())).unwrap(),
+                timeout: None,
+            })
+            .unwrap(),
+            auth("google-key"),
+            vec![ProviderFormat::Google],
+        )
+        .build()
+        .unwrap();
+    let routes = router
+        .resolve_provider_routes("gemini-decision-1", ProviderFormat::GoogleDecisions, &[])
+        .unwrap();
+    assert_eq!(routes[0].format(), ProviderFormat::GoogleDecisions);
+    assert_eq!(routes[0].provider_alias(), "google");
+    let (prepared, metadata) = router
+        .create_decision_request(request, &routes[0], false, ProviderFormat::GoogleDecisions)
+        .unwrap();
+    assert!(metadata.lingua_passthrough);
+    let result = router
+        .complete_decision(prepared, &ClientHeaders::default())
+        .await
+        .unwrap();
+    assert_eq!(result.response, response.as_bytes());
+}
+
+#[tokio::test]
+async fn routes_openai_decisions_through_google_with_the_sent_model() {
+    use braintrust_llm_router::{GoogleConfig, GoogleProvider};
+
+    for (preserve_body_model, sent_model) in [
+        (false, "gemini-decision-1"),
+        (true, "gemini-decision-latest"),
+    ] {
+        let server = MockServer::start().await;
+        let upstream = json!({
+            "answers": {"ok": {"type":"noul","noul":0.9,"confidence":0.9}},
+            "usage": {"total_input_tokens":30,"total_output_tokens":2,"total_tokens":32}
+        });
+        Mock::given(method("POST"))
+            .and(path("/v1beta/decisions"))
+            .and(header("x-goog-api-key", "google-key"))
+            .and(body_partial_json(json!({
+                "model":sent_model,
+                "input":"Ping",
+                "questions":{"ok":{"type":"noul","instructions":"Is this a ping?"}}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(upstream.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut catalog = ModelCatalog::empty();
+        catalog.insert(
+            "gemini-decision-1".into(),
+            spec(
+                "gemini-decision-1",
+                ProviderFormat::Google,
+                ModelFlavor::Decisions,
+                "google",
+            ),
+        );
+        let router = RouterBuilder::new()
+            .with_catalog(Arc::new(catalog))
+            .add_provider(
+                "google",
+                GoogleProvider::new(GoogleConfig {
+                    endpoint: Url::parse(&format!("{}/v1beta/", server.uri())).unwrap(),
+                    timeout: None,
+                })
+                .unwrap(),
+                auth("google-key"),
+                vec![ProviderFormat::Google],
+            )
+            .build()
+            .unwrap();
+        let routes = router
+            .resolve_provider_routes("gemini-decision-1", ProviderFormat::Decisions, &[])
+            .unwrap();
+        let (prepared, metadata) = router
+            .create_decision_request(
+                body(json!({
+                    "model":"gemini-decision-latest","input":"Ping",
+                    "questions":[{"type":"predicate","name":"ok","instructions":"Is this a ping?"}]
+                })),
+                &routes[0],
+                preserve_body_model,
+                ProviderFormat::Decisions,
+            )
+            .unwrap();
+        assert!(!metadata.lingua_passthrough);
+        let result = router
+            .complete_decision(prepared, &ClientHeaders::default())
+            .await
+            .unwrap();
+        let response: Value = serde_json::from_slice(&result.response).unwrap();
+        assert_eq!(
+            response,
+            json!({
+                "model":sent_model,
+                "answers":[{"type":"predicate","name":"ok","probability":0.9}],
+                "usage":{
+                    "input_tokens":30,"output_tokens":2,"total_tokens":32,
+                    "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},
+                    "output_tokens_details":{"reasoning_tokens":0}
+                }
+            })
+        );
+        server.verify().await;
+    }
+}
