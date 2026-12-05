@@ -320,19 +320,17 @@ async fn existing_openai_paths_remain_available() {
 
 #[tokio::test]
 async fn native_extensions_are_preserved_without_inventing_system_one_answers() {
-    for (vendor, answer, field) in [
-        ("parallel", json!({"type":"refusal"}), "refusal"),
+    for (vendor, answer) in [
+        ("parallel", json!({"type":"refusal"})),
         (
             "parallel",
             json!({"type":"choice","choice":"yes","probabilities":{"yes":1.0}}),
-            "confidence",
         ),
         (
             "parallel",
             json!({"type":"score","score":0.0,"legend":{"0":"low"},"probabilities":{"0":1.0}}),
-            "confidence",
         ),
-        ("perplexity", json!({"type":"locate","spans":[]}), "locate"),
+        ("perplexity", json!({"type":"locate","spans":[]})),
     ] {
         let server = MockServer::start().await;
         let endpoint = Url::parse(&server.uri()).unwrap();
@@ -366,18 +364,14 @@ async fn native_extensions_are_preserved_without_inventing_system_one_answers() 
             serde_json::from_slice::<Value>(&bytes).unwrap()["answers"]["result"],
             answer
         );
-        let error = lingua::transform_decision_response(
-            bytes,
+        let passthrough = lingua::transform_decision_response(
+            bytes.clone(),
             &lingua::DecisionResponseContext::PassThrough {
                 format: ProviderFormat::TypeSafe,
             },
         )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            lingua::TransformError::DeserializationFailed(_)
-        ));
-        assert!(error.to_string().contains(field), "{error}");
+        .unwrap();
+        assert_eq!(passthrough, bytes);
     }
 }
 
