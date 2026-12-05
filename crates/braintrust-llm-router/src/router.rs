@@ -5146,9 +5146,19 @@ mod tests {
         ] {
             let server = MockServer::start().await;
             let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
-            let provider =
-                create_provider("relace", Some(&endpoint), None, None, &HashMap::new(), None)
-                    .expect("Relace provider");
+            let provider = create_provider(
+                "relace",
+                Some(&endpoint),
+                None,
+                None,
+                &HashMap::new(),
+                // Mock servers can reuse addresses from tests whose runtime has ended.
+                Some(ClientSettings {
+                    pool_max_idle_per_host: 0,
+                    ..ClientSettings::default()
+                }),
+            )
+            .expect("Relace provider");
             assert!(provider.matches_provider_alias("relace"));
             assert!(!provider.matches_provider_alias("openai"));
 
