@@ -21,3 +21,12 @@ Usage `initial_input_tokens` and `grounding_tool_count` return explicit unsuppor
 The reverse Gemini response conversion is not implemented.
 Media without a required MIME type, provider-managed URIs, and audio URI/channel/sample-rate settings return explicit unsupported-mapping errors.
 Outbound requests require shared content, named questions, string choice IDs, plain score levels, and no provider-specific decision options or content metadata.
+
+## Review fixes
+
+The cross-format response context currently discards the request model, but Google responses omit it and OpenAI responses require it. Retain the sent model in `processing/decisions.rs` and supply it for Google decision responses only; native bytes and models reported by other providers remain unchanged.
+Google usage serialization in `universal/response.rs` must use the inclusive input count so cache-exclusive Anthropic and Converse usage does not lose cached tokens.
+Correct the Google Decisions output paths in `pipelines/generate-provider-types.sh`.
+Add router round trips covering rewritten and preserved request models, and cached-usage regression cases in `tests/google_decisions.rs`. No payload snapshot or expected-difference changes are needed: outbound wire semantics are unchanged.
+The existing unknown-model HTTP fixture reuses idle connections across destroyed test runtimes. Disable idle pooling for that fixture only, retaining all status, streaming, and body assertions.
+Validate focused decision processing, Google decision and usage tests, router decision tests and the failing unknown-model test, shell output and syntax, formatting, and typed-boundary checks. Use the existing offline fixtures because the capture harness has no Gemini Decisions client.

@@ -299,6 +299,35 @@ fn google_decisions_preserves_usage_details() {
 }
 
 #[test]
+fn google_decisions_usage_includes_cached_input_from_other_providers() {
+    use lingua::universal::UniversalUsage;
+
+    for (provider, usage) in [
+        (
+            ProviderFormat::Anthropic,
+            json!({"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":2}),
+        ),
+        (
+            ProviderFormat::Converse,
+            json!({"inputTokens":10,"cacheReadInputTokens":20,"outputTokens":2,"totalTokens":32}),
+        ),
+    ] {
+        let original = UniversalUsage::from_provider_value(&usage, provider);
+        let google = original.to_provider_value(ProviderFormat::GoogleDecisions);
+        let typed: lingua::providers::google::decisions_generated::Usage =
+            serde_json::from_value(google.clone()).unwrap();
+        assert_eq!(typed.total_input_tokens, Some(30));
+        assert_eq!(typed.total_cached_tokens, Some(20));
+        let roundtrip =
+            UniversalUsage::from_provider_value(&google, ProviderFormat::GoogleDecisions);
+        assert_eq!(roundtrip.inclusive_prompt_tokens(), Some(30));
+        assert_eq!(roundtrip.prompt_cached_tokens, Some(20));
+        assert_eq!(roundtrip.completion_tokens, Some(2));
+        assert_eq!(roundtrip.total_tokens, Some(32));
+    }
+}
+
+#[test]
 fn google_decisions_restores_question_order_and_rejects_unrepresentable_requests() {
     let universal = adapter().request_to_universal(request()).unwrap();
     let mut questions = universal.questions.clone();

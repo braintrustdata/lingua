@@ -113,6 +113,7 @@ impl Provider for BasetenProvider {
             }
             ProviderFormat::Anthropic
             | ProviderFormat::Google
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
             | ProviderFormat::BedrockAnthropic
@@ -142,6 +143,7 @@ impl Provider for BasetenProvider {
             }
             ProviderFormat::Anthropic
             | ProviderFormat::Google
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
             | ProviderFormat::BedrockAnthropic

@@ -1373,7 +1373,7 @@ impl UniversalUsage {
                 let input = self.input_details.as_ref();
                 let output = self.output_details.as_ref();
                 serde_json::json!({
-                    "total_input_tokens": self.prompt_tokens,
+                    "total_input_tokens": inclusive_prompt,
                     "total_output_tokens": self.completion_tokens,
                     "total_tokens": self.total_tokens,
                     "total_cached_tokens": cached_tokens,

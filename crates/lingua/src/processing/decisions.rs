@@ -25,6 +25,8 @@ pub enum DecisionResponseContext {
     Convert {
         source: ProviderFormat,
         target: ProviderFormat,
+        /// Model sent upstream, used when Google omits it from its response.
+        request_model: Option<String>,
         questions: Vec<DecisionQuestion>,
     },
 }
@@ -186,11 +188,13 @@ pub fn transform_decision_request(
     }
     let request = source_adapter.request_to_universal(payload)?;
     let questions = request.questions.clone();
+    let request_model = request.model.clone();
     Ok(DecisionRequestTransform {
         payload: target_adapter.request_from_universal(request)?,
         response_context: DecisionResponseContext::Convert {
             source,
             target,
+            request_model,
             questions,
         },
     })
@@ -209,10 +213,16 @@ pub fn transform_decision_response(
         DecisionResponseContext::Convert {
             source,
             target,
+            request_model,
             questions,
         } => {
-            let response = target_adapter(*target)?
+            let mut response = target_adapter(*target)?
                 .response_to_universal(parse_json_value(&body)?, questions)?;
+            // Gemini Decisions responses omit the model; use the model actually
+            // sent upstream, not an invented identifier or a catalog alias.
+            if *target == ProviderFormat::GoogleDecisions {
+                response.model.clone_from(request_model);
+            }
             source_adapter(*source)?.response_from_universal(response)
         }
     }
