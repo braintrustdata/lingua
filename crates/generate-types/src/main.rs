@@ -2567,9 +2567,18 @@ pub struct Status {}
 #[cfg(test)]
 mod google_post_process_tests {
     use super::{
-        add_type_enum_lowercase_aliases, create_essential_google_schemas,
-        extract_type_name_from_ref, preserve_google_public_enum_variant_names, serde_json,
+        add_enum_lowercase_aliases, add_type_enum_lowercase_aliases,
+        create_essential_google_schemas, extract_type_name_from_ref,
+        preserve_google_public_enum_variant_names, serde_json,
     };
+
+    /// The committed Google types, used to pin generator-synthesized public names.
+    fn google_generated_source() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../lingua/src/providers/google/generated.rs");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+    }
 
     fn discovery_spec_with_media_resolution_refs(refs: &[&str]) -> serde_json::Value {
         let properties = refs
@@ -2609,6 +2618,38 @@ mod google_post_process_tests {
         serde_json::json!({ "schemas": schemas })
     }
 
+    /// `V1mainMediaResolution` is referenced from both `Part.mediaResolution` and
+    /// `FunctionResponsePart.mediaResolution`; both must resolve to one public name.
+    fn discovery_spec_with_shared_media_resolution_ref() -> serde_json::Value {
+        let part_schema = |name: &str| {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "mediaResolution": { "$ref": "V1mainMediaResolution" },
+                    "name": { "type": "string", "description": name }
+                }
+            })
+        };
+        serde_json::json!({
+            "schemas": {
+                "GenerateContentRequest": {
+                    "type": "object",
+                    "properties": {
+                        "part": { "$ref": "Part" },
+                        "functionResponsePart": { "$ref": "FunctionResponsePart" }
+                    }
+                },
+                "GenerateContentResponse": { "type": "object" },
+                "Part": part_schema("Part"),
+                "FunctionResponsePart": part_schema("FunctionResponsePart"),
+                "V1mainMediaResolution": {
+                    "type": "object",
+                    "properties": { "level": { "type": "string" } }
+                }
+            }
+        })
+    }
+
     #[test]
     fn strips_google_v1main_schema_prefix_from_public_definitions_and_refs() {
         let spec = discovery_spec_with_media_resolution_refs(&["V1mainMediaResolution"]);
@@ -2621,6 +2662,28 @@ mod google_post_process_tests {
         assert_eq!(
             definitions["GenerateContentRequest"]["properties"]["mediaResolution0"]["$ref"],
             "#/definitions/MediaResolution"
+        );
+
+        // Two schemas referencing the same prefixed id must share one public name
+        // rather than producing a V1Main-prefixed fallback or a duplicate.
+        let spec = discovery_spec_with_shared_media_resolution_ref();
+
+        let generated = create_essential_google_schemas(&spec).unwrap();
+        let definitions = generated["definitions"].as_object().unwrap();
+
+        assert!(definitions.contains_key("MediaResolution"));
+        assert!(!definitions.contains_key("V1mainMediaResolution"));
+        for parent in ["Part", "FunctionResponsePart"] {
+            assert_eq!(
+                definitions[parent]["properties"]["mediaResolution"]["$ref"],
+                "#/definitions/MediaResolution",
+                "{parent}.mediaResolution must resolve to the public MediaResolution name"
+            );
+        }
+        assert!(
+            !definitions.keys().any(|name| name.starts_with("V1Main")),
+            "no V1Main-prefixed fallback name may be emitted: {:?}",
+            definitions.keys().collect::<Vec<_>>()
         );
     }
 
@@ -2679,5 +2742,145 @@ mod google_post_process_tests {
 
         assert!(output.contains("#[serde(rename = \"NONE\")]\n    None,"));
         assert!(!output.contains("ModeNone"));
+    }
+
+    /// `contentLayers` is an anonymous `items.enum` array on three different
+    /// parent schemas, so the public enum names are synthesized rather than taken
+    /// from a Discovery schema id.
+    fn discovery_spec_with_anonymous_content_layer_enums() -> serde_json::Value {
+        let parent = |members: &[&str]| {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "contentLayers": {
+                        "type": "array",
+                        "description": "Optional. Content layers to return.",
+                        "items": {
+                            "type": "string",
+                            "enum": members,
+                            "enumDescriptions": vec![""; members.len()]
+                        }
+                    }
+                }
+            })
+        };
+        serde_json::json!({
+            "schemas": {
+                "GenerateContentRequest": {
+                    "type": "object",
+                    "properties": {
+                        "documentMetadata": { "$ref": "DocumentMetadata" },
+                        "spreadsheetMetadata": { "$ref": "SpreadsheetMetadata" },
+                        "videoMetadata": { "$ref": "VideoMetadata" }
+                    }
+                },
+                "GenerateContentResponse": { "type": "object" },
+                "DocumentMetadata": parent(&[
+                    "CONTENT_LAYER_UNSPECIFIED",
+                    "PAGE_IMAGE",
+                    "PAGE_TEXT",
+                ]),
+                "SpreadsheetMetadata": parent(&[
+                    "CONTENT_LAYER_UNSPECIFIED",
+                    "DATA",
+                    "FORMULAS",
+                    "VISUAL",
+                ]),
+                "VideoMetadata": parent(&[
+                    "AUDIO",
+                    "CONTENT_LAYER_UNSPECIFIED",
+                    "FRAMES",
+                    "TRANSCRIPT",
+                ]),
+            }
+        })
+    }
+
+    #[test]
+    fn keeps_anonymous_content_layer_enums_scoped_to_their_parent_schemas() {
+        let spec = discovery_spec_with_anonymous_content_layer_enums();
+
+        let generated = create_essential_google_schemas(&spec).unwrap();
+        let definitions = generated["definitions"].as_object().unwrap();
+
+        // Each enum stays inline under its own parent. Hoisting or merging them
+        // would collapse three distinct enums onto one synthesized public name.
+        assert_eq!(
+            definitions["DocumentMetadata"]["properties"]["contentLayers"]["items"]["enum"],
+            serde_json::json!(["CONTENT_LAYER_UNSPECIFIED", "PAGE_IMAGE", "PAGE_TEXT"])
+        );
+        assert_eq!(
+            definitions["SpreadsheetMetadata"]["properties"]["contentLayers"]["items"]["enum"],
+            serde_json::json!(["CONTENT_LAYER_UNSPECIFIED", "DATA", "FORMULAS", "VISUAL"])
+        );
+        assert_eq!(
+            definitions["VideoMetadata"]["properties"]["contentLayers"]["items"]["enum"],
+            serde_json::json!(["AUDIO", "CONTENT_LAYER_UNSPECIFIED", "FRAMES", "TRANSCRIPT"])
+        );
+        assert!(
+            !definitions.keys().any(|name| name.contains("ContentLayer")),
+            "anonymous content-layer enums must not become shared definitions: {:?}",
+            definitions.keys().collect::<Vec<_>>()
+        );
+        // Discovery-only documentation must not reach the JSON Schema handed to quicktype.
+        assert!(
+            definitions["VideoMetadata"]["properties"]["contentLayers"]["items"]
+                .get("enumDescriptions")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn synthesizes_parent_prefixed_names_for_anonymous_content_layer_enums() {
+        let generated = google_generated_source();
+
+        for name in [
+            "DocumentMetadataContentLayer",
+            "SpreadsheetMetadataContentLayer",
+            "VideoMetadataContentLayer",
+        ] {
+            assert!(
+                generated.contains(&format!("pub enum {name} {{")),
+                "{name} must keep its deterministic parent-prefixed public name"
+            );
+        }
+
+        // A collision between the three anonymous enums would surface as a numeric
+        // disambiguation suffix instead of a parent-prefixed name.
+        for suffix in 1..=3 {
+            assert!(
+                !generated.contains(&format!("pub enum ContentLayer{suffix} {{")),
+                "content-layer enum names must not be numerically disambiguated"
+            );
+        }
+        assert!(!generated.contains("pub enum ContentLayer {"));
+
+        // Internal Discovery prefixes must never leak into the public Rust API.
+        assert!(generated.contains("pub struct MediaResolution {"));
+        assert!(!generated.contains("V1Main"));
+        assert!(!generated.contains("V1main"));
+    }
+
+    #[test]
+    fn adds_lowercase_alias_to_bare_thinking_level_variants() {
+        let input = r#"#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ThinkingLevel {
+    High,
+    #[serde(rename = "THINKING_LEVEL_UNSPECIFIED")]
+    ThinkingLevelUnspecified,
+    Xhigh,
+}"#;
+
+        let output = add_enum_lowercase_aliases(input, "ThinkingLevel");
+
+        assert!(output.contains("#[serde(alias = \"xhigh\")]\n    Xhigh,"));
+        assert!(output.contains("#[serde(alias = \"high\")]\n    High,"));
+        // Aliases only widen deserialization: SCREAMING_SNAKE_CASE still drives
+        // serialization, so `Xhigh` keeps emitting "XHIGH".
+        assert!(output.contains("#[serde(rename_all = \"SCREAMING_SNAKE_CASE\")]"));
+        assert!(!output.contains("#[serde(rename = \"xhigh\")]"));
+        assert!(output.contains(
+            "#[serde(rename = \"THINKING_LEVEL_UNSPECIFIED\")]\n    ThinkingLevelUnspecified,"
+        ));
     }
 }
