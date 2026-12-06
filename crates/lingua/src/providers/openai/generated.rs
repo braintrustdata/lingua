@@ -2924,6 +2924,7 @@ pub enum DirectToolCallCallerType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "openai/")]
+#[serde(from = "crate::import_parse::ListOr<ContentInputItemContentList, String>")]
 pub enum InputItemContent {
     InputContentArray(Vec<ContentInputItemContentList>),
     String(String),

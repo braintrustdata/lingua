@@ -3,7 +3,8 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 use crate::import_parse::{
-    MessageParser, try_convert_non_empty, try_parse, try_parse_vec_or_single, try_parsers_in_order,
+    ListOr, MessageParser, has_string_content, try_convert_non_empty, try_parse,
+    try_parse_vec_or_single, try_parsers_in_order,
 };
 use crate::import_value::ImportValue;
 use crate::providers::anthropic::generated;
@@ -28,6 +29,15 @@ use crate::universal::{
     convert::TryFromLLM, message::ProviderOptions,
 };
 use crate::util::media::parse_base64_data_url;
+
+impl From<ListOr<generated::InputContentBlock, String>> for generated::MessageContent {
+    fn from(content: ListOr<generated::InputContentBlock, String>) -> Self {
+        match content {
+            ListOr::List(blocks) => Self::InputContentBlockArray(blocks),
+            ListOr::Other(text) => Self::PurpleString(text),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
@@ -1853,6 +1863,9 @@ fn split_mixed_tool_discovery_message(message: Message) -> Vec<Message> {
 pub(crate) fn try_parse_content_blocks_for_import<V: ImportValue>(
     data: &V,
 ) -> Option<Vec<Message>> {
+    if has_string_content(data) {
+        return None;
+    }
     let blocks = try_parse_vec_or_single::<generated::ContentBlock>(data)?;
     try_convert_non_empty(blocks)
 }

@@ -1,6 +1,6 @@
 use crate::error::ConvertError;
 use crate::import_parse::{
-    non_empty_messages, try_convert_non_empty, try_parse, try_parse_vec_or_single,
+    ListOr, non_empty_messages, try_convert_non_empty, try_parse, try_parse_vec_or_single,
 };
 use crate::import_value::{ImportValue, InputKind};
 use crate::providers::openai::generated as openai;
@@ -259,9 +259,30 @@ pub struct ChatCompletionRequestMessageExt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[serde(from = "crate::import_parse::ListOr<ChatCompletionRequestMessageContentPartExt, String>")]
 pub enum ChatCompletionRequestMessageContentExt {
     Parts(Vec<ChatCompletionRequestMessageContentPartExt>),
     String(String),
+}
+
+impl From<ListOr<ChatCompletionRequestMessageContentPartExt, String>>
+    for ChatCompletionRequestMessageContentExt
+{
+    fn from(content: ListOr<ChatCompletionRequestMessageContentPartExt, String>) -> Self {
+        match content {
+            ListOr::List(parts) => Self::Parts(parts),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<ListOr<openai::ContentInputItemContentList, String>> for openai::InputItemContent {
+    fn from(content: ListOr<openai::ContentInputItemContentList, String>) -> Self {
+        match content {
+            ListOr::List(parts) => Self::InputContentArray(parts),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
