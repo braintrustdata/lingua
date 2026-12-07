@@ -348,9 +348,9 @@ impl ProviderAdapter for AnthropicAdapter {
     }
 
     fn request_requires_json_response(&self, payload: &Value) -> Result<bool, TransformError> {
-        let extras: AnthropicExtrasView = serde_json::from_value(payload.clone())
+        let extras = AnthropicExtrasView::deserialize(payload)
             .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
-        let typed_params: CreateMessageParams = serde_json::from_value(payload.clone())
+        let typed_params = CreateMessageParams::deserialize(payload)
             .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
         let response_format = typed_params
             .output_config
