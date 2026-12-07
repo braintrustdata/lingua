@@ -14,9 +14,13 @@ use ts_rs::TS;
 /// 1. Add a variant here
 /// 2. Update detection heuristics in `processing/detect.rs`
 /// 3. Add conversion logic in `providers/<name>/convert.rs` if needed
+///
+/// Use capability methods when you do not need to distinguish individual
+/// formats. Matches outside this crate must handle future variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ProviderFormat {
     /// OpenAI Chat Completions API format (also used by OpenAI-compatible providers)
     #[serde(rename = "openai", alias = "chat-completions")]
@@ -73,6 +77,50 @@ impl ProviderFormat {
             self,
             ProviderFormat::Decisions | ProviderFormat::TypeSafe | ProviderFormat::GoogleDecisions
         )
+    }
+
+    /// Returns true if streamed tool signatures can occur without reasoning content.
+    pub fn supports_tool_signatures_without_reasoning(&self) -> bool {
+        match self {
+            Self::ChatCompletions | Self::Google => true,
+            Self::Anthropic
+            | Self::BedrockAnthropic
+            | Self::VertexAnthropic
+            | Self::Mistral
+            | Self::Converse
+            | Self::Responses
+            | Self::Decisions
+            | Self::GoogleDecisions
+            | Self::TypeSafe
+            | Self::Unknown => false,
+        }
+    }
+
+    /// Returns the primary input field in the request body.
+    pub fn request_input_field(&self) -> &'static str {
+        match self {
+            Self::Responses | Self::Decisions | Self::GoogleDecisions => "input",
+            Self::TypeSafe => "state",
+            Self::Google => "contents",
+            Self::ChatCompletions
+            | Self::Anthropic
+            | Self::Mistral
+            | Self::Converse
+            | Self::BedrockAnthropic
+            | Self::VertexAnthropic
+            | Self::Unknown => "messages",
+        }
+    }
+
+    /// Returns the primary output field in the response body.
+    pub fn response_output_field(&self) -> &'static str {
+        match self {
+            Self::ChatCompletions | Self::Mistral | Self::Unknown => "choices",
+            Self::Anthropic | Self::BedrockAnthropic | Self::VertexAnthropic => "content",
+            Self::Google => "candidates",
+            Self::Converse | Self::Responses => "output",
+            Self::Decisions | Self::GoogleDecisions | Self::TypeSafe => "answers",
+        }
     }
 }
 

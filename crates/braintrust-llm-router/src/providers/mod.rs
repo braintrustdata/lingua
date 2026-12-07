@@ -275,15 +275,7 @@ pub(crate) fn enable_streaming_payload(payload: Bytes, format: ProviderFormat) -
             // selected by the request path rather than the JSON payload.
             object.insert("stream".into(), Value::Bool(true));
         }
-        ProviderFormat::Google
-        | ProviderFormat::Mistral
-        | ProviderFormat::Converse
-        | ProviderFormat::BedrockAnthropic
-        | ProviderFormat::VertexAnthropic
-        | ProviderFormat::Decisions
-        | ProviderFormat::GoogleDecisions
-        | ProviderFormat::TypeSafe
-        | ProviderFormat::Unknown => return payload,
+        _ => return payload,
     }
 
     match serde_json::to_vec(&value) {
