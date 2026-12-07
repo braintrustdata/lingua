@@ -12,11 +12,7 @@ fn body_model_field(format: ProviderFormat) -> Option<&'static str> {
         | ProviderFormat::Decisions
         | ProviderFormat::GoogleDecisions
         | ProviderFormat::TypeSafe => Some("model"),
-        ProviderFormat::Google
-        | ProviderFormat::Converse
-        | ProviderFormat::BedrockAnthropic
-        | ProviderFormat::VertexAnthropic
-        | ProviderFormat::Unknown => None,
+        _ => None,
     }
 }
 
