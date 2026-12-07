@@ -31,3 +31,26 @@ Add router round trips covering rewritten and preserved request models, and cach
 The existing unknown-model HTTP fixture reuses idle connections across destroyed test runtimes. Disable idle pooling for that fixture only, retaining all status, streaming, and body assertions.
 Validate focused decision processing, Google decision and usage tests, router decision tests and the failing unknown-model test, shell output and syntax, formatting, and typed-boundary checks. Use the existing offline fixtures because the capture harness has no Gemini Decisions client.
 Google-source cross-format routing must also reject before preparing an upstream request: the Google response serializer is explicitly unsupported. Extend the existing TypeSafe preflight check and cover OpenAI and TypeSafe targets in Rust and WASM tests; retain native passthrough and the supported OpenAI-to-Google route.
+
+## Decision provider review fixes
+
+Baseten advertises OpenAI Decisions, so a Decisions route can select `/v1/decisions` instead of the documented `/v1/systemone`.
+Remove that format and reject it explicitly, while keeping chat and Responses routes.
+Parallel forwards the routing-only `model`, which its schema forbids.
+Use a typed transport view to remove only that field, preserve caller-supplied `mode`, and retain response model normalization.
+Perplexity accepts image_url parts in state, but does not accept TypeSafe assets or define their placeholder semantics.
+TypeSafe assets can also occur in question instructions; moving those images into shared state would change their scope.
+Reject any top-level assets field with InvalidRequest before sending, and preserve native payload bytes when assets is absent.
+Gemini can return answers without usage, while the canonical OpenAI response requires usage.
+Serialize an explicit compatibility envelope without usage for that case, using canonical answer types and the existing answer conversion.
+Keep strict native OpenAI validation and known token counts unchanged; unknown counts must stay unknown.
+
+Target files are the Baseten, Parallel, and Perplexity router providers, their system_one_providers tests, the OpenAI decision adapter and answer conversion, and decision payload tests.
+Add focused routing/HTTP tests for the three providers, including Parallel mode presence/absence, Perplexity preflight rejection and native byte preservation, plus a WASM test for a Gemini answers-only response.
+No transform snapshots or expected differences should change.
+The named Gemini video limitation is out of scope.
+
+Validate the new payload case with `make capture FILTER=geminiDecisionWithoutUsage` before implementation, focused provider and decision tests, and a second capture after the fix.
+The capture harness has no Gemini Decisions client, so the answers-only case is an offline payload regression test.
+Run `cargo test -p braintrust-llm-router`, `cargo test -p lingua`, `make test-payloads`, payload fixture sync, the cross-provider guard, clippy with `-D warnings`, formatting, and both typed-boundary checks against main.
+Only regenerate failed artifacts if a code fix makes them stale.

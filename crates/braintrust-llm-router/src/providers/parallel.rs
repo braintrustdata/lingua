@@ -93,6 +93,17 @@ impl crate::providers::Provider for ParallelProvider {
         if format != ProviderFormat::TypeSafe {
             return Err(Error::NoProvider(format));
         }
+        // The model selects the router route; Parallel selects its model with mode.
+        // Preserve native fields without supplying a mode the caller did not send.
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct Request {
+            #[serde(rename = "model", skip_serializing)]
+            _model: Option<serde::de::IgnoredAny>,
+            #[serde(flatten)]
+            fields: std::collections::BTreeMap<String, Value>,
+        }
+        let request: Request = serde_json::from_slice(&payload)?;
+        let payload = serde_json::to_vec(&request)?;
         let url = v1_api_url(&self.config.endpoint, "decisions")?;
         let mut headers = client_headers.to_json_headers();
         if let Some(key) = auth.api_key() {

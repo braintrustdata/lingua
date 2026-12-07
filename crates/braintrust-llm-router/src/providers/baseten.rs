@@ -83,7 +83,6 @@ impl Provider for BasetenProvider {
         vec![
             ProviderFormat::ChatCompletions,
             ProviderFormat::Responses,
-            ProviderFormat::Decisions,
             ProviderFormat::TypeSafe,
         ]
     }
@@ -104,14 +103,13 @@ impl Provider for BasetenProvider {
                     .complete_at_url(url, payload, auth, client_headers)
                     .await
             }
-            ProviderFormat::ChatCompletions
-            | ProviderFormat::Responses
-            | ProviderFormat::Decisions => {
+            ProviderFormat::ChatCompletions | ProviderFormat::Responses => {
                 self.openai
                     .complete(payload, auth, spec, format, client_headers)
                     .await
             }
-            ProviderFormat::Anthropic
+            ProviderFormat::Decisions
+            | ProviderFormat::Anthropic
             | ProviderFormat::Google
             | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral
@@ -134,14 +132,13 @@ impl Provider for BasetenProvider {
             ProviderFormat::TypeSafe => Err(Error::InvalidRequest(
                 "Baseten System One decisions do not support streaming".into(),
             )),
-            ProviderFormat::ChatCompletions
-            | ProviderFormat::Responses
-            | ProviderFormat::Decisions => {
+            ProviderFormat::ChatCompletions | ProviderFormat::Responses => {
                 self.openai
                     .complete_stream(payload, auth, spec, format, client_headers)
                     .await
             }
-            ProviderFormat::Anthropic
+            ProviderFormat::Decisions
+            | ProviderFormat::Anthropic
             | ProviderFormat::Google
             | ProviderFormat::GoogleDecisions
             | ProviderFormat::Mistral

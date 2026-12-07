@@ -2,7 +2,7 @@
 OpenAI Decisions adapter for decision request and response transformation.
 */
 
-use super::decisions::question_from_param;
+use super::decisions::{answer_to_resource, question_from_param};
 use super::decisions_generated::{
     AnswerResource, DecisionRequest, DecisionResponse, QuestionParam, ResponseUsageResource,
 };
@@ -16,7 +16,7 @@ use crate::serde_json::Value;
 use crate::universal::convert::TryFromLLM;
 use crate::universal::{DecisionQuestion, UniversalDecisionRequest, UniversalDecisionResponse};
 use bytes::Bytes;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Adapter for the OpenAI Decisions API.
 pub struct DecisionsAdapter;
@@ -154,6 +154,28 @@ impl DecisionAdapter for DecisionsAdapter {
         &self,
         response: UniversalDecisionResponse,
     ) -> Result<Bytes, TransformError> {
+        // OpenAI requires usage, but other decision providers may not report it.
+        // In cross-provider responses, omit unknown usage rather than invent counts
+        // or discard answers. Native OpenAI validation remains strict.
+        if response.usage.is_none() {
+            #[derive(Serialize)]
+            struct ResponseWithoutUsage {
+                model: String,
+                answers: Vec<AnswerResource>,
+            }
+            return serialize_payload(&ResponseWithoutUsage {
+                model: response.model.ok_or_else(|| {
+                    crate::error::ConvertError::MissingRequiredField {
+                        field: "model".into(),
+                    }
+                })?,
+                answers: response
+                    .answers
+                    .into_iter()
+                    .map(answer_to_resource)
+                    .collect(),
+            });
+        }
         let response: DecisionResponse = TryFromLLM::try_from(response)?;
         serialize_payload(&response)
     }
