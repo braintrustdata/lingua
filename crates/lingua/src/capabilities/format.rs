@@ -14,9 +14,6 @@ use ts_rs::TS;
 /// 1. Add a variant here
 /// 2. Update detection heuristics in `processing/detect.rs`
 /// 3. Add conversion logic in `providers/<name>/convert.rs` if needed
-///
-/// Use capability methods when you do not need to distinguish individual
-/// formats. Matches outside this crate must handle future variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 #[serde(rename_all = "lowercase")]
