@@ -785,6 +785,49 @@ async fn decision_providers_include_retry_after() {
 }
 
 #[tokio::test]
+async fn openai_compatible_chat_and_responses_do_not_include_retry_after() {
+    for alias in ["openai", "baseten", "perplexity"] {
+        for (format, api_path) in [
+            (ProviderFormat::ChatCompletions, "/v1/chat/completions"),
+            (ProviderFormat::Responses, "/v1/responses"),
+        ] {
+            let server = MockServer::start().await;
+            let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
+            let provider = test_provider(alias, &endpoint);
+            Mock::given(method("POST"))
+                .and(path(api_path))
+                .respond_with(
+                    ResponseTemplate::new(429)
+                        .insert_header("retry-after", "7")
+                        .set_body_string("temporarily unavailable"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = provider
+                .complete(
+                    Bytes::from_static(b"{}"),
+                    &api_key_auth("vendor-test-key"),
+                    &ModelSpec {
+                        format,
+                        ..spec("test-model", alias)
+                    },
+                    format,
+                    &ClientHeaders::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Provider { .. }),
+                "{alias} {format:?}: {error:?}"
+            );
+            assert_eq!(error.retry_after(), None, "{alias} {format:?}: {error:?}");
+            assert!(!error.is_retryable(), "{alias} {format:?}: {error:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn retryable_errors_include_retry_after() {
     for status in [429, 503] {
         for &(alias, model, api_path, _) in VENDORS {

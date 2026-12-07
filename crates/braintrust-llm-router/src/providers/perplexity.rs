@@ -100,7 +100,7 @@ impl Provider for PerplexityProvider {
                 let base = self.openai.resolve_base(Some(&spec.model))?;
                 let url = v1_api_url(&base, "decisions")?;
                 self.openai
-                    .complete_at_url(url, payload, auth, client_headers)
+                    .complete_at_url(url, payload, auth, client_headers, true)
                     .await
             }
             ProviderFormat::ChatCompletions | ProviderFormat::Responses => {
