@@ -5136,34 +5136,30 @@ pub enum HostedToolType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct FunctionTool {
+    /// The name of the function to call.
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[ts(type = "unknown")]
+    pub parameters: serde_json::Map<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub allowed_callers: Option<Vec<serde_json::Value>>,
+    pub output_schema: Option<serde_json::Map<String, serde_json::Value>>,
+    pub strict: bool,
     /// Whether this function is deferred and loaded via tool search.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defer_loading: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// The name of the function to call.
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub output_schema: Option<serde_json::Map<String, serde_json::Value>>,
-    #[ts(type = "unknown")]
-    pub parameters: serde_json::Map<String, serde_json::Value>,
-    pub strict: bool,
+    pub allowed_callers: Option<Vec<serde_json::Value>>,
 }
 
 /// A custom tool that processes input using a specified format. Learn more about   [custom tools](/docs/guides/function-calling#custom-tools)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct CustomToolParam {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub allowed_callers: Option<Vec<serde_json::Value>>,
-    /// Whether this tool should be deferred and discovered via tool search.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub defer_loading: Option<bool>,
+    /// The name of the custom tool, used to identify it in tool calls.
+    pub name: String,
     /// Optional description of the custom tool, used to provide more context.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -5171,17 +5167,20 @@ pub struct CustomToolParam {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub format: Option<serde_json::Value>,
-    /// The name of the custom tool, used to identify it in tool calls.
-    pub name: String,
+    /// Whether this tool should be deferred and discovered via tool search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defer_loading: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub allowed_callers: Option<Vec<serde_json::Value>>,
 }
 
 /// A tool that searches for relevant content from uploaded files. Learn more about the [file search tool](https://platform.openai.com/docs/guides/tools-file-search).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct FileSearchTool {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub filters: Option<serde_json::Value>,
+    /// The IDs of the vector stores to search.
+    pub vector_store_ids: Vec<String>,
     /// The maximum number of results to return. This number should be between 1 and 50 inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_num_results: Option<i64>,
@@ -5189,8 +5188,9 @@ pub struct FileSearchTool {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub ranking_options: Option<serde_json::Value>,
-    /// The IDs of the vector stores to search.
-    pub vector_store_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub filters: Option<serde_json::Value>,
 }
 
 /// A tool that controls a virtual computer. Learn more about the [computer tool](https://platform.openai.com/docs/guides/tools-computer-use).
@@ -5202,13 +5202,13 @@ pub struct ComputerTool {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct ComputerUsePreviewTool {
-    /// The height of the computer display.
-    pub display_height: i64,
-    /// The width of the computer display.
-    pub display_width: i64,
     /// The type of computer environment to control.
     #[ts(type = "unknown")]
     pub environment: serde_json::Value,
+    /// The width of the computer display.
+    pub display_width: i64,
+    /// The height of the computer display.
+    pub display_height: i64,
 }
 
 /// Search the Internet for sources related to the prompt. Learn more about the
@@ -5219,12 +5219,12 @@ pub struct WebSearchTool {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub filters: Option<serde_json::Value>,
-    /// High level guidance for the amount of context window space to use for the search. One of `low`, `medium`, or `high`. `medium` is the default.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub search_context_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub user_location: Option<serde_json::Value>,
+    /// High level guidance for the amount of context window space to use for the search. One of `low`, `medium`, or `high`. `medium` is the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_context_size: Option<String>,
 }
 
 /// Give the model access to additional tools via remote Model Context Protocol
@@ -5232,17 +5232,12 @@ pub struct WebSearchTool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct MCPTool {
+    /// A label for this MCP server, used to identify it in tool calls.
+    pub server_label: String,
+    /// The URL for the MCP server. One of `server_url`, `connector_id`, or
+    /// `tunnel_id` must be provided.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub allowed_callers: Option<Vec<serde_json::Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub allowed_tools: Option<serde_json::Value>,
-    /// An OAuth access token that can be used with a remote MCP server, either
-    /// with a custom MCP server URL or a service connector. Your application
-    /// must handle the OAuth authorization flow and provide the token here.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub authorization: Option<String>,
+    pub server_url: Option<String>,
     /// Identifier for service connectors, like those available in ChatGPT. One of
     /// `server_url`, `connector_id`, or `tunnel_id` must be provided. Learn more
     /// about service connectors [here](/docs/guides/tools-remote-mcp#connectors).
@@ -5259,42 +5254,47 @@ pub struct MCPTool {
     /// - SharePoint: `connector_sharepoint`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connector_id: Option<String>,
-    /// Whether this MCP tool is deferred and discovered via tool search.
+    /// The Secure MCP Tunnel ID to use instead of a direct server URL. One of
+    /// `server_url`, `connector_id`, or `tunnel_id` must be provided.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub defer_loading: Option<bool>,
+    pub tunnel_id: Option<String>,
+    /// An OAuth access token that can be used with a remote MCP server, either
+    /// with a custom MCP server URL or a service connector. Your application
+    /// must handle the OAuth authorization flow and provide the token here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
+    /// Optional description of the MCP server, used to provide more context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub headers: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
+    pub allowed_tools: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub allowed_callers: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
     pub require_approval: Option<serde_json::Value>,
-    /// Optional description of the MCP server, used to provide more context.
+    /// Whether this MCP tool is deferred and discovered via tool search.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub server_description: Option<String>,
-    /// A label for this MCP server, used to identify it in tool calls.
-    pub server_label: String,
-    /// The URL for the MCP server. One of `server_url`, `connector_id`, or
-    /// `tunnel_id` must be provided.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub server_url: Option<String>,
-    /// The Secure MCP Tunnel ID to use instead of a direct server URL. One of
-    /// `server_url`, `connector_id`, or `tunnel_id` must be provided.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tunnel_id: Option<String>,
+    pub defer_loading: Option<bool>,
 }
 
 /// A tool that runs Python code to help generate a response to a prompt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct CodeInterpreterTool {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub allowed_callers: Option<Vec<serde_json::Value>>,
     /// The code interpreter container. Can be a container ID or an object that
     /// specifies uploaded file IDs to make available to your code, along with an
     /// optional `memory_limit` setting.
     #[ts(type = "unknown")]
     pub container: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub allowed_callers: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -5305,10 +5305,27 @@ pub struct ProgrammaticToolCallingParam {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct ImageGenTool {
-    /// Whether to generate a new image or edit an existing image. Default: `auto`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub action: Option<serde_json::Value>,
+    pub model: Option<serde_json::Value>,
+    /// The quality of the generated image. One of `low`, `medium`, `high`,
+    /// or `auto`. Default: `auto`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    /// The size of the generated images. For `gpt-image-2` and `gpt-image-2-2026-04-21`, arbitrary resolutions are supported as `WIDTHxHEIGHT` strings, for example `1536x864`. Width and height must both be divisible by 16 and the requested aspect ratio must be between 1:3 and 3:1. Resolutions above `2560x1440` are experimental, and the maximum supported resolution is `3840x2160`. The requested size must also satisfy the model's current pixel and edge limits. The standard sizes `1024x1024`, `1536x1024`, and `1024x1536` are supported by the GPT image models; `auto` is supported for models that allow automatic sizing. For `dall-e-2`, use one of `256x256`, `512x512`, or `1024x1024`. For `dall-e-3`, use one of `1024x1024`, `1792x1024`, or `1024x1792`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub size: Option<serde_json::Value>,
+    /// The output format of the generated image. One of `png`, `webp`, or
+    /// `jpeg`. Default: `png`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<String>,
+    /// Compression level for the output image. Default: 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_compression: Option<i64>,
+    /// Moderation level for the generated image. Default: `auto`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<String>,
     /// Background type for the generated image. One of `transparent`,
     /// `opaque`, or `auto`. Default: `auto`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5321,30 +5338,13 @@ pub struct ImageGenTool {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub input_image_mask: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(type = "unknown")]
-    pub model: Option<serde_json::Value>,
-    /// Moderation level for the generated image. Default: `auto`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub moderation: Option<String>,
-    /// Compression level for the output image. Default: 100.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_compression: Option<i64>,
-    /// The output format of the generated image. One of `png`, `webp`, or
-    /// `jpeg`. Default: `png`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_format: Option<String>,
     /// Number of partial images to generate in streaming mode, from 0 (default value) to 3.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_images: Option<i64>,
-    /// The quality of the generated image. One of `low`, `medium`, `high`,
-    /// or `auto`. Default: `auto`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub quality: Option<String>,
-    /// The size of the generated images. For `gpt-image-2` and `gpt-image-2-2026-04-21`, arbitrary resolutions are supported as `WIDTHxHEIGHT` strings, for example `1536x864`. Width and height must both be divisible by 16 and the requested aspect ratio must be between 1:3 and 3:1. Resolutions above `2560x1440` are experimental, and the maximum supported resolution is `3840x2160`. The requested size must also satisfy the model's current pixel and edge limits. The standard sizes `1024x1024`, `1536x1024`, and `1024x1536` are supported by the GPT image models; `auto` is supported for models that allow automatic sizing. For `dall-e-2`, use one of `256x256`, `512x512`, or `1024x1024`. For `dall-e-3`, use one of `1024x1024`, `1792x1024`, or `1024x1792`.
+    /// Whether to generate a new image or edit an existing image. Default: `auto`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub size: Option<serde_json::Value>,
+    pub action: Option<serde_json::Value>,
 }
 
 /// A tool that allows the model to execute shell commands in a local environment.
@@ -5358,20 +5358,20 @@ pub struct LocalShellToolParam {}
 pub struct FunctionShellToolParam {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub allowed_callers: Option<Vec<serde_json::Value>>,
+    pub environment: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub environment: Option<serde_json::Value>,
+    pub allowed_callers: Option<Vec<serde_json::Value>>,
 }
 
 /// Groups function/custom tools under a shared namespace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct NamespaceToolParam {
-    /// A description of the namespace shown to the model.
-    pub description: String,
     /// The namespace name used in tool calls (for example, `crm`).
     pub name: String,
+    /// A description of the namespace shown to the model.
+    pub description: String,
     /// The function/custom tools available inside this namespace.
     #[ts(type = "unknown")]
     pub tools: Vec<serde_json::Value>,
@@ -5381,12 +5381,12 @@ pub struct NamespaceToolParam {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub struct ToolSearchToolParam {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
     /// Whether tool search is executed by the server or by the client.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub execution: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub parameters: Option<serde_json::Value>,
@@ -5398,14 +5398,14 @@ pub struct ToolSearchToolParam {
 pub struct WebSearchPreviewTool {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub search_content_types: Option<Vec<serde_json::Value>>,
+    pub user_location: Option<serde_json::Value>,
     /// High level guidance for the amount of context window space to use for the search. One of `low`, `medium`, or `high`. `medium` is the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
     pub search_context_size: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "unknown")]
-    pub user_location: Option<serde_json::Value>,
+    pub search_content_types: Option<Vec<serde_json::Value>>,
 }
 
 /// Allows the assistant to create, delete, or update files using unified diffs.
