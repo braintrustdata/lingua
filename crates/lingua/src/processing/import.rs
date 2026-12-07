@@ -341,6 +341,65 @@ pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
     )
 }
 
+#[cfg(feature = "anthropic")]
+fn might_import_anthropic_reasoning(item: &impl ImportValue) -> bool {
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Candidate {
+        #[serde(default, rename = "type")]
+        block_or_response: Field<IgnoredAny>,
+        #[serde(default)]
+        messages: Field<IgnoredAny>,
+        role: Option<anthropic::MessageRole>,
+        #[serde(default, deserialize_with = "has_thinking_block")]
+        content: bool,
+    }
+
+    fn has_thinking_block<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        struct Content;
+
+        impl<'de> Visitor<'de> for Content {
+            type Value = bool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("Anthropic message content")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<bool, A::Error> {
+                #[derive(Deserialize)]
+                struct Part {
+                    #[serde(rename = "type")]
+                    kind: anthropic::InputContentBlockType,
+                }
+
+                while let Some(part) = parts.next_element::<Part>()? {
+                    if part.kind == anthropic::InputContentBlockType::Thinking {
+                        while parts.next_element::<IgnoredAny>()?.is_some() {}
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Content)
+    }
+
+    item.kind() != InputKind::Object
+        || item.parse::<Candidate>().is_none_or(|candidate| {
+            candidate.block_or_response.is_present()
+                || candidate.messages.is_present()
+                || (candidate.role == Some(anthropic::MessageRole::Assistant) && candidate.content)
+        })
+}
+
 fn import_mixed_message_item<V: ImportValue>(
     item: &V,
     index: usize,
@@ -367,19 +426,22 @@ fn import_mixed_message_item<V: ImportValue>(
     // Native Anthropic thinking blocks must use the canonical parser so adjacent text
     // metadata survives. Keep the existing parser order for every other role message.
     #[cfg(feature = "anthropic")]
-    let mut parsed_messages = try_parse_anthropic_for_import(item).filter(|messages| {
-        messages.iter().any(|message| {
-            matches!(
-                message,
-                Message::Assistant {
-                    content: AssistantContent::Array(parts),
-                    ..
-                } if parts.iter().any(|part| {
-                    matches!(part, AssistantContentPart::Reasoning { .. })
-                })
-            )
-        })
-    });
+    let mut parsed_messages = might_import_anthropic_reasoning(item)
+        .then(|| try_parse_anthropic_for_import(item))
+        .flatten()
+        .filter(|messages| {
+            messages.iter().any(|message| {
+                matches!(
+                    message,
+                    Message::Assistant {
+                        content: AssistantContent::Array(parts),
+                        ..
+                    } if parts.iter().any(|part| {
+                        matches!(part, AssistantContentPart::Reasoning { .. })
+                    })
+                )
+            })
+        });
     #[cfg(not(feature = "anthropic"))]
     let mut parsed_messages = None;
 
@@ -1432,6 +1494,25 @@ mod tests {
                     && encrypted_content == "reasoning-signature"
                     && visible == "visible answer"
             )
+        ));
+    }
+
+    // A request wrapper can contain thinking even when its own role is not assistant.
+    #[test]
+    fn imports_anthropic_thinking_inside_role_bearing_request() {
+        let parts = import_assistant_parts(crate::serde_json::json!([{
+            "role": "user",
+            "model": "claude-haiku-4-5",
+            "max_tokens": 100,
+            "messages": [{
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "internal", "signature": "sig"}]
+            }]
+        }]));
+        assert!(matches!(
+            parts.as_slice(),
+            [AssistantContentPart::Reasoning { text, encrypted_content }]
+                if text == "internal" && encrypted_content.as_deref() == Some("sig")
         ));
     }
 
