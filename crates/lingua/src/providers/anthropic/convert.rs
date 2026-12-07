@@ -1487,22 +1487,9 @@ fn input_content_block_is_tool_result(block: &generated::InputContentBlock) -> b
     )
 }
 
-fn mixed_user_tool_result_groups(
-    input_msg: generated::InputMessage,
-) -> Option<Vec<generated::InputMessage>> {
-    if !matches!(input_msg.role, generated::MessageRole::User) {
-        return None;
-    }
-
-    let generated::MessageContent::InputContentBlockArray(blocks) = input_msg.content else {
-        return None;
-    };
-
-    let has_tool_results = blocks.iter().any(input_content_block_is_tool_result);
-    if !has_tool_results || blocks.iter().all(input_content_block_is_tool_result) {
-        return None;
-    }
-
+fn split_user_tool_result_groups(
+    blocks: Vec<generated::InputContentBlock>,
+) -> Vec<generated::InputMessage> {
     let mut groups = Vec::new();
     let mut current_blocks = Vec::new();
     let mut current_is_tool_result = None;
@@ -1528,7 +1515,7 @@ fn mixed_user_tool_result_groups(
         });
     }
 
-    Some(groups)
+    groups
 }
 
 fn text_input_content_block(text: String) -> generated::InputContentBlock {
@@ -1717,23 +1704,9 @@ fn try_merge_adjacent_assistant_tool_discovery_message(
 }
 
 fn split_assistant_tool_discovery_result_message(
-    input_message: generated::InputMessage,
-) -> Result<Option<Vec<Message>>, ConvertError> {
-    if input_message.role != generated::MessageRole::Assistant {
-        return Ok(None);
-    }
-
-    let generated::MessageContent::InputContentBlockArray(blocks) = input_message.content else {
-        return Ok(None);
-    };
-
-    if !blocks.iter().any(|block| {
-        block.input_content_block_type == generated::InputContentBlockType::ToolSearchToolResult
-    }) {
-        return Ok(None);
-    }
-
-    let mut messages = Vec::new();
+    blocks: Vec<generated::InputContentBlock>,
+    messages: &mut Vec<Message>,
+) -> Result<(), ConvertError> {
     let mut assistant_blocks = Vec::new();
 
     for block in blocks {
@@ -1774,7 +1747,7 @@ fn split_assistant_tool_discovery_result_message(
         )?);
     }
 
-    Ok(Some(messages))
+    Ok(())
 }
 
 pub(crate) fn anthropic_input_messages_to_universal_messages(
@@ -1784,22 +1757,39 @@ pub(crate) fn anthropic_input_messages_to_universal_messages(
     // message. Anthropic user messages can mix text and tool_result blocks in a
     // single content array, which needs to become ordered user/tool messages so
     // OpenAI targets receive the required tool output after each tool call.
-    let mut messages = Vec::new();
+    use generated::{InputContentBlockType, MessageContent, MessageRole};
+
+    let mut messages = Vec::with_capacity(input_messages.len());
 
     for input_message in input_messages {
-        if let Some(groups) = split_assistant_tool_discovery_result_message(input_message.clone())?
-        {
-            messages.extend(groups);
-        } else if let Some(groups) = mixed_user_tool_result_groups(input_message.clone()) {
-            for group in groups {
-                messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
-                    group,
-                )?);
+        match input_message {
+            generated::InputMessage {
+                role: MessageRole::Assistant,
+                content: MessageContent::InputContentBlockArray(blocks),
+            } if blocks.iter().any(|block| {
+                block.input_content_block_type == InputContentBlockType::ToolSearchToolResult
+            }) =>
+            {
+                split_assistant_tool_discovery_result_message(blocks, &mut messages)?
             }
-        } else {
-            messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
-                input_message,
-            )?);
+            generated::InputMessage {
+                role: MessageRole::User,
+                content: MessageContent::InputContentBlockArray(blocks),
+            } if blocks.split_first().is_some_and(|(first, rest)| {
+                let first_is_tool_result = input_content_block_is_tool_result(first);
+                rest.iter()
+                    .any(|block| input_content_block_is_tool_result(block) != first_is_tool_result)
+            }) =>
+            {
+                for group in split_user_tool_result_groups(blocks) {
+                    messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
+                        group,
+                    )?);
+                }
+            }
+            input => messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
+                input,
+            )?),
         }
     }
 
