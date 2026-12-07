@@ -449,9 +449,9 @@ enum ResponsesTextMessageEventView {
 }
 
 pub(crate) fn responses_text_message_event(
-    payload: Value,
+    payload: &Value,
 ) -> Result<ResponsesTextMessageEvent, TransformError> {
-    let event: ResponsesTextMessageEventView = serde_json::from_value(payload).map_err(|e| {
+    let event = ResponsesTextMessageEventView::deserialize(payload).map_err(|e| {
         TransformError::DeserializationFailed(format!("Responses stream event: {e}"))
     })?;
     let message_item = |added: ResponsesOutputItemAddedEvent, done: bool| {

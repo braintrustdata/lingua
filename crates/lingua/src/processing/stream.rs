@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use crate::capabilities::ProviderFormat;
 use crate::processing::adapters::adapter_for_format;
 use crate::processing::transform::{
-    TransformError, TransformResult, serialize_stream_value, transform_stream_chunk_step,
+    StreamTransformStep, TransformError, encode_stream_chunk, serialize_stream_value,
+    transform_stream_chunk_step,
 };
 #[cfg(feature = "openai")]
 use crate::providers::openai::generated::MessagePhase;
@@ -186,6 +187,14 @@ impl StreamTransformSession {
             self.allow_full_response_fallback,
             |source_format, universal| self.retain_anthropic_usage(source_format, universal),
         )?;
+        if let Some(bytes) = step.passthrough {
+            return Ok(vec![StreamOutputChunk {
+                data: bytes,
+                event_type: step.event_type,
+            }]);
+        }
+
+        let bytes = self.encode_stream_step(&step)?;
         if let Some(universal) = &step.universal {
             observe(universal);
         }
@@ -197,17 +206,8 @@ impl StreamTransformSession {
             return Ok(Vec::new());
         }
 
-        if step.is_passthrough {
-            return Ok(vec![StreamOutputChunk {
-                data: step.result.into_bytes(),
-                event_type: step.event_type,
-            }]);
-        }
-
-        let result = self.normalize_source_stream_result(&step)?;
-
         let chunks = build_session_chunks(
-            result,
+            bytes,
             step.source_format,
             self.target_format,
             step.universal.as_ref(),
@@ -329,87 +329,55 @@ impl StreamTransformSession {
         Ok(false)
     }
 
-    fn normalize_source_stream_result(
-        &mut self,
-        step: &crate::processing::transform::StreamTransformStep,
-    ) -> Result<TransformResult, TransformError> {
-        if step.source_format == ProviderFormat::Converse
-            && self.target_format == ProviderFormat::ChatCompletions
-            && step.source_is_native_stream
-        {
-            return self.normalize_bedrock_to_openai_stream_result(step);
-        }
-
-        if step.source_format == ProviderFormat::Responses
-            && self.target_format != ProviderFormat::Responses
-            && step.source_is_native_stream
-        {
-            return self.normalize_responses_tool_call_indexes_stream_result(step);
-        }
-
-        Ok(step.result.clone())
-    }
-
-    fn normalize_bedrock_to_openai_stream_result(
-        &mut self,
-        step: &crate::processing::transform::StreamTransformStep,
-    ) -> Result<TransformResult, TransformError> {
-        let Some(mut universal) = step.universal.clone() else {
-            return Ok(step.result.clone());
+    fn encode_stream_step(&mut self, step: &StreamTransformStep) -> Result<Bytes, TransformError> {
+        let remap_bedrock = step.source_is_native_stream
+            && step.source_format == ProviderFormat::Converse
+            && self.target_format == ProviderFormat::ChatCompletions;
+        let remap_responses = step.source_is_native_stream
+            && step.source_format == ProviderFormat::Responses
+            && self.target_format != ProviderFormat::Responses;
+        let mut normalized;
+        let universal = match &step.universal {
+            Some(chunk)
+                if (remap_bedrock || remap_responses)
+                    && chunk.choices.iter().any(|choice| {
+                        choice
+                            .delta
+                            .as_ref()
+                            .and_then(|delta| delta.get("tool_calls"))
+                            .and_then(Value::as_array)
+                            .is_some_and(|calls| !calls.is_empty())
+                    }) =>
+            {
+                normalized = chunk.clone();
+                if remap_bedrock {
+                    self.remap_bedrock_tool_call_indexes(&mut normalized);
+                } else {
+                    self.remap_responses_tool_call_indexes(&mut normalized);
+                }
+                Some(&normalized)
+            }
+            other => other.as_ref(),
         };
 
-        self.remap_bedrock_tool_call_indexes(&mut universal);
-
-        let should_reset = universal
-            .choices
-            .iter()
-            .any(|choice| choice.finish_reason.is_some());
-
-        let target_adapter = adapter_for_format(self.target_format)
-            .ok_or(TransformError::UnsupportedTargetFormat(self.target_format))?;
-        let bytes = serialize_stream_value(&target_adapter.stream_from_universal(&universal)?)?;
-
-        if should_reset {
-            self.bedrock_tool_call_indexes.clear();
-            self.next_bedrock_tool_call_index = 0;
+        let bytes = encode_stream_chunk(universal, self.target_format)?;
+        if (remap_bedrock || remap_responses)
+            && universal.is_some_and(|chunk| {
+                chunk
+                    .choices
+                    .iter()
+                    .any(|choice| choice.finish_reason.is_some())
+            })
+        {
+            if remap_bedrock {
+                self.bedrock_tool_call_indexes.clear();
+                self.next_bedrock_tool_call_index = 0;
+            } else {
+                self.responses_tool_call_indexes.clear();
+                self.next_responses_tool_call_index = 0;
+            }
         }
-
-        Ok(TransformResult::Transformed {
-            bytes,
-            source_format: step.source_format,
-            actual_target_format: self.target_format,
-        })
-    }
-
-    fn normalize_responses_tool_call_indexes_stream_result(
-        &mut self,
-        step: &crate::processing::transform::StreamTransformStep,
-    ) -> Result<TransformResult, TransformError> {
-        let Some(mut universal) = step.universal.clone() else {
-            return Ok(step.result.clone());
-        };
-
-        self.remap_responses_tool_call_indexes(&mut universal);
-
-        let should_reset = universal
-            .choices
-            .iter()
-            .any(|choice| choice.finish_reason.is_some());
-
-        let target_adapter = adapter_for_format(self.target_format)
-            .ok_or(TransformError::UnsupportedTargetFormat(self.target_format))?;
-        let bytes = serialize_stream_value(&target_adapter.stream_from_universal(&universal)?)?;
-
-        if should_reset {
-            self.responses_tool_call_indexes.clear();
-            self.next_responses_tool_call_index = 0;
-        }
-
-        Ok(TransformResult::Transformed {
-            bytes,
-            source_format: step.source_format,
-            actual_target_format: self.target_format,
-        })
+        Ok(bytes)
     }
 
     fn remap_responses_tool_call_indexes(&mut self, universal: &mut UniversalStreamChunk) {
@@ -1042,17 +1010,10 @@ fn needs_done_marker(format: ProviderFormat) -> bool {
     matches!(format, ProviderFormat::ChatCompletions)
 }
 
-fn expand_transform_result(
-    result: crate::processing::transform::TransformResult,
-) -> Result<Vec<StreamOutputChunk>, TransformError> {
-    let bytes = result.into_bytes();
-    if bytes.as_ref() == b"{}" {
-        return Ok(vec![]);
-    }
-    expand_stream_bytes(bytes)
-}
-
 fn expand_stream_bytes(bytes: Bytes) -> Result<Vec<StreamOutputChunk>, TransformError> {
+    if bytes.as_ref() == b"{}" {
+        return Ok(Vec::new());
+    }
     if bytes.first() == Some(&b'[') {
         let arr = crate::serde_json::from_slice::<Vec<Value>>(&bytes)
             .map_err(|e| TransformError::DeserializationFailed(e.to_string()))?;
@@ -1087,14 +1048,14 @@ fn extract_event_type(value: &Value) -> Option<String> {
 }
 
 fn build_session_chunks(
-    result: crate::processing::transform::TransformResult,
+    bytes: Bytes,
     source_format: ProviderFormat,
     target_format: ProviderFormat,
     universal: Option<&UniversalStreamChunk>,
     source_is_native_stream: bool,
     state: SessionChunkState<'_>,
 ) -> Result<Vec<StreamOutputChunk>, TransformError> {
-    let mut chunks = expand_transform_result(result)?;
+    let mut chunks = expand_stream_bytes(bytes)?;
     if target_format == ProviderFormat::Anthropic {
         return expand_anthropic_session_chunks(
             chunks,
@@ -4447,7 +4408,13 @@ mod tests {
                 "arguments": ""
             }
         }));
-        let start_out = session.push(tool_start).unwrap();
+        let mut observed_index = None;
+        let start_out = session
+            .push_observing(tool_start, |chunk| {
+                observed_index = chunk.choices[0].delta_view().unwrap().tool_calls[0].index;
+            })
+            .unwrap();
+        assert_eq!(observed_index, Some(1));
         assert_eq!(start_out.len(), 1);
         let start_chunk: Value = crate::serde_json::from_slice(&start_out[0].data).unwrap();
         assert_eq!(start_chunk["choices"][0]["index"], json!(0));
