@@ -214,7 +214,6 @@ impl OpenAIProvider {
         payload: Bytes,
         auth: &AuthConfig,
         client_headers: &ClientHeaders,
-        respect_retry_after: bool,
     ) -> Result<Bytes> {
         let mut headers = self.build_headers(client_headers);
         auth.apply_headers(&mut headers)?;
@@ -244,11 +243,7 @@ impl OpenAIProvider {
             return Err(Error::Provider {
                 provider: self.provider_alias.clone(),
                 source: anyhow::anyhow!("HTTP {status}: {text}"),
-                retry_after: if respect_retry_after {
-                    parse_retry_after(status, &headers, SystemTime::now())
-                } else {
-                    None
-                },
+                retry_after: parse_retry_after(status, &headers, SystemTime::now()),
                 http: Some(UpstreamHttpError::new(
                     status.as_u16(),
                     headers,
@@ -312,7 +307,7 @@ impl crate::providers::Provider for OpenAIProvider {
     ) -> Result<Bytes> {
         let url = self.completion_url(&spec.model, format)?;
 
-        self.complete_at_url(url, payload, auth, client_headers, false)
+        self.complete_at_url(url, payload, auth, client_headers)
             .await
     }
 

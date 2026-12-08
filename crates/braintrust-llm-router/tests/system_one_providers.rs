@@ -785,7 +785,7 @@ async fn decision_providers_include_retry_after() {
 }
 
 #[tokio::test]
-async fn openai_compatible_chat_and_responses_do_not_include_retry_after() {
+async fn openai_compatible_chat_and_responses_include_retry_after() {
     for alias in ["openai", "baseten", "perplexity"] {
         for (format, api_path) in [
             (ProviderFormat::ChatCompletions, "/v1/chat/completions"),
@@ -821,8 +821,12 @@ async fn openai_compatible_chat_and_responses_do_not_include_retry_after() {
                 matches!(error, Error::Provider { .. }),
                 "{alias} {format:?}: {error:?}"
             );
-            assert_eq!(error.retry_after(), None, "{alias} {format:?}: {error:?}");
-            assert!(!error.is_retryable(), "{alias} {format:?}: {error:?}");
+            assert_eq!(
+                error.retry_after(),
+                Some(Duration::from_secs(7)),
+                "{alias} {format:?}: {error:?}"
+            );
+            assert!(error.is_retryable(), "{alias} {format:?}: {error:?}");
         }
     }
 }
