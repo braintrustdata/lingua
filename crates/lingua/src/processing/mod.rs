@@ -27,8 +27,8 @@ pub use stream::{
 };
 pub use transform::{
     ParsedJsonBody, RequestTransformOptions, RequestTransformResult, ResponseTransformResult,
-    TransformError, TransformResult, extract_model, normalize_universal_request_for_target,
-    parse_json, parse_json_body, parse_json_value, request_to_universal, response_to_universal,
-    sanitize_payload, transform_request, transform_request_with_options, transform_response,
-    transform_stream_chunk,
+    TransformError, TransformResult, detect_request_adapter, extract_model,
+    normalize_universal_request_for_target, parse_json, parse_json_body, parse_json_value,
+    request_to_universal, response_to_universal, sanitize_payload, transform_request,
+    transform_request_with_options, transform_response, transform_stream_chunk,
 };
