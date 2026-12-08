@@ -6,7 +6,7 @@ use crate::import_parse::{
     ListOr, MessageParser, StringOrEither, has_string_content, try_convert_non_empty, try_parse,
     try_parse_vec_or_single, try_parsers_in_order,
 };
-use crate::import_value::ImportValue;
+use crate::import_value::{Field, ImportValue, InputKind};
 use crate::providers::anthropic::generated;
 use crate::providers::anthropic::generated::{
     CreateMessageParams, CustomTool, JsonOutputFormat, JsonOutputFormatType, Tool, ToolChoice,
@@ -1909,6 +1909,65 @@ fn try_parse_anthropic_request_for_import<V: ImportValue>(data: &V) -> Option<Ve
 fn try_parse_anthropic_response_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     let response = try_parse::<generated::Message>(data)?;
     try_messages_from_anthropic_response(response)
+}
+
+pub(crate) fn might_contain_anthropic_thinking(item: &impl ImportValue) -> bool {
+    use serde::Deserialize;
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Candidate {
+        #[serde(default, rename = "type")]
+        block_or_response: Field<IgnoredAny>,
+        #[serde(default)]
+        messages: Field<IgnoredAny>,
+        role: Option<generated::MessageRole>,
+        #[serde(default, deserialize_with = "has_thinking_block")]
+        content: bool,
+    }
+
+    fn has_thinking_block<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        struct Content;
+
+        impl<'de> Visitor<'de> for Content {
+            type Value = bool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("Anthropic message content")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<bool, A::Error> {
+                #[derive(Deserialize)]
+                struct Part {
+                    #[serde(rename = "type")]
+                    kind: generated::InputContentBlockType,
+                }
+
+                while let Some(part) = parts.next_element::<Part>()? {
+                    if part.kind == generated::InputContentBlockType::Thinking {
+                        while parts.next_element::<IgnoredAny>()?.is_some() {}
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Content)
+    }
+
+    item.kind() != InputKind::Object
+        || item.parse::<Candidate>().is_none_or(|candidate| {
+            candidate.block_or_response.is_present()
+                || candidate.messages.is_present()
+                || (candidate.role == Some(generated::MessageRole::Assistant) && candidate.content)
+        })
 }
 
 pub(crate) fn try_parse_anthropic_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
