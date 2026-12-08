@@ -79,8 +79,7 @@ impl RemoteMediaPolicy {
         inline_images: true,
         inline_files: true,
         inline_audio: true,
-        // About an hour of 128 kbps MP3; as base64 it stays under the Gemini Developer API's
-        // 100 MB limit.
+        // An hour of 128 kbps MP3, under Gemini's 100 MB inline limit as base64.
         max_audio_bytes: 64 * 1024 * 1024,
     };
 
