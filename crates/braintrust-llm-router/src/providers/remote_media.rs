@@ -28,10 +28,14 @@ use super::json_selection::{
 const MAX_REMOTE_MEDIA_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REMOTE_PDF_BYTES: usize = 20 * 1024 * 1024;
 const MAX_REMOTE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+// Google only: an hour of 128 kbps MP3 is 55 MiB. Base64 makes 64 MiB about 89.5 MB, under
+// the Gemini Developer API's 100 MB inline limit; Vertex allows 256 MB per inline part.
+const MAX_REMOTE_GOOGLE_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 
 fn remote_media_limits(
     url: &str,
     declared_mime_type: Option<&str>,
+    policy: RemoteMediaPolicy,
 ) -> (Option<&'static [&'static str]>, usize) {
     let inferred_mime_type = if declared_mime_type.is_none() {
         infer_mime_type_from_reference(None, Some(url))
@@ -56,7 +60,7 @@ fn remote_media_limits(
                 "audio/mp3",
                 "audio/ogg",
             ]),
-            MAX_REMOTE_AUDIO_BYTES,
+            policy.max_audio_bytes,
         );
     }
     if pdf_url_metadata(url).is_some() {
@@ -70,6 +74,8 @@ pub(crate) struct RemoteMediaPolicy {
     pub(crate) inline_images: bool,
     pub(crate) inline_files: bool,
     pub(crate) inline_audio: bool,
+    /// Download cap per recognized audio attachment (wav, mpeg, ogg).
+    pub(crate) max_audio_bytes: usize,
 }
 
 impl RemoteMediaPolicy {
@@ -77,24 +83,28 @@ impl RemoteMediaPolicy {
         inline_images: true,
         inline_files: true,
         inline_audio: true,
+        max_audio_bytes: MAX_REMOTE_GOOGLE_AUDIO_BYTES,
     };
 
     pub(crate) const BEDROCK: Self = Self {
         inline_images: true,
         inline_files: false,
         inline_audio: false,
+        max_audio_bytes: MAX_REMOTE_AUDIO_BYTES,
     };
 
     pub(crate) const OPENAI: Self = Self {
         inline_images: false,
         inline_files: false,
         inline_audio: true,
+        max_audio_bytes: MAX_REMOTE_AUDIO_BYTES,
     };
 
     pub(crate) const NONE: Self = Self {
         inline_images: false,
         inline_files: false,
         inline_audio: false,
+        max_audio_bytes: MAX_REMOTE_AUDIO_BYTES,
     };
 
     pub(crate) fn for_format(format: ProviderFormat) -> Option<Self> {
@@ -335,6 +345,7 @@ pub(crate) async fn prepare_request_with_remote_media(
                 fetch_remote_media_as_base64(
                     url,
                     declared_mime_type,
+                    policy,
                     additional_ca_bundle.as_deref(),
                 )
                 .await
@@ -347,9 +358,10 @@ pub(crate) async fn prepare_request_with_remote_media(
 async fn fetch_remote_media_as_base64(
     url: &str,
     declared_mime_type: Option<&str>,
+    policy: RemoteMediaPolicy,
     additional_ca_bundle: Option<&str>,
 ) -> Result<MediaBlock> {
-    let (allowed_types, max_bytes) = remote_media_limits(url, declared_mime_type);
+    let (allowed_types, max_bytes) = remote_media_limits(url, declared_mime_type, policy);
     lingua::util::media::convert_media_to_base64_with_additional_ca_bundle(
         url,
         allowed_types,
@@ -647,7 +659,7 @@ mod tests {
             "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-type=audio%2Fwav",
             "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22conversation.wav%22",
         ] {
-            let (allowed, limit) = remote_media_limits(url, None);
+            let (allowed, limit) = remote_media_limits(url, None, RemoteMediaPolicy::OPENAI);
             assert!(allowed.unwrap().contains(&"audio/wav"));
             assert!(limit >= 120 * 24_000 * 2 * 2 + 44);
             assert_eq!(limit, 20 * 1024 * 1024);
@@ -656,7 +668,7 @@ mod tests {
             "https://example.com/conversation.ogg",
             "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-type=audio%2Fogg",
         ] {
-            let (allowed, limit) = remote_media_limits(url, None);
+            let (allowed, limit) = remote_media_limits(url, None, RemoteMediaPolicy::OPENAI);
             assert!(allowed.unwrap().contains(&"audio/ogg"));
             assert_eq!(limit, 20 * 1024 * 1024);
         }
@@ -664,11 +676,52 @@ mod tests {
             "https://example.com/image.png",
             "https://example.com/opaque-key",
         ] {
-            assert_eq!(remote_media_limits(url, None), (None, 5 * 1024 * 1024));
+            assert_eq!(
+                remote_media_limits(url, None, RemoteMediaPolicy::OPENAI),
+                (None, 5 * 1024 * 1024)
+            );
         }
         assert_eq!(
-            remote_media_limits("https://example.com/file.pdf", None),
+            remote_media_limits(
+                "https://example.com/file.pdf",
+                None,
+                RemoteMediaPolicy::OPENAI
+            ),
             (Some(&["application/pdf"][..]), 20 * 1024 * 1024)
+        );
+    }
+
+    #[test]
+    fn only_google_audio_gets_the_larger_download_limit() {
+        let google = RemoteMediaPolicy::GOOGLE;
+        let limit = |url, declared, policy| remote_media_limits(url, declared, policy).1;
+        assert_eq!(
+            limit("https://example.com/call.mp3", None, google),
+            64 * 1024 * 1024
+        );
+        assert_eq!(
+            limit("https://example.com/key", Some("audio/mpeg"), google),
+            64 * 1024 * 1024
+        );
+        assert_eq!(
+            limit(
+                "https://example.com/call.mp3",
+                None,
+                RemoteMediaPolicy::OPENAI
+            ),
+            20 * 1024 * 1024
+        );
+        assert_eq!(
+            limit("https://example.com/image.png", None, google),
+            5 * 1024 * 1024
+        );
+        assert_eq!(
+            limit("https://example.com/key", Some("video/mp4"), google),
+            5 * 1024 * 1024
+        );
+        assert_eq!(
+            limit("https://example.com/file.pdf", None, google),
+            20 * 1024 * 1024
         );
     }
 
@@ -759,6 +812,63 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(remote_media_fetch)]
+    async fn chat_audio_over_20_mib_downloads_only_for_google_targets() {
+        use base64::Engine;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _loopback = LoopbackMediaFetch::allow();
+        let server = MockServer::start().await;
+        let data = vec![42; 20 * 1024 * 1024 + 1];
+        Mock::given(method("GET"))
+            .and(path("/call.mp3"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(data.clone(), "audio/mpeg"))
+            .mount(&server)
+            .await;
+        let url = format!("{}/call.mp3", server.uri());
+        let prepare = |format| {
+            let body = audio_request(ProviderFormat::ChatCompletions, "audio/mpeg", &url);
+            async move {
+                prepare_request_with_remote_media(
+                    body,
+                    &spec("test-model", format),
+                    format,
+                    RemoteMediaPolicy::for_format(format).unwrap(),
+                    true,
+                    None,
+                )
+                .await
+            }
+        };
+
+        let prepared = prepare(ProviderFormat::Google)
+            .await
+            .expect("a Google target should accept audio over 20 MiB");
+        let request: lingua::providers::google::GenerateContentRequest =
+            lingua::serde_json::from_slice(&prepared.bytes).expect("google request");
+        let parts = request.contents.as_ref().expect("contents")[0]
+            .parts
+            .as_ref()
+            .expect("parts");
+        let inline_data = parts[0].inline_data.as_ref().expect("inlineData");
+        assert_eq!(inline_data.mime_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(
+            inline_data.data.as_deref(),
+            Some(
+                base64::engine::general_purpose::STANDARD
+                    .encode(&data)
+                    .as_str()
+            )
+        );
+
+        let error = prepare(ProviderFormat::ChatCompletions)
+            .await
+            .expect_err("other targets keep the 20 MiB audio limit");
+        assert!(error.to_string().contains("20 MB limit"), "{error}");
     }
 
     #[tokio::test]
@@ -855,7 +965,8 @@ mod tests {
                 .mount(&server)
                 .await;
             let url = format!("{}{endpoint}", server.uri());
-            let result = fetch_remote_media_as_base64(&url, declared, None).await;
+            let result =
+                fetch_remote_media_as_base64(&url, declared, RemoteMediaPolicy::OPENAI, None).await;
             match expected_error {
                 Some(expected_error) => {
                     let error = result.expect_err("download should be rejected");
