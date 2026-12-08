@@ -655,6 +655,8 @@ mod tests {
         for url in [
             "https://example.com/conversation.ogg",
             "https://example.com/opaque-key?X-Amz-Expires=3600&response-content-type=audio%2Fogg",
+            "https://storage.googleapis.com/bucket/opaque-key?X-Goog-Expires=3600&response-content-type=audio%2Fogg",
+            "https://account.blob.core.windows.net/container/opaque-key?sig=abc&rsct=audio%2Fogg",
         ] {
             let (allowed, limit) = remote_media_limits(url, None);
             assert!(allowed.unwrap().contains(&"audio/ogg"));

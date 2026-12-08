@@ -216,7 +216,7 @@ fn mime_type_from_filename(name: &str) -> Option<&'static str> {
 ///
 /// This handles:
 /// - Regular HTTP(S) URLs and GCS URIs: extracts filename from path
-/// - S3 presigned URLs: extracts filename from response-content-disposition
+/// - S3, GCS and Azure signed URLs: reads the content type and filename from the query
 ///
 /// Returns `None` if the URL cannot be parsed or doesn't contain a filename.
 pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
@@ -246,25 +246,17 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
 
     let mut content_type = None;
 
-    // Handle case where this is an S3 pre-signed URL
-    if parsed.query_pairs().any(|(k, _)| k == "X-Amz-Expires") {
-        // Try to extract filename from response-content-disposition
-        if let Some((_, disposition)) = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "response-content-disposition")
-        {
-            // Simple parsing: look for filename="..." or filename*=...
-            if let Some(fname) = parse_content_disposition(&disposition) {
-                filename = fname;
+    // Signed links name the file's type and name in the query: S3 and GCS use
+    // response-content-*, Azure SAS uses rsct and rscd.
+    for (key, value) in parsed.query_pairs() {
+        match key.as_ref() {
+            "response-content-disposition" | "rscd" => {
+                if let Some(fname) = parse_content_disposition(&value) {
+                    filename = fname;
+                }
             }
-        }
-
-        // Try to extract content type
-        if let Some((_, ct)) = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "response-content-type")
-        {
-            content_type = Some(ct.to_string());
+            "response-content-type" | "rsct" => content_type = Some(value.into_owned()),
+            _ => {}
         }
     }
 
