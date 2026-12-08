@@ -3,7 +3,7 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 use crate::import_parse::{
-    ListOr, MessageParser, has_string_content, try_convert_non_empty, try_parse,
+    ListOr, MessageParser, StringOrEither, has_string_content, try_convert_non_empty, try_parse,
     try_parse_vec_or_single, try_parsers_in_order,
 };
 use crate::import_value::ImportValue;
@@ -35,6 +35,18 @@ impl From<ListOr<generated::InputContentBlock, String>> for generated::MessageCo
         match content {
             ListOr::List(blocks) => Self::InputContentBlockArray(blocks),
             ListOr::Other(text) => Self::PurpleString(text),
+        }
+    }
+}
+
+impl From<StringOrEither<Vec<generated::Block>, generated::Request>>
+    for generated::InputContentBlockContent
+{
+    fn from(content: StringOrEither<Vec<generated::Block>, generated::Request>) -> Self {
+        match content {
+            StringOrEither::String(text) => Self::PurpleString(text),
+            StringOrEither::First(blocks) => Self::BlockArray(blocks),
+            StringOrEither::Second(request) => Self::Request(request),
         }
     }
 }

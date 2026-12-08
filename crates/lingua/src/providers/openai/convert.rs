@@ -1,6 +1,7 @@
 use crate::error::ConvertError;
 use crate::import_parse::{
-    ListOr, non_empty_messages, try_convert_non_empty, try_parse, try_parse_vec_or_single,
+    ListOr, StringOrEither, non_empty_messages, try_convert_non_empty, try_parse,
+    try_parse_vec_or_single,
 };
 use crate::import_value::{ImportValue, InputKind};
 use crate::providers::openai::generated as openai;
@@ -281,6 +282,46 @@ impl From<ListOr<openai::ContentInputItemContentList, String>> for openai::Input
         match content {
             ListOr::List(parts) => Self::InputContentArray(parts),
             ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<ListOr<openai::InputItem, String>> for openai::InputParam {
+    fn from(input: ListOr<openai::InputItem, String>) -> Self {
+        match input {
+            ListOr::List(items) => Self::InputItemArray(items),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<StringOrEither<openai::ComputerScreenshotImage, Vec<openai::PurpleInputContent>>>
+    for openai::Output
+{
+    fn from(
+        output: StringOrEither<openai::ComputerScreenshotImage, Vec<openai::PurpleInputContent>>,
+    ) -> Self {
+        match output {
+            StringOrEither::String(text) => Self::String(text),
+            StringOrEither::First(image) => Self::ComputerScreenshotImage(image),
+            StringOrEither::Second(parts) => Self::PurpleInputContentArray(parts),
+        }
+    }
+}
+
+impl From<StringOrEither<openai::ComputerScreenshotImage, Vec<openai::OutputInputItemContentList>>>
+    for openai::OutputUnion
+{
+    fn from(
+        output: StringOrEither<
+            openai::ComputerScreenshotImage,
+            Vec<openai::OutputInputItemContentList>,
+        >,
+    ) -> Self {
+        match output {
+            StringOrEither::String(text) => Self::String(text),
+            StringOrEither::First(image) => Self::ComputerScreenshotImage(image),
+            StringOrEither::Second(parts) => Self::FluffyInputContentArray(parts),
         }
     }
 }

@@ -499,6 +499,7 @@ pub struct RequestCitationsConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "anthropic/")]
+#[serde(from = "crate::import_parse::StringOrEither<Vec<Block>, Request>")]
 pub enum InputContentBlockContent {
     BlockArray(Vec<Block>),
     PurpleString(String),

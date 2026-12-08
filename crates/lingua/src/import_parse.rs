@@ -1,6 +1,7 @@
 use crate::import_value::{ImportValue, InputKind};
 use crate::universal::Message;
 use crate::universal::convert::TryFromLLM;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 pub(crate) enum ListOr<T, U> {
@@ -48,6 +49,72 @@ where
 
             fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
                 U::deserialize(BytesDeserializer::new(bytes)).map(ListOr::Other)
+            }
+        }
+
+        deserializer.deserialize_any(Shape(PhantomData))
+    }
+}
+
+pub(crate) enum StringOrEither<A, B> {
+    String(String),
+    First(A),
+    Second(B),
+}
+
+// Keep the existing variant order for lists that Serde can also decode as positional structs.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum FirstOrSecond<A, B> {
+    First(A),
+    Second(B),
+}
+
+impl<A, B> From<FirstOrSecond<A, B>> for StringOrEither<A, B> {
+    fn from(value: FirstOrSecond<A, B>) -> Self {
+        match value {
+            FirstOrSecond::First(first) => Self::First(first),
+            FirstOrSecond::Second(second) => Self::Second(second),
+        }
+    }
+}
+
+impl<'de, A: Deserialize<'de>, B: Deserialize<'de>> Deserialize<'de> for StringOrEither<A, B> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        use std::fmt;
+        use std::marker::PhantomData;
+
+        struct Shape<A, B>(PhantomData<(A, B)>);
+
+        impl<'de, A: Deserialize<'de>, B: Deserialize<'de>> Visitor<'de> for Shape<A, B> {
+            type Value = StringOrEither<A, B>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string, list, or object")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(StringOrEither::String(text.to_owned()))
+            }
+
+            fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+                Ok(StringOrEither::String(text))
+            }
+
+            fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                std::str::from_utf8(bytes)
+                    .map(|text| StringOrEither::String(text.to_owned()))
+                    .map_err(E::custom)
+            }
+
+            fn visit_seq<S: SeqAccess<'de>>(self, seq: S) -> Result<Self::Value, S::Error> {
+                FirstOrSecond::deserialize(SeqAccessDeserializer::new(seq)).map(Into::into)
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                FirstOrSecond::deserialize(MapAccessDeserializer::new(map)).map(Into::into)
             }
         }
 
@@ -220,6 +287,53 @@ mod tests {
         };
         assert_eq!(part.input_content_type, HilariousType::InputText);
         assert_eq!(part.text.as_deref(), Some("hello"));
+    }
+
+    #[cfg(feature = "anthropic")]
+    // The fast string path must not change structured tool results.
+    #[test]
+    fn anthropic_tool_content_preserves_wire_shapes() {
+        use crate::providers::anthropic::generated::InputContentBlockContent;
+
+        for value in [
+            json!("tool result"),
+            json!([{"type": "text", "text": "tool result"}]),
+            json!({"type": "web_search_tool_result_error"}),
+        ] {
+            let content = InputContentBlockContent::deserialize(&value).unwrap();
+            assert_eq!(crate::serde_json::to_value(content).unwrap(), value);
+        }
+    }
+
+    #[cfg(feature = "openai")]
+    // A positional screenshot must still take precedence over a list of content parts.
+    #[test]
+    fn responses_input_and_tool_output_preserve_wire_shapes() {
+        use crate::providers::openai::generated::{InputParam, Output, OutputUnion};
+
+        for value in [
+            json!("prompt"),
+            json!([{"role": "user", "content": "prompt"}]),
+        ] {
+            let input = InputParam::deserialize(&value).unwrap();
+            assert_eq!(crate::serde_json::to_value(input).unwrap(), value);
+        }
+
+        let screenshot = json!({"type": "computer_screenshot", "file_id": "file-id"});
+        for (value, expected) in [
+            (json!("tool result"), json!("tool result")),
+            (
+                json!([{"type": "input_text", "text": "tool result"}]),
+                json!([{"type": "input_text", "text": "tool result"}]),
+            ),
+            (screenshot.clone(), screenshot.clone()),
+            (json!(["file-id", null, "computer_screenshot"]), screenshot),
+        ] {
+            let output = Output::deserialize(&value).unwrap();
+            let output_union = OutputUnion::deserialize(&value).unwrap();
+            assert_eq!(crate::serde_json::to_value(output).unwrap(), expected);
+            assert_eq!(crate::serde_json::to_value(output_union).unwrap(), expected);
+        }
     }
 
     #[cfg(feature = "openai")]

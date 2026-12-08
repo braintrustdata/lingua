@@ -1,7 +1,9 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use lingua::processing::import::import_messages_from_values;
-use lingua::serde_json::{Value, json};
+use lingua::providers::{anthropic, openai};
+use lingua::serde_json::{Value, from_value, json};
 use lingua::{Message, universal::UserContent};
+use serde::de::DeserializeOwned;
 use std::hint::black_box;
 
 fn history_import(c: &mut Criterion) {
@@ -55,5 +57,40 @@ fn history_import(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, history_import);
+fn provider_content<T: DeserializeOwned>(c: &mut Criterion, name: &str, structured: Value) {
+    let mut group = c.benchmark_group(name);
+    for (shape, value) in [
+        ("text_256k", json!("x".repeat(256 * 1024))),
+        ("structured", structured),
+    ] {
+        let _ = from_value::<T>(value.clone()).expect("valid provider content");
+        group.bench_function(shape, |b| {
+            b.iter_batched(
+                || value.clone(),
+                |input| from_value::<T>(black_box(input)).unwrap(),
+                criterion::BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
+fn provider_content_shapes(c: &mut Criterion) {
+    provider_content::<anthropic::generated::InputContentBlockContent>(
+        c,
+        "anthropic_tool_content",
+        json!([{"type": "text", "text": "result"}]),
+    );
+    provider_content::<openai::generated::InputParam>(
+        c,
+        "responses_input",
+        json!([{"role": "user", "content": "prompt"}]),
+    );
+    provider_content::<openai::generated::Output>(
+        c,
+        "responses_tool_output",
+        json!({"type": "computer_screenshot", "file_id": "file-id"}),
+    );
+}
+
+criterion_group!(benches, history_import, provider_content_shapes);
 criterion_main!(benches);
