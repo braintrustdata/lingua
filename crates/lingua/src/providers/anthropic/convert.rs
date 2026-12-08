@@ -2662,6 +2662,66 @@ mod tests {
     use crate::universal::convert::TryFromLLM;
     use std::collections::HashMap;
 
+    // The precheck must not skip inputs that the full parser converts to reasoning.
+    #[test]
+    fn thinking_precheck_accepts_inputs_that_parse_to_reasoning() {
+        let thinking = json!({"type": "thinking", "thinking": "internal", "signature": "sig"});
+        let assistant = json!({"role": "assistant", "content": [&thinking]});
+        let cases = [
+            ("content block", thinking.clone()),
+            ("assistant message", assistant.clone()),
+            (
+                "request wrapper",
+                json!({
+                    "model": "claude-haiku-4-5",
+                    "max_tokens": 100,
+                    "messages": [assistant]
+                }),
+            ),
+            (
+                "response wrapper",
+                json!({
+                    "type": "message",
+                    "id": "msg_test",
+                    "model": "claude-haiku-4-5",
+                    "role": "assistant",
+                    "content": [thinking, {
+                        "type": "text",
+                        "text": "answer",
+                        "citations": [{
+                            "type": "char_location",
+                            "cited_text": "source",
+                            "document_index": 0,
+                            "start_char_index": 0,
+                            "end_char_index": 6
+                        }]
+                    }],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 2}
+                }),
+            ),
+        ];
+
+        for (name, input) in cases {
+            let messages = try_parse_anthropic_for_import(&input)
+                .unwrap_or_else(|| panic!("{name}: full parser rejected input"));
+            assert!(
+                messages.iter().any(|message| matches!(
+                    message,
+                    Message::Assistant {
+                        content: AssistantContent::Array(parts),
+                        ..
+                    } if parts.iter().any(|part| matches!(part, AssistantContentPart::Reasoning { .. }))
+                )),
+                "{name}: full parser did not produce reasoning"
+            );
+            assert!(
+                might_contain_anthropic_thinking(&input),
+                "{name}: precheck rejected input with reasoning"
+            );
+        }
+    }
+
     #[derive(serde::Deserialize)]
     struct ToolSchemaPropertyView {
         #[serde(rename = "type")]
