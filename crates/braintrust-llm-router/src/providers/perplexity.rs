@@ -131,15 +131,7 @@ impl Provider for PerplexityProvider {
                     .complete(payload, auth, spec, format, client_headers)
                     .await
             }
-            ProviderFormat::Decisions
-            | ProviderFormat::Anthropic
-            | ProviderFormat::Google
-            | ProviderFormat::GoogleDecisions
-            | ProviderFormat::Mistral
-            | ProviderFormat::Converse
-            | ProviderFormat::BedrockAnthropic
-            | ProviderFormat::VertexAnthropic
-            | ProviderFormat::Unknown => Err(Error::NoProvider(format)),
+            _ => Err(Error::NoProvider(format)),
         }
     }
 
@@ -160,15 +152,7 @@ impl Provider for PerplexityProvider {
                     .complete_stream(payload, auth, spec, format, client_headers)
                     .await
             }
-            ProviderFormat::Decisions
-            | ProviderFormat::Anthropic
-            | ProviderFormat::Google
-            | ProviderFormat::GoogleDecisions
-            | ProviderFormat::Mistral
-            | ProviderFormat::Converse
-            | ProviderFormat::BedrockAnthropic
-            | ProviderFormat::VertexAnthropic
-            | ProviderFormat::Unknown => Err(Error::NoProvider(format)),
+            _ => Err(Error::NoProvider(format)),
         }
     }
 

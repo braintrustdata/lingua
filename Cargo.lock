@@ -1917,6 +1917,7 @@ dependencies = [
  "bytes",
  "chrono",
  "coverage-report",
+ "criterion",
  "env_logger",
  "indexmap 2.14.2",
  "ipnet",

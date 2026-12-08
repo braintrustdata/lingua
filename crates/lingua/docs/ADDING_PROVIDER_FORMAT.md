@@ -321,6 +321,7 @@ pnpm prune
 **Location**: `crates/lingua/src/capabilities/format.rs`
 
 ```rust
+#[non_exhaustive]
 pub enum ProviderFormat {
     OpenAI,
     Anthropic,
@@ -332,6 +333,10 @@ pub enum ProviderFormat {
     Unknown,
 }
 ```
+
+Keep format capability matches exhaustive inside Lingua. Outside Lingua, use
+capability methods for format properties. If you must match a format to select
+a route, return an unsupported-format error for variants you do not handle.
 
 Update the implementations:
 

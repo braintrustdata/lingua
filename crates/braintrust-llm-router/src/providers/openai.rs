@@ -205,6 +205,7 @@ impl OpenAIProvider {
             | ProviderFormat::BedrockAnthropic
             | ProviderFormat::VertexAnthropic
             | ProviderFormat::Unknown => self.chat_url(Some(model)),
+            _ => Err(Error::NoProvider(format)),
         }
     }
 

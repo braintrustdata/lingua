@@ -127,15 +127,7 @@ impl GoogleProvider {
                 drop(segments);
                 Ok(url)
             }
-            ProviderFormat::Anthropic
-            | ProviderFormat::Mistral
-            | ProviderFormat::Converse
-            | ProviderFormat::Responses
-            | ProviderFormat::Decisions
-            | ProviderFormat::TypeSafe
-            | ProviderFormat::BedrockAnthropic
-            | ProviderFormat::VertexAnthropic
-            | ProviderFormat::Unknown => Err(Error::InvalidRequest(format!(
+            _ => Err(Error::InvalidRequest(format!(
                 "Google does not support {format}"
             ))),
         }

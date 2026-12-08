@@ -100,7 +100,7 @@ impl ModelResolver {
         } else if is_gemini_api_model(model) {
             "google".to_string()
         } else {
-            format_identifier(format)
+            format_identifier(format)?
         };
         if spec.is_provider_retired(&alias) {
             return Err(Error::NoProvider(format));
@@ -114,21 +114,21 @@ pub(crate) fn is_gemini_api_model(model: &str) -> bool {
         && (model.starts_with("gemini-") || model.starts_with("models/gemini-"))
 }
 
-fn format_identifier(format: ProviderFormat) -> String {
-    match format {
-        ProviderFormat::ChatCompletions => "openai",
+fn format_identifier(format: ProviderFormat) -> Result<String> {
+    let identifier = match format {
+        ProviderFormat::ChatCompletions | ProviderFormat::Responses | ProviderFormat::Decisions => {
+            "openai"
+        }
         ProviderFormat::Anthropic => "anthropic",
-        ProviderFormat::BedrockAnthropic => "bedrock",
+        ProviderFormat::BedrockAnthropic | ProviderFormat::Converse => "bedrock",
         ProviderFormat::VertexAnthropic => "vertex",
         ProviderFormat::Google | ProviderFormat::GoogleDecisions => "google",
         ProviderFormat::Mistral => "mistral",
-        ProviderFormat::Converse => "bedrock",
-        ProviderFormat::Responses => "openai", // Responses API uses OpenAI provider
-        ProviderFormat::Decisions => "openai",
         ProviderFormat::TypeSafe => "typesafe",
         ProviderFormat::Unknown => "unknown",
-    }
-    .to_string()
+        _ => return Err(Error::NoProvider(format)),
+    };
+    Ok(identifier.to_string())
 }
 
 #[cfg(test)]

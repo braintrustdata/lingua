@@ -1130,7 +1130,15 @@ fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String
     // Add serde skip_serializing_if for Optional fields
     processed = add_serde_skip_if_none(&processed);
 
-    processed
+    add_serde_from(
+        add_serde_from(
+            processed,
+            "MessageContent",
+            "ListOr<InputContentBlock, String>",
+        ),
+        "InputContentBlockContent",
+        "StringOrEither<Vec<Block>, Request>",
+    )
 }
 
 fn add_anthropic_tool_search_tool_variants(processed: &str) -> String {
@@ -1383,7 +1391,32 @@ fn post_process_quicktype_output_for_openai(quicktype_output: &str) -> String {
         .replace("BetaDetailEnum", "DetailEnum")
         .replace("PurplePromptCacheBreakpoint", "PromptCacheBreakpoint");
 
+    for (name, source_type) in [
+        (
+            "InputItemContent",
+            "ListOr<ContentInputItemContentList, String>",
+        ),
+        ("InputParam", "ListOr<InputItem, String>"),
+        (
+            "Output",
+            "StringOrEither<ComputerScreenshotImage, Vec<PurpleInputContent>>",
+        ),
+        (
+            "OutputUnion",
+            "StringOrEither<ComputerScreenshotImage, Vec<OutputInputItemContentList>>",
+        ),
+    ] {
+        processed = add_serde_from(processed, name, source_type);
+    }
     processed
+}
+
+fn add_serde_from(source: String, name: &str, source_type: &str) -> String {
+    let definition = format!("pub enum {name} {{");
+    source.replace(
+        &definition,
+        &format!("#[serde(from = \"crate::import_parse::{source_type}\")]\n{definition}"),
+    )
 }
 
 fn add_openai_compatibility_aliases(processed: &str) -> String {

@@ -105,11 +105,7 @@ impl RemoteMediaPolicy {
             ProviderFormat::Anthropic
             | ProviderFormat::VertexAnthropic
             | ProviderFormat::Responses => Some(Self::NONE),
-            ProviderFormat::Mistral
-            | ProviderFormat::Decisions
-            | ProviderFormat::GoogleDecisions
-            | ProviderFormat::TypeSafe
-            | ProviderFormat::Unknown => None,
+            _ => None,
         }
     }
 }

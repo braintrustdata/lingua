@@ -2023,6 +2023,7 @@ pub enum IncludeEnum {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "openai/")]
+#[serde(from = "crate::import_parse::ListOr<InputItem, String>")]
 pub enum InputParam {
     InputItemArray(Vec<InputItem>),
     String(String),
@@ -2924,6 +2925,7 @@ pub enum DirectToolCallCallerType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "openai/")]
+#[serde(from = "crate::import_parse::ListOr<ContentInputItemContentList, String>")]
 pub enum InputItemContent {
     InputContentArray(Vec<ContentInputItemContentList>),
     String(String),
@@ -3437,6 +3439,9 @@ pub enum ApplyPatchOperationType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "openai/")]
+#[serde(
+    from = "crate::import_parse::StringOrEither<ComputerScreenshotImage, Vec<PurpleInputContent>>"
+)]
 pub enum Output {
     ComputerScreenshotImage(ComputerScreenshotImage),
     PurpleInputContentArray(Vec<PurpleInputContent>),
@@ -6452,6 +6457,9 @@ pub struct FluffyApplyPatchOperation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 #[ts(export_to = "openai/")]
+#[serde(
+    from = "crate::import_parse::StringOrEither<ComputerScreenshotImage, Vec<OutputInputItemContentList>>"
+)]
 pub enum OutputUnion {
     ComputerScreenshotImage(ComputerScreenshotImage),
     FluffyInputContentArray(Vec<OutputInputItemContentList>),
