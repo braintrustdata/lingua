@@ -170,6 +170,30 @@ test("runs each provider-update Claude phase at most once", () => {
   );
 });
 
+test("traces Claude phases through a pinned bt route", () => {
+  for (const source of [workflow, autofixWorkflow]) {
+    assert.doesNotMatch(
+      source,
+      /TRACE_TO_BRAINTRUST|BRAINTRUST_CC_PROJECT|CC_PARENT_SPAN_ID|CC_ROOT_SPAN_ID|plugin_marketplaces|"BRAINTRUST_API_KEY"/
+    );
+  }
+  assert.equal(workflow.match(/braintrust_parent_span_id: /g)?.length, 5);
+  assert.equal(
+    autofixWorkflow.match(/braintrust_parent_span_id: /g)?.length,
+    1
+  );
+  assert.doesNotMatch(claudeRetryAction, /@braintrust\/bt|plugins:/);
+  assert.match(
+    claudeRetryAction,
+    /braintrust-provider-types\.mjs" setup-claude-trace/
+  );
+  assert.equal(claudeRetryAction.match(/--plugin-dir/g)?.length, 2);
+  assert.match(
+    claudeRetryAction,
+    /- name: Flush Braintrust Claude Code trace\s+if: always\(\) && steps\.trace\.outcome == 'success'[\s\S]*?bt trace stop/
+  );
+});
+
 test("retries partial generation before invoking Claude repair", () => {
   const initialGeneration = workflow.indexOf(
     "- name: Update provider specifications and types"

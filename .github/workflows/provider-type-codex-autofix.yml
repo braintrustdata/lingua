@@ -179,22 +179,15 @@ jobs:
           allowed_bots: "chatgpt-codex-connector[bot]"
           github_token: ${{ github.token }}
           display_report: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.attempt_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.attempt_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
                 "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ steps.attempt_trace.outputs.root_span_id != '' && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.attempt_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.attempt_trace.outputs.root_span_id }}",
-                "BRAINTRUST_DEBUG": "false",
                 "AUTOFIX_PROVIDER": "${{ needs.gate.outputs.provider }}"
               }
             }
