@@ -344,9 +344,9 @@ impl StreamTransformSession {
                         choice
                             .delta
                             .as_ref()
-                            .and_then(|delta| delta.get("tool_calls"))
-                            .and_then(Value::as_array)
-                            .is_some_and(|calls| !calls.is_empty())
+                            .filter(|delta| delta.is_object())
+                            .and_then(|delta| ToolCallDeltaProbe::deserialize(delta).ok())
+                            .is_some_and(|probe| probe.has_tool_calls)
                     }) =>
             {
                 normalized = chunk.clone();
@@ -731,6 +731,36 @@ impl StreamTransformSession {
         }
         out
     }
+}
+
+#[derive(Deserialize)]
+struct ToolCallDeltaProbe {
+    #[serde(default, rename = "tool_calls", deserialize_with = "has_tool_calls")]
+    has_tool_calls: bool,
+}
+
+fn has_tool_calls<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    struct ToolCalls;
+
+    impl<'de> Visitor<'de> for ToolCalls {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a tool call array")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut calls: A) -> Result<bool, A::Error> {
+            let mut has_calls = false;
+            while calls.next_element::<IgnoredAny>()?.is_some() {
+                has_calls = true;
+            }
+            Ok(has_calls)
+        }
+    }
+
+    deserializer.deserialize_seq(ToolCalls)
 }
 
 #[derive(Debug, Deserialize)]
