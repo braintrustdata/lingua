@@ -79,8 +79,7 @@ impl RemoteMediaPolicy {
         inline_images: true,
         inline_files: true,
         inline_audio: true,
-        // An hour of 128 kbps MP3, under Gemini's 100 MB inline limit as base64.
-        max_audio_bytes: 64 * 1024 * 1024,
+        max_audio_bytes: 50 * 1024 * 1024,
     };
 
     pub(crate) const BEDROCK: Self = Self {
