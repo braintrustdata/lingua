@@ -740,6 +740,98 @@ async fn transports_preserve_vendor_question_and_answer_extensions() {
 }
 
 #[tokio::test]
+async fn decision_providers_include_retry_after() {
+    for (alias, api_path) in [
+        ("baseten", "/v1/systemone"),
+        ("heygen", "/v3/models/decisions"),
+        ("parallel", "/v1/decisions"),
+        ("perplexity", "/v1/decisions"),
+        ("scaledown", "/v1/scaledown"),
+    ] {
+        let server = MockServer::start().await;
+        let endpoint = Url::parse(&server.uri()).unwrap();
+        let provider = test_provider(alias, &endpoint);
+        Mock::given(method("POST"))
+            .and(path(api_path))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "7")
+                    .set_body_string("temporarily unavailable"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = provider
+            .complete(
+                Bytes::from_static(b"{}"),
+                &api_key_auth("vendor-test-key"),
+                &spec("test-model", alias),
+                ProviderFormat::TypeSafe,
+                &ClientHeaders::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Provider { .. }),
+            "{alias}: {error:?}"
+        );
+        assert_eq!(
+            error.retry_after(),
+            Some(Duration::from_secs(7)),
+            "{alias}: {error:?}"
+        );
+        assert!(error.is_retryable(), "{alias}: {error:?}");
+    }
+}
+
+#[tokio::test]
+async fn openai_compatible_chat_and_responses_include_retry_after() {
+    for alias in ["openai", "baseten", "perplexity"] {
+        for (format, api_path) in [
+            (ProviderFormat::ChatCompletions, "/v1/chat/completions"),
+            (ProviderFormat::Responses, "/v1/responses"),
+        ] {
+            let server = MockServer::start().await;
+            let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
+            let provider = test_provider(alias, &endpoint);
+            Mock::given(method("POST"))
+                .and(path(api_path))
+                .respond_with(
+                    ResponseTemplate::new(429)
+                        .insert_header("retry-after", "7")
+                        .set_body_string("temporarily unavailable"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = provider
+                .complete(
+                    Bytes::from_static(b"{}"),
+                    &api_key_auth("vendor-test-key"),
+                    &ModelSpec {
+                        format,
+                        ..spec("test-model", alias)
+                    },
+                    format,
+                    &ClientHeaders::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Provider { .. }),
+                "{alias} {format:?}: {error:?}"
+            );
+            assert_eq!(
+                error.retry_after(),
+                Some(Duration::from_secs(7)),
+                "{alias} {format:?}: {error:?}"
+            );
+            assert!(error.is_retryable(), "{alias} {format:?}: {error:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn retryable_errors_include_retry_after() {
     for status in [429, 503] {
         for &(alias, model, api_path, _) in VENDORS {
