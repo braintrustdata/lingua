@@ -1410,14 +1410,19 @@ pub(crate) fn try_parse_responses_items_for_import<V: ImportValue>(
 }
 
 pub(crate) fn opaque_item_kind_for_import<V: ImportValue>(data: &V) -> Option<OpaqueItemKind> {
-    if data.kind() != InputKind::Object {
+    #[derive(Deserialize)]
+    struct ItemType {
+        #[serde(rename = "type")]
+        item_type: openai::InputItemType,
+    }
+
+    if data.kind() != InputKind::Object
+        || data.parse::<ItemType>()?.item_type != openai::InputItemType::Compaction
+    {
         return None;
     }
     let item = try_parse::<openai::InputItem>(data)?;
-    (item.input_item_type == Some(openai::InputItemType::Compaction)
-        && item.id.is_some()
-        && item.encrypted_content.is_some())
-    .then_some(OpaqueItemKind::Compaction)
+    (item.id.is_some() && item.encrypted_content.is_some()).then_some(OpaqueItemKind::Compaction)
 }
 
 #[derive(Deserialize)]

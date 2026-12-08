@@ -13,7 +13,9 @@ use crate::processing::import::ai_sdk::try_parse_ai_sdk_for_import;
 use crate::processing::import::langchain::try_parse_langchain_for_import;
 use crate::processing::import::pydantic_ai::try_parse_pydantic_ai_for_import;
 #[cfg(feature = "anthropic")]
-use crate::providers::anthropic::convert::try_parse_anthropic_for_import;
+use crate::providers::anthropic::convert::{
+    might_contain_anthropic_thinking, try_parse_anthropic_for_import,
+};
 #[cfg(feature = "anthropic")]
 use crate::providers::anthropic::generated as anthropic;
 #[cfg(feature = "bedrock")]
@@ -367,19 +369,22 @@ fn import_mixed_message_item<V: ImportValue>(
     // Native Anthropic thinking blocks must use the canonical parser so adjacent text
     // metadata survives. Keep the existing parser order for every other role message.
     #[cfg(feature = "anthropic")]
-    let mut parsed_messages = try_parse_anthropic_for_import(item).filter(|messages| {
-        messages.iter().any(|message| {
-            matches!(
-                message,
-                Message::Assistant {
-                    content: AssistantContent::Array(parts),
-                    ..
-                } if parts.iter().any(|part| {
-                    matches!(part, AssistantContentPart::Reasoning { .. })
-                })
-            )
-        })
-    });
+    let mut parsed_messages = might_contain_anthropic_thinking(item)
+        .then(|| try_parse_anthropic_for_import(item))
+        .flatten()
+        .filter(|messages| {
+            messages.iter().any(|message| {
+                matches!(
+                    message,
+                    Message::Assistant {
+                        content: AssistantContent::Array(parts),
+                        ..
+                    } if parts.iter().any(|part| {
+                        matches!(part, AssistantContentPart::Reasoning { .. })
+                    })
+                )
+            })
+        });
     #[cfg(not(feature = "anthropic"))]
     let mut parsed_messages = None;
 
@@ -1432,6 +1437,25 @@ mod tests {
                     && encrypted_content == "reasoning-signature"
                     && visible == "visible answer"
             )
+        ));
+    }
+
+    // A request wrapper can contain thinking even when its own role is not assistant.
+    #[test]
+    fn imports_anthropic_thinking_inside_role_bearing_request() {
+        let parts = import_assistant_parts(crate::serde_json::json!([{
+            "role": "user",
+            "model": "claude-haiku-4-5",
+            "max_tokens": 100,
+            "messages": [{
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "internal", "signature": "sig"}]
+            }]
+        }]));
+        assert!(matches!(
+            parts.as_slice(),
+            [AssistantContentPart::Reasoning { text, encrypted_content }]
+                if text == "internal" && encrypted_content.as_deref() == Some("sig")
         ));
     }
 

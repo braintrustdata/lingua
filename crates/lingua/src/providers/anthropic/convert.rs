@@ -6,7 +6,7 @@ use crate::import_parse::{
     ListOr, MessageParser, StringOrEither, has_string_content, try_convert_non_empty, try_parse,
     try_parse_vec_or_single, try_parsers_in_order,
 };
-use crate::import_value::ImportValue;
+use crate::import_value::{Field, ImportValue, InputKind};
 use crate::providers::anthropic::generated;
 use crate::providers::anthropic::generated::{
     CreateMessageParams, CustomTool, JsonOutputFormat, JsonOutputFormatType, Tool, ToolChoice,
@@ -1911,6 +1911,65 @@ fn try_parse_anthropic_response_for_import<V: ImportValue>(data: &V) -> Option<V
     try_messages_from_anthropic_response(response)
 }
 
+pub(crate) fn might_contain_anthropic_thinking(item: &impl ImportValue) -> bool {
+    use serde::Deserialize;
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Candidate {
+        #[serde(default, rename = "type")]
+        block_or_response: Field<IgnoredAny>,
+        #[serde(default)]
+        messages: Field<IgnoredAny>,
+        role: Option<generated::MessageRole>,
+        #[serde(default, deserialize_with = "has_thinking_block")]
+        content: bool,
+    }
+
+    fn has_thinking_block<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        struct Content;
+
+        impl<'de> Visitor<'de> for Content {
+            type Value = bool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("Anthropic message content")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<bool, A::Error> {
+                #[derive(Deserialize)]
+                struct Part {
+                    #[serde(rename = "type")]
+                    kind: generated::InputContentBlockType,
+                }
+
+                while let Some(part) = parts.next_element::<Part>()? {
+                    if part.kind == generated::InputContentBlockType::Thinking {
+                        while parts.next_element::<IgnoredAny>()?.is_some() {}
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Content)
+    }
+
+    item.kind() != InputKind::Object
+        || item.parse::<Candidate>().is_none_or(|candidate| {
+            candidate.block_or_response.is_present()
+                || candidate.messages.is_present()
+                || (candidate.role == Some(generated::MessageRole::Assistant) && candidate.content)
+        })
+}
+
 pub(crate) fn try_parse_anthropic_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     let parsers: &[MessageParser<V>] = &[
         try_parse_content_blocks_for_import,
@@ -2602,6 +2661,66 @@ mod tests {
     use crate::serde_json::json;
     use crate::universal::convert::TryFromLLM;
     use std::collections::HashMap;
+
+    // The precheck must not skip inputs that the full parser converts to reasoning.
+    #[test]
+    fn thinking_precheck_accepts_inputs_that_parse_to_reasoning() {
+        let thinking = json!({"type": "thinking", "thinking": "internal", "signature": "sig"});
+        let assistant = json!({"role": "assistant", "content": [&thinking]});
+        let cases = [
+            ("content block", thinking.clone()),
+            ("assistant message", assistant.clone()),
+            (
+                "request wrapper",
+                json!({
+                    "model": "claude-haiku-4-5",
+                    "max_tokens": 100,
+                    "messages": [assistant]
+                }),
+            ),
+            (
+                "response wrapper",
+                json!({
+                    "type": "message",
+                    "id": "msg_test",
+                    "model": "claude-haiku-4-5",
+                    "role": "assistant",
+                    "content": [thinking, {
+                        "type": "text",
+                        "text": "answer",
+                        "citations": [{
+                            "type": "char_location",
+                            "cited_text": "source",
+                            "document_index": 0,
+                            "start_char_index": 0,
+                            "end_char_index": 6
+                        }]
+                    }],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 2}
+                }),
+            ),
+        ];
+
+        for (name, input) in cases {
+            let messages = try_parse_anthropic_for_import(&input)
+                .unwrap_or_else(|| panic!("{name}: full parser rejected input"));
+            assert!(
+                messages.iter().any(|message| matches!(
+                    message,
+                    Message::Assistant {
+                        content: AssistantContent::Array(parts),
+                        ..
+                    } if parts.iter().any(|part| matches!(part, AssistantContentPart::Reasoning { .. }))
+                )),
+                "{name}: full parser did not produce reasoning"
+            );
+            assert!(
+                might_contain_anthropic_thinking(&input),
+                "{name}: precheck rejected input with reasoning"
+            );
+        }
+    }
 
     #[derive(serde::Deserialize)]
     struct ToolSchemaPropertyView {
