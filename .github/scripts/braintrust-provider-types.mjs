@@ -1,8 +1,17 @@
 #!/usr/bin/env node
 
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CODEX_BOT = Object.freeze({
@@ -20,6 +29,23 @@ const AUTOFIX_MARKER = "provider-type-codex-autofix";
 const AUTOFIX_MAX_ATTEMPTS = 2;
 const AUTOFIX_RETRY_COMMAND = "/provider-type-autofix retry";
 const AUTOFIX_WRITE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+const BT_VERSION = "v0.36.0";
+const BT_RELEASES = Object.freeze({
+  X64: {
+    target: "x86_64-unknown-linux-gnu",
+    sha256: "3741c164d7c56cdc3511648be7379399fc6a7e24970fce4750a935906b2bab34",
+  },
+  ARM64: {
+    target: "aarch64-unknown-linux-gnu",
+    sha256: "a954f8c2ce7c52afc2c28ffd423f0716e029c4beb952af1b88a0d51dbbe35fdd",
+  },
+});
+const CLAUDE_TRACE_PLUGIN_REPOSITORY =
+  "https://github.com/braintrustdata/braintrust-claude-plugin";
+// v3.1.0, paired with bt v0.36.0
+const CLAUDE_TRACE_PLUGIN_COMMIT = "81bbb8340ef4e1b730632bc8d7feac4518d8c9c9";
+const CLAUDE_TRACE_PLUGIN_PATH = "plugins/trace-claude-code";
+const PROJECT_LOGS_OBJECT_TYPE = 2;
 
 const require = createRequire(import.meta.url);
 
@@ -157,9 +183,7 @@ async function createTaskTrace() {
   requireEnv("BRAINTRUST_API_KEY");
   const braintrust = loadBraintrust();
   const projectName =
-    optionalEnv("BRAINTRUST_PROJECT") ||
-    optionalEnv("BRAINTRUST_CC_PROJECT") ||
-    "lingua-provider-type-updates";
+    optionalEnv("BRAINTRUST_PROJECT") || "lingua-provider-type-updates";
   const provider = requireEnv("PROVIDER");
   const phase = requireEnv("TRACE_PHASE");
   const logger = braintrust.initLogger({ projectName });
@@ -204,6 +228,102 @@ async function createTaskTrace() {
     root_span_id: rootSpanId,
     span_id: spanId,
   });
+}
+
+function claudeTraceSettings({ projectName, parentSpanId, rootSpanId }) {
+  const destination =
+    parentSpanId && rootSpanId
+      ? {
+          type: "parent_span",
+          components: {
+            object_type: PROJECT_LOGS_OBJECT_TYPE,
+            compute_object_metadata_args: { project_name: projectName },
+            span_id: parentSpanId,
+            root_span_id: rootSpanId,
+          },
+        }
+      : { type: "project_logs", project_name: projectName };
+  return {
+    trace_to_braintrust: true,
+    route: { auth: { source: "environment" }, destination },
+  };
+}
+
+async function installBt(root) {
+  const arch = requireEnv("RUNNER_ARCH");
+  const release = BT_RELEASES[arch];
+  if (!release) {
+    throw new Error(`No pinned bt release for runner architecture ${arch}`);
+  }
+  const url = `https://github.com/braintrustdata/bt/releases/download/${BT_VERSION}/bt-${release.target}.tar.gz`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
+  }
+  const archive = Buffer.from(await response.arrayBuffer());
+  const digest = createHash("sha256").update(archive).digest("hex");
+  if (digest !== release.sha256) {
+    throw new Error(`bt ${BT_VERSION} checksum mismatch for ${release.target}`);
+  }
+  const archivePath = join(root, "bt.tar.gz");
+  writeFileSync(archivePath, archive);
+  execFileSync("tar", ["-xzf", archivePath, "-C", root]);
+  const binDir = join(root, `bt-${release.target}`);
+  execFileSync(join(binDir, "bt"), ["--version"], { stdio: "inherit" });
+  return binDir;
+}
+
+function fetchClaudeTracePlugin(dest) {
+  const git = (...args) => execFileSync("git", args, { stdio: "inherit" });
+  git("init", "-q", dest);
+  git("-C", dest, "remote", "add", "origin", CLAUDE_TRACE_PLUGIN_REPOSITORY);
+  git(
+    "-C",
+    dest,
+    "fetch",
+    "-q",
+    "--depth",
+    "1",
+    "origin",
+    CLAUDE_TRACE_PLUGIN_COMMIT,
+  );
+  git("-C", dest, "checkout", "-q", "FETCH_HEAD");
+  const pluginDir = join(dest, CLAUDE_TRACE_PLUGIN_PATH);
+  if (!existsSync(join(pluginDir, ".claude-plugin", "plugin.json"))) {
+    throw new Error(`Plugin checkout is missing ${CLAUDE_TRACE_PLUGIN_PATH}`);
+  }
+  return pluginDir;
+}
+
+async function setupClaudeTrace() {
+  const root = join(requireEnv("RUNNER_TEMP"), "claude-trace");
+  const installDir = join(root, "install");
+  const dataDir = join(root, "data");
+  const configPath = join(root, "braintrust.json");
+  rmSync(installDir, { recursive: true, force: true });
+  mkdirSync(installDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const binDir = await installBt(installDir);
+  const pluginDir = fetchClaudeTracePlugin(join(installDir, "plugin"));
+  const settings = claudeTraceSettings({
+    projectName: requireEnv("BRAINTRUST_PROJECT"),
+    parentSpanId: optionalEnv("BRAINTRUST_PARENT_SPAN_ID"),
+    rootSpanId: optionalEnv("BRAINTRUST_ROOT_SPAN_ID"),
+  });
+  writeFileSync(configPath, `${JSON.stringify(settings, null, 2)}\n`);
+
+  appendFileSync(requireEnv("GITHUB_PATH"), `${binDir}\n`);
+  appendFileSync(
+    requireEnv("GITHUB_ENV"),
+    [
+      `BRAINTRUST_DAEMON_CONFIG=${configPath}`,
+      `BRAINTRUST_DAEMON_DATA_DIR=${dataDir}`,
+      `BRAINTRUST_DAEMON_SOCKET=${join(root, "daemon.sock")}`,
+      "",
+    ].join("\n"),
+  );
+  writeGithubOutput({ plugin_dir: pluginDir });
 }
 
 function renderActionMessage(template, values) {
@@ -1418,6 +1538,8 @@ async function main(command) {
     await createWorkflowTrace();
   } else if (command === "create-task-trace") {
     await createTaskTrace();
+  } else if (command === "setup-claude-trace") {
+    await setupClaudeTrace();
   } else if (command === "load-action-messages") {
     await loadActionMessages();
   } else if (command === "emit-pr-metadata") {
@@ -1442,7 +1564,7 @@ async function main(command) {
     await logCodexAutofixResult();
   } else {
     throw new Error(
-      "Usage: braintrust-provider-types.mjs create-workflow-trace|create-task-trace|load-action-messages|emit-pr-metadata|extract-feedback-event|extract-codex-review-event|inspect-codex-autofix-event|validate-codex-autofix-patch|update-codex-autofix-attempt|request-codex-rereview|log-feedback|log-codex-review|log-codex-autofix-result",
+      "Usage: braintrust-provider-types.mjs create-workflow-trace|create-task-trace|setup-claude-trace|load-action-messages|emit-pr-metadata|extract-feedback-event|extract-codex-review-event|inspect-codex-autofix-event|validate-codex-autofix-patch|update-codex-autofix-attempt|request-codex-rereview|log-feedback|log-codex-review|log-codex-autofix-result",
     );
   }
 }
@@ -1462,6 +1584,7 @@ export {
   AUTOFIX_RETRY_COMMAND,
   CODEX_BOT,
   GITHUB_ACTIONS_BOT,
+  claudeTraceSettings,
   evaluateCodexAutofixCommentEligibility,
   evaluateCodexAutofixEligibility,
   extractAutofixMarker,

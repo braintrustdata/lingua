@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   CODEX_BOT,
   GITHUB_ACTIONS_BOT,
+  claudeTraceSettings,
   evaluateCodexAutofixCommentEligibility,
   evaluateCodexAutofixEligibility,
   parseRawDiffModes,
@@ -394,4 +395,33 @@ test("parses raw diff headers without treating path records as modes", () => {
       path: "crates/lingua/src/providers/openai/convert.rs",
     },
   ]);
+});
+
+test("nests Claude traces under the workflow span when one exists", () => {
+  assert.deepEqual(
+    claudeTraceSettings({
+      projectName: "project",
+      parentSpanId: "span",
+      rootSpanId: "root",
+    }),
+    {
+      trace_to_braintrust: true,
+      route: {
+        auth: { source: "environment" },
+        destination: {
+          type: "parent_span",
+          components: {
+            object_type: 2,
+            compute_object_metadata_args: { project_name: "project" },
+            span_id: "span",
+            root_span_id: "root",
+          },
+        },
+      },
+    }
+  );
+  assert.deepEqual(
+    claudeTraceSettings({ projectName: "project" }).route.destination,
+    { type: "project_logs", project_name: "project" }
+  );
 });
