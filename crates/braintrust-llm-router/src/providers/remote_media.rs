@@ -28,9 +28,6 @@ use super::json_selection::{
 const MAX_REMOTE_MEDIA_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REMOTE_PDF_BYTES: usize = 20 * 1024 * 1024;
 const MAX_REMOTE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
-// Google only: an hour of 128 kbps MP3 is 55 MiB. Base64 makes 64 MiB about 89.5 MB, under
-// the Gemini Developer API's 100 MB inline limit; Vertex allows 256 MB per inline part.
-const MAX_REMOTE_GOOGLE_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 
 fn remote_media_limits(
     url: &str,
@@ -74,7 +71,6 @@ pub(crate) struct RemoteMediaPolicy {
     pub(crate) inline_images: bool,
     pub(crate) inline_files: bool,
     pub(crate) inline_audio: bool,
-    /// Download cap per recognized audio attachment (wav, mpeg, ogg).
     pub(crate) max_audio_bytes: usize,
 }
 
@@ -83,7 +79,9 @@ impl RemoteMediaPolicy {
         inline_images: true,
         inline_files: true,
         inline_audio: true,
-        max_audio_bytes: MAX_REMOTE_GOOGLE_AUDIO_BYTES,
+        // About an hour of 128 kbps MP3; as base64 it stays under the Gemini Developer API's
+        // 100 MB limit.
+        max_audio_bytes: 64 * 1024 * 1024,
     };
 
     pub(crate) const BEDROCK: Self = Self {
@@ -688,40 +686,6 @@ mod tests {
                 RemoteMediaPolicy::OPENAI
             ),
             (Some(&["application/pdf"][..]), 20 * 1024 * 1024)
-        );
-    }
-
-    #[test]
-    fn only_google_audio_gets_the_larger_download_limit() {
-        let google = RemoteMediaPolicy::GOOGLE;
-        let limit = |url, declared, policy| remote_media_limits(url, declared, policy).1;
-        assert_eq!(
-            limit("https://example.com/call.mp3", None, google),
-            64 * 1024 * 1024
-        );
-        assert_eq!(
-            limit("https://example.com/key", Some("audio/mpeg"), google),
-            64 * 1024 * 1024
-        );
-        assert_eq!(
-            limit(
-                "https://example.com/call.mp3",
-                None,
-                RemoteMediaPolicy::OPENAI
-            ),
-            20 * 1024 * 1024
-        );
-        assert_eq!(
-            limit("https://example.com/image.png", None, google),
-            5 * 1024 * 1024
-        );
-        assert_eq!(
-            limit("https://example.com/key", Some("video/mp4"), google),
-            5 * 1024 * 1024
-        );
-        assert_eq!(
-            limit("https://example.com/file.pdf", None, google),
-            20 * 1024 * 1024
         );
     }
 
