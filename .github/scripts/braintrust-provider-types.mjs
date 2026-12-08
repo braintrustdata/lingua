@@ -4,8 +4,8 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -296,13 +296,12 @@ function fetchClaudeTracePlugin(dest) {
 }
 
 async function setupClaudeTrace() {
-  const root = join(requireEnv("RUNNER_TEMP"), "claude-trace");
+  const root = mkdtempSync(join(requireEnv("RUNNER_TEMP"), "claude-trace-"));
   const installDir = join(root, "install");
   const dataDir = join(root, "data");
   const configPath = join(root, "braintrust.json");
-  rmSync(installDir, { recursive: true, force: true });
-  mkdirSync(installDir, { recursive: true });
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(installDir);
+  mkdirSync(dataDir);
 
   const binDir = await installBt(installDir);
   const pluginDir = fetchClaudeTracePlugin(join(installDir, "plugin"));
