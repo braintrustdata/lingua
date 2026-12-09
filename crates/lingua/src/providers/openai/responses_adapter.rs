@@ -1534,7 +1534,9 @@ impl ProviderAdapter for ResponsesAdapter {
                 )))
             }
 
-            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning.delta" => {
                 let text = if is_alternate_format {
                     let parsed: ResponsesAlternateReasoningDeltaEvent =
                         serde_json::from_value(payload.clone()).map_err(|e| {
@@ -3844,6 +3846,33 @@ mod tests {
             .expect("keepalive should emit a chunk");
 
         assert!(chunk.is_keep_alive());
+    }
+
+    #[test]
+    fn test_responses_stream_to_universal_parses_open_responses_reasoning_delta() {
+        let adapter = ResponsesAdapter;
+
+        let chunk = adapter
+            .stream_to_universal(json!({
+                "type": "response.reasoning.delta",
+                "sequence_number": 3,
+                "item_id": "rs_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "The user is asking for"
+            }))
+            .expect("reasoning event should parse")
+            .expect("reasoning event should emit a chunk");
+        let delta = chunk
+            .choices
+            .first()
+            .expect("reasoning choice")
+            .delta_view()
+            .expect("reasoning delta should parse");
+        assert_eq!(
+            delta.reasoning[0].content.as_deref(),
+            Some("The user is asking for")
+        );
     }
 
     #[test]

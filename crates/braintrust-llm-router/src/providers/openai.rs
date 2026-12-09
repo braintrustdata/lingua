@@ -288,6 +288,10 @@ impl crate::providers::Provider for OpenAIProvider {
         self.provider_alias == alias
     }
 
+    fn chat_completions_accepts_reasoning_with_tools(&self) -> bool {
+        self.provider_alias == "vercel_ai_gateway"
+    }
+
     fn provider_formats(&self) -> Vec<ProviderFormat> {
         let mut formats = vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses];
         if self.provider_alias == "openai" {

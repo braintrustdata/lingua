@@ -352,12 +352,14 @@ struct PreparedRequestInner {
 #[derive(Clone, Copy)]
 struct RequestPreparationOptions {
     rewrite_body_model: bool,
+    upgrade_reasoning_tools_to_responses: bool,
 }
 
 impl Default for RequestPreparationOptions {
     fn default() -> Self {
         Self {
             rewrite_body_model: true,
+            upgrade_reasoning_tools_to_responses: true,
         }
     }
 }
@@ -478,7 +480,14 @@ async fn prepare_provider_request_with_additional_ca_bundle(
         maybe_rewrite_model,
         requires_json_response,
         lingua_passthrough,
-    ) = match lingua::transform_request(body.clone(), format, model_override) {
+    ) = match lingua::transform_request_with_options(
+        body.clone(),
+        format,
+        model_override,
+        lingua::RequestTransformOptions {
+            upgrade_reasoning_tools_to_responses: options.upgrade_reasoning_tools_to_responses,
+        },
+    ) {
         Ok(result) => {
             let requires_json_response = result.requires_json_response;
             match result.result {
@@ -636,7 +645,12 @@ impl Router {
                     route.spec.as_ref(),
                     route.format,
                     stream,
-                    options,
+                    RequestPreparationOptions {
+                        upgrade_reasoning_tools_to_responses: !route
+                            .provider
+                            .chat_completions_accepts_reasoning_with_tools(),
+                        ..options
+                    },
                     self.remote_media_additional_ca_bundle.as_deref(),
                 )
                 .await?
@@ -695,6 +709,7 @@ impl Router {
                 false,
                 RequestPreparationOptions {
                     rewrite_body_model: !preserve_body_model,
+                    ..RequestPreparationOptions::default()
                 },
             )
             .await?;
@@ -941,6 +956,7 @@ impl Router {
                 true,
                 RequestPreparationOptions {
                     rewrite_body_model: !preserve_body_model,
+                    ..RequestPreparationOptions::default()
                 },
             )
             .await?;
@@ -2853,6 +2869,7 @@ mod tests {
             false,
             RequestPreparationOptions {
                 rewrite_body_model: false,
+                ..RequestPreparationOptions::default()
             },
         )
         .await
@@ -2881,6 +2898,7 @@ mod tests {
             false,
             RequestPreparationOptions {
                 rewrite_body_model: false,
+                ..RequestPreparationOptions::default()
             },
         )
         .await
@@ -5055,6 +5073,55 @@ mod tests {
     // A cataloged chat model on a provider with native Messages serves callers
     // on each protocol's native path with a single Bearer credential, including
     // streamed Messages.
+    #[tokio::test]
+    async fn vercel_ai_gateway_keeps_reasoning_with_tools_on_chat_completions() {
+        let model = "anthropic/claude-haiku-4.5";
+        let mut catalog = ModelCatalog::empty();
+        let mut spec = openai_spec(model, ModelFlavor::Chat);
+        spec.available_providers = vec!["vercel_ai_gateway".into()];
+        catalog.insert(model.into(), spec);
+        let provider =
+            create_provider("vercel_ai_gateway", None, None, None, &HashMap::new(), None).unwrap();
+        let router = Router::builder()
+            .with_catalog(Arc::new(catalog))
+            .add_provider_arc(
+                "vercel_ai_gateway",
+                provider,
+                crate::auth::api_key_auth("test-key"),
+                vec![],
+            )
+            .build()
+            .unwrap();
+        let body = Bytes::from(
+            serde_json::json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "Tokyo weather?"}],
+                "reasoning_effort": "low",
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "parameters": {"type": "object", "properties": {}}
+                    }
+                }]
+            })
+            .to_string(),
+        );
+
+        let (request, metadata) = create_test_request(
+            &router,
+            body.clone(),
+            model,
+            ProviderFormat::ChatCompletions,
+        )
+        .await
+        .expect("create request");
+
+        assert_eq!(metadata.provider_format, ProviderFormat::ChatCompletions);
+        assert_eq!(request.inner.format, ProviderFormat::ChatCompletions);
+        assert_eq!(request.inner.payload, body);
+    }
+
     #[tokio::test]
     async fn native_messages_providers_route_each_protocol_with_bearer_auth() {
         assert_routes_each_protocol_with_bearer_auth("meta", "meta", "meta", "muse-wonder-1.0")
