@@ -87,6 +87,7 @@ pub(crate) fn default_alias_provider_id(alias: &str) -> Option<&'static str> {
         "MISTRAL_API_KEY" => Some("mistral"),
         "OPENROUTER_API_KEY" => Some("openrouter"),
         "RELACE_API_KEY" => Some("relace"),
+        "VERCEL_AI_GATEWAY_API_KEY" => Some("vercel_ai_gateway"),
         "AWS_DEFAULT_CREDENTIALS" => Some("bedrock"),
         "GOOGLE_DEFAULT_CREDENTIALS" => Some("vertex"),
         "AZURE_DEFAULT_CREDENTIALS" => Some("azure"),

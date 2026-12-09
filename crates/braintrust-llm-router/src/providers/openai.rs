@@ -192,7 +192,7 @@ impl OpenAIProvider {
         match format {
             ProviderFormat::Responses => self.responses_url(Some(model)),
             ProviderFormat::Decisions => self.decisions_url(Some(model)),
-            ProviderFormat::Anthropic if self.provider_alias == "meta" => {
+            ProviderFormat::Anthropic if serves_anthropic_messages(&self.provider_alias) => {
                 self.messages_url(Some(model))
             }
             ProviderFormat::ChatCompletions
@@ -292,7 +292,7 @@ impl crate::providers::Provider for OpenAIProvider {
         let mut formats = vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses];
         if self.provider_alias == "openai" {
             formats.push(ProviderFormat::Decisions);
-        } else if self.provider_alias == "meta" {
+        } else if serves_anthropic_messages(&self.provider_alias) {
             formats.push(ProviderFormat::Anthropic);
         }
         formats
@@ -424,6 +424,7 @@ pub fn is_openai_compatible(kind: &str) -> bool {
             | "openrouter"
             | "relace"
             | "meta"
+            | "vercel_ai_gateway"
     )
 }
 
@@ -489,26 +490,41 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
             url: "https://api.meta.ai/v1",
             is_template: false,
         }),
+        "vercel_ai_gateway" => Some(OpenAICompatibleEndpoint {
+            url: "https://ai-gateway.vercel.sh/v1",
+            is_template: false,
+        }),
         _ => None,
     }
+}
+
+/// Returns true if the provider serves Anthropic Messages at `{base}/messages`.
+fn serves_anthropic_messages(kind: &str) -> bool {
+    matches!(kind, "meta" | "vercel_ai_gateway")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // The published base URL is shared by all three Meta protocols.
+    // The published base URL is shared by all three native protocols.
     #[test]
-    fn meta_uses_native_completion_paths() {
-        assert!(is_openai_compatible("meta"));
-        let endpoint = openai_compatible_endpoint("meta").expect("Meta endpoint");
+    fn native_messages_providers_use_native_completion_paths() {
+        assert_native_completion_paths("meta", "https://api.meta.ai/v1");
+        assert_native_completion_paths("vercel_ai_gateway", "https://ai-gateway.vercel.sh/v1");
+    }
+
+    fn assert_native_completion_paths(kind: &str, base_url: &str) {
+        assert!(is_openai_compatible(kind));
+        let endpoint = openai_compatible_endpoint(kind).expect("default endpoint");
+        assert_eq!(endpoint.url, base_url);
         assert!(!endpoint.is_template);
         let provider = OpenAIProvider::new(OpenAIConfig {
             endpoint: Url::parse(endpoint.url).unwrap(),
             ..Default::default()
         })
         .unwrap()
-        .with_provider_alias("meta");
+        .with_provider_alias(kind);
         for (format, path) in [
             (ProviderFormat::ChatCompletions, "chat/completions"),
             (ProviderFormat::Responses, "responses"),
@@ -516,10 +532,10 @@ mod tests {
         ] {
             assert_eq!(
                 provider
-                    .completion_url("muse-wonder-1.0", format)
+                    .completion_url("creator/test-model.1", format)
                     .unwrap()
                     .as_str(),
-                format!("https://api.meta.ai/v1/{path}"),
+                format!("{base_url}/{path}"),
             );
         }
     }

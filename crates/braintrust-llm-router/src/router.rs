@@ -226,13 +226,13 @@ pub fn create_provider(
             client_settings,
         )?)),
         kind if is_openai_compatible(kind) => {
-            let default_endpoint =
-                if kind == "meta" && endpoint.is_none() && endpoint_template.is_none() {
-                    openai_compatible_endpoint(kind)
-                        .map(|endpoint| Url::parse(endpoint.url).expect("valid Meta default URL"))
-                } else {
-                    None
-                };
+            let default_endpoint = if endpoint.is_none() && endpoint_template.is_none() {
+                openai_compatible_endpoint(kind)
+                    .filter(|endpoint| !endpoint.is_template)
+                    .map(|endpoint| Url::parse(endpoint.url).expect("valid default endpoint URL"))
+            } else {
+                None
+            };
             Ok(Arc::new(
                 OpenAIProvider::from_config(
                     endpoint.or(default_endpoint.as_ref()),
@@ -5052,28 +5052,46 @@ mod tests {
         );
     }
 
-    // A cataloged Meta chat model serves callers on each protocol's native path
-    // with a single Bearer credential, including streamed Messages.
+    // A cataloged chat model on a provider with native Messages serves callers
+    // on each protocol's native path with a single Bearer credential, including
+    // streamed Messages.
     #[tokio::test]
-    async fn meta_routes_each_protocol_with_bearer_auth() {
+    async fn native_messages_providers_route_each_protocol_with_bearer_auth() {
+        assert_routes_each_protocol_with_bearer_auth("meta", "meta", "meta", "muse-wonder-1.0")
+            .await;
+        // Custom secret names resolve through the default Vercel secret alias.
+        assert_routes_each_protocol_with_bearer_auth(
+            "vercel_ai_gateway",
+            "my-vercel",
+            "VERCEL_AI_GATEWAY_API_KEY",
+            "creator/test-model.1",
+        )
+        .await;
+    }
+
+    async fn assert_routes_each_protocol_with_bearer_auth(
+        kind: &str,
+        registration: &str,
+        catalog_provider: &str,
+        model: &str,
+    ) {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
         let provider =
-            create_provider("meta", Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
-        let model = "muse-wonder-1.0";
+            create_provider(kind, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
         let mut catalog = ModelCatalog::empty();
         let mut spec = openai_spec(model, ModelFlavor::Chat);
-        spec.available_providers = vec!["meta".into()];
+        spec.available_providers = vec![catalog_provider.into()];
         catalog.insert(model.into(), spec);
         let router = Router::builder()
             .with_catalog(Arc::new(catalog))
             .add_provider_arc(
-                "meta",
+                registration,
                 provider,
-                crate::auth::api_key_auth("test-meta"),
+                crate::auth::api_key_auth("test-key"),
                 vec![],
             )
             .build()
@@ -5085,7 +5103,9 @@ mod tests {
             (ProviderFormat::Responses, "/v1/responses"),
             (ProviderFormat::Anthropic, "/v1/messages"),
         ] {
-            let routes = router.resolve_provider_routes(model, format, &[]).unwrap();
+            let routes = router
+                .resolve_provider_routes(model, format, &[registration.into()])
+                .unwrap();
             assert_eq!(routes.len(), 1);
             let route = &routes[0];
             assert_eq!(route.format(), format);
@@ -5095,7 +5115,7 @@ mod tests {
             ] {
                 Mock::given(method("POST"))
                     .and(path(endpoint))
-                    .and(header("authorization", "Bearer test-meta"))
+                    .and(header("authorization", "Bearer test-key"))
                     .and(|req: &wiremock::Request| {
                         !req.headers.contains_key("anthropic-beta")
                             && !req.headers.contains_key("anthropic-version")
