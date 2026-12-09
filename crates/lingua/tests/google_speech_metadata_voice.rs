@@ -32,6 +32,17 @@ fn google_request_with_multi_speaker_voice() -> Bytes {
     }))
 }
 
+/// A speech config carrying only text normalization, with no voice selection.
+fn google_request_with_text_normalization() -> Bytes {
+    to_bytes(json!({
+        "contents": [{"role": "user", "parts": [{"text": "Read 42 USD aloud."}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"textNormalization": "ENABLED"}
+        }
+    }))
+}
+
 fn google_request_with_speech_metadata() -> Bytes {
     to_bytes(json!({
         "contents": [{
@@ -101,10 +112,21 @@ fn google_speech_metadata_voice_cross_provider_transform_is_unsupported() {
 }
 
 #[test]
+fn google_speech_text_normalization_cross_provider_transform_is_unsupported() {
+    for target in [ProviderFormat::Anthropic, ProviderFormat::ChatCompletions] {
+        let error =
+            lingua::transform_request(google_request_with_text_normalization(), target, None)
+                .expect_err("pre-synthesis text normalization has no cross-provider mapping");
+        assert_unsupported(&error, "generationConfig.speechConfig textNormalization");
+    }
+}
+
+#[test]
 fn google_speech_metadata_voice_survives_native_passthrough() {
     for request in [
         google_request_with_voice(),
         google_request_with_multi_speaker_voice(),
+        google_request_with_text_normalization(),
         google_request_with_speech_metadata(),
     ] {
         let result = lingua::transform_request(request.clone(), ProviderFormat::Google, None)

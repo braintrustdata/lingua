@@ -10,6 +10,12 @@ import type { WordInfo } from "./WordInfo";
  */
 export type AudioTranscription = { 
 /**
+ * Optional. Represents the [IETF BCP-47](https://en.wikipedia.org/wiki/IETF_language_tag)
+ * language code of the detected language for this audio segment (e.g. "en", "es").
+ * Populated automatically in `VERBATIM` transcription mode.
+ */
+languageCode: string | null, 
+/**
  * Optional. A label identifying the speaker of this audio segment (e.g. "spk_1", "spk_2").
  * Present when diarization is set.
  */
