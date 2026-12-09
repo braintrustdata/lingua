@@ -1381,6 +1381,61 @@
         }
       }
     },
+    "interactions": {
+      "resources": {
+        "auth_tokens": {
+          "methods": {
+            "create": {
+              "description": "Creates a short-lived auth token for client-side authentication (HTTP).",
+              "flatPath": "v1beta/interactions/{interactionsId}/auth_tokens",
+              "httpMethod": "POST",
+              "id": "generativelanguage.interactions.auth_tokens.create",
+              "parameterOrder": [
+                "name"
+              ],
+              "parameters": {
+                "name": {
+                  "description": "Required. interaction_id",
+                  "location": "path",
+                  "pattern": "^interactions/[^/]+$",
+                  "required": true,
+                  "type": "string"
+                }
+              },
+              "path": "v1beta/{+name}/auth_tokens",
+              "request": {
+                "$ref": "HttpBody"
+              },
+              "response": {
+                "$ref": "HttpBody"
+              }
+            },
+            "delete": {
+              "description": "Deletes (revokes) an interaction auth token (HTTP).",
+              "flatPath": "v1beta/interactions/{interactionsId}/auth_tokens/{auth_tokensId}",
+              "httpMethod": "DELETE",
+              "id": "generativelanguage.interactions.auth_tokens.delete",
+              "parameterOrder": [
+                "name"
+              ],
+              "parameters": {
+                "name": {
+                  "description": "Required. Resource name of the token to revoke, in the form `interactions/{interaction_id}/auth_tokens/{token}`, where `{token}` is the hex token string returned by `CreateInteractionAuthToken` (the `auth_token` value without its `auth_tokens/` prefix).",
+                  "location": "path",
+                  "pattern": "^interactions/[^/]+/auth_tokens/[^/]+$",
+                  "required": true,
+                  "type": "string"
+                }
+              },
+              "path": "v1beta/{+name}",
+              "response": {
+                "$ref": "HttpBody"
+              }
+            }
+          }
+        }
+      }
+    },
     "media": {
       "methods": {
         "upload": {
@@ -1568,32 +1623,6 @@
             "$ref": "Operation"
           }
         },
-        "countMessageTokens": {
-          "deprecated": true,
-          "description": "Runs a model's tokenizer on a string and returns the token count.",
-          "flatPath": "v1beta/models/{modelsId}:countMessageTokens",
-          "httpMethod": "POST",
-          "id": "generativelanguage.models.countMessageTokens",
-          "parameterOrder": [
-            "model"
-          ],
-          "parameters": {
-            "model": {
-              "description": "Required. The model's resource name. This serves as an ID for the Model to use. This name should match a model name returned by the `ListModels` method. Format: `models/{model}`",
-              "location": "path",
-              "pattern": "^models/[^/]+$",
-              "required": true,
-              "type": "string"
-            }
-          },
-          "path": "v1beta/{+model}:countMessageTokens",
-          "request": {
-            "$ref": "CountMessageTokensRequest"
-          },
-          "response": {
-            "$ref": "CountMessageTokensResponse"
-          }
-        },
         "countTextTokens": {
           "deprecated": true,
           "description": "Runs a model's tokenizer on a text and returns the token count.",
@@ -1745,32 +1774,6 @@
           },
           "response": {
             "$ref": "GenerateContentResponse"
-          }
-        },
-        "generateMessage": {
-          "deprecated": true,
-          "description": "Generates a response from the model given an input `MessagePrompt`.",
-          "flatPath": "v1beta/models/{modelsId}:generateMessage",
-          "httpMethod": "POST",
-          "id": "generativelanguage.models.generateMessage",
-          "parameterOrder": [
-            "model"
-          ],
-          "parameters": {
-            "model": {
-              "description": "Required. The name of the model to use. Format: `name=models/{model}`.",
-              "location": "path",
-              "pattern": "^models/[^/]+$",
-              "required": true,
-              "type": "string"
-            }
-          },
-          "path": "v1beta/{+model}:generateMessage",
-          "request": {
-            "$ref": "GenerateMessageRequest"
-          },
-          "response": {
-            "$ref": "GenerateMessageResponse"
           }
         },
         "generateText": {
@@ -2489,9 +2492,21 @@
       }
     }
   },
-  "revision": "20261112",
+  "revision": "20261209",
   "rootUrl": "https://generativelanguage.googleapis.com/",
   "schemas": {
+    "ActivityEnd": {
+      "description": "Marks the end of user activity.",
+      "id": "ActivityEnd",
+      "properties": {},
+      "type": "object"
+    },
+    "ActivityStart": {
+      "description": "Marks the start of user activity.",
+      "id": "ActivityStart",
+      "properties": {},
+      "type": "object"
+    },
     "AsyncBatchEmbedContentRequest": {
       "description": "Request for an `AsyncBatchEmbedContent` operation.",
       "id": "AsyncBatchEmbedContentRequest",
@@ -2514,6 +2529,44 @@
         "semanticRetrieverChunk": {
           "$ref": "SemanticRetrieverChunk",
           "description": "Identifier for a `Chunk` fetched via Semantic Retriever."
+        }
+      },
+      "type": "object"
+    },
+    "AudioChunk": {
+      "description": "Representation of an audio chunk.",
+      "id": "AudioChunk",
+      "properties": {
+        "data": {
+          "description": "Raw bytes of the audio chunk.",
+          "format": "byte",
+          "type": "string"
+        },
+        "mimeType": {
+          "description": "The MIME type of the content of the audio chunk, such as \"audio/wav\".",
+          "type": "string"
+        },
+        "sourceMetadata": {
+          "$ref": "SourceMetadata",
+          "description": "Output only. Prompts and config used for generating this audio chunk.",
+          "readOnly": true
+        }
+      },
+      "type": "object"
+    },
+    "AudioMetadata": {
+      "description": "Metadata describes the input audio content. Set this in `Part.audio_metadata` or `FunctionResponsePart.audio_metadata` when `inline_data` or `file_data` contains audio to configure static audio preprocessing.",
+      "id": "AudioMetadata",
+      "properties": {
+        "endOffset": {
+          "description": "Optional. The end offset of the audio, relative to the start of the audio stream.",
+          "format": "google-duration",
+          "type": "string"
+        },
+        "startOffset": {
+          "description": "Optional. The start offset of the audio, relative to the start of the audio stream.",
+          "format": "google-duration",
+          "type": "string"
         }
       },
       "type": "object"
@@ -2575,6 +2628,10 @@
       "description": "The transcription of an audio part. For multi-speaker audio, each speaker segment is a separate Part with its own AudioTranscription carrying the speaker_label.",
       "id": "AudioTranscription",
       "properties": {
+        "languageCode": {
+          "description": "Optional. Represents the [IETF BCP-47](https://en.wikipedia.org/wiki/IETF_language_tag) language code of the detected language for this audio segment (e.g. \"en\", \"es\"). Populated automatically in `VERBATIM` transcription mode.",
+          "type": "string"
+        },
         "speakerLabel": {
           "description": "Optional. A label identifying the speaker of this audio segment (e.g. \"spk_1\", \"spk_2\"). Present when diarization is set.",
           "type": "string"
@@ -2717,7 +2774,7 @@
           "type": "string"
         },
         "prefixPaddingMs": {
-          "description": "Optional. The required duration of detected speech before start-of-speech is committed. The lower this value, the more sensitive the start-of-speech detection is and shorter speech can be recognized. However, this also increases the probability of false positives.",
+          "description": "Optional. The duration of audio in milliseconds to include before speech is detected. This look-back ensures the model captures the full onset of speech, including the first syllable, which may start before voice activity detection triggers. A smaller value may cause the beginning of words to be clipped.",
           "format": "int32",
           "type": "integer"
         },
@@ -2855,6 +2912,234 @@
       },
       "type": "object"
     },
+    "BidiGenerateContentClientContent": {
+      "description": "Incremental update of the current conversation delivered from the client. All of the content here is unconditionally appended to the conversation history and used as part of the prompt to the model to generate content. A message here will interrupt any current model generation.",
+      "id": "BidiGenerateContentClientContent",
+      "properties": {
+        "turnComplete": {
+          "description": "Optional. If true, indicates that the server content generation should start with the currently accumulated prompt. Otherwise, the server awaits additional messages before starting generation.",
+          "type": "boolean"
+        },
+        "turns": {
+          "description": "Optional. The content appended to the current conversation with the model. For single-turn queries, this is a single instance. For multi-turn queries, this is a repeated field that contains conversation history and the latest request.",
+          "items": {
+            "$ref": "Content"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentClientMessage": {
+      "description": "Messages sent by the client in the BidiGenerateContent call.",
+      "id": "BidiGenerateContentClientMessage",
+      "properties": {
+        "clientContent": {
+          "$ref": "BidiGenerateContentClientContent",
+          "description": "Optional. Incremental update of the current conversation delivered from the client."
+        },
+        "contextUpdate": {
+          "$ref": "BidiGenerateContentContextUpdate",
+          "description": "Optional. Updates to the context of the current session."
+        },
+        "realtimeInput": {
+          "$ref": "BidiGenerateContentRealtimeInput",
+          "description": "Optional. User input that is sent in real time."
+        },
+        "setup": {
+          "$ref": "BidiGenerateContentSetup",
+          "description": "Optional. Session configuration sent only in the first client message."
+        },
+        "toolResponse": {
+          "$ref": "BidiGenerateContentToolResponse",
+          "description": "Optional. Response to a `ToolCallMessage` received from the server."
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentContextUpdate": {
+      "description": "Updates to the context of the current session. Only fields that are set will be updated. Updates are guaranteed to be processed *in order* with the rest of the inputs.",
+      "id": "BidiGenerateContentContextUpdate",
+      "properties": {
+        "systemInstruction": {
+          "$ref": "Content",
+          "description": "Optional. If set, overrides `BidiGenerateContentSetup.system_instruction`. See the comments there for more details. Be careful, may affect prefix caching."
+        },
+        "tools": {
+          "$ref": "Tools",
+          "description": "Optional. An updated list of `Tools` the model may use to generate the subsequent responses. Be careful, may affect prefix caching."
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentRealtimeInput": {
+      "description": "User input that is sent in real time. The different modalities (audio, video and text) are handled as concurrent streams. The ordering across these streams is not guaranteed. This is different from BidiGenerateContentClientContent in a few ways: * Can be sent continuously without interruption to model generation. * If there is a need to mix data interleaved across the BidiGenerateContentClientContent and the BidiGenerateContentRealtimeInput, the server attempts to optimize for best response, but there are no guarantees. * End of turn is not explicitly specified, but is rather derived from user activity (for example, end of speech). * Even before the end of turn, the data is processed incrementally to optimize for a fast start of the response from the model.",
+      "id": "BidiGenerateContentRealtimeInput",
+      "properties": {
+        "activityEnd": {
+          "$ref": "ActivityEnd",
+          "description": "Optional. Marks the end of user activity. This can only be sent if automatic (i.e. server-side) activity detection is disabled."
+        },
+        "activityStart": {
+          "$ref": "ActivityStart",
+          "description": "Optional. Marks the start of user activity. This can only be sent if automatic (i.e. server-side) activity detection is disabled."
+        },
+        "audio": {
+          "$ref": "Blob",
+          "description": "Optional. These form the realtime audio input stream."
+        },
+        "audioStreamEnd": {
+          "description": "Optional. Indicates that the audio stream has ended, e.g. because the microphone was turned off. This should only be sent when automatic activity detection is enabled (which is the default). The client can reopen the stream by sending an audio message.",
+          "type": "boolean"
+        },
+        "mediaChunks": {
+          "description": "Optional. Inlined bytes data for media input. Multiple `media_chunks` are not supported, all but the first will be ignored. DEPRECATED: Use one of `audio`, `video`, or `text` instead.",
+          "items": {
+            "$ref": "Blob"
+          },
+          "type": "array"
+        },
+        "mediaResolution": {
+          "$ref": "MediaResolution",
+          "description": "Optional. The media resolution to use. If not specified, `setup.generation_config.media_resolution` is used or a default if the setup is not provided."
+        },
+        "text": {
+          "description": "Optional. These form the realtime text input stream.",
+          "type": "string"
+        },
+        "video": {
+          "$ref": "Blob",
+          "description": "Optional. These form the realtime video input stream."
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentServerContent": {
+      "description": "Incremental server update generated by the model in response to client messages. Content is generated as quickly as possible, and not in real time. Clients may choose to buffer and play it out in real time. ",
+      "id": "BidiGenerateContentServerContent",
+      "properties": {
+        "generationComplete": {
+          "description": "Output only. If true, indicates that the model is done generating. When model is interrupted while generating there will be no 'generation_complete' message in interrupted turn, it will go through 'interrupted > turn_complete'. When model assumes realtime playback there will be delay between generation_complete and turn_complete that is caused by model waiting for playback to finish.",
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "groundingMetadata": {
+          "$ref": "GroundingMetadata",
+          "description": "Output only. Grounding metadata for the generated content.",
+          "readOnly": true
+        },
+        "inputTranscription": {
+          "$ref": "BidiGenerateContentTranscription",
+          "description": "Output only. Input audio transcription. The transcription is sent independently of the other server messages and there is no guaranteed ordering.",
+          "readOnly": true
+        },
+        "interactionStatus": {
+          "description": "Output only. The current activity status of the live session. Always sent alongside `turn_complete`.",
+          "enum": [
+            "INTERACTION_STATUS_UNSPECIFIED",
+            "IN_PROGRESS",
+            "REQUIRES_ACTION",
+            "IDLE"
+          ],
+          "enumDeprecated": [
+            false,
+            false,
+            true,
+            false
+          ],
+          "enumDescriptions": [
+            "Unspecified interaction status.",
+            "The server is still actively processing user input or running background reasoning. More model output may follow.",
+            "Deprecated: Use IDLE instead.",
+            "The server has completed all processing and background reasoning."
+          ],
+          "readOnly": true,
+          "type": "string"
+        },
+        "interimInputTranscription": {
+          "$ref": "BidiGenerateContentTranscription",
+          "description": "Output only. Low latency transcription updated while the user is speaking. This field is subject to frequent updates.",
+          "readOnly": true
+        },
+        "interrupted": {
+          "description": "Output only. If true, indicates that a client message has interrupted current model generation. If the client is playing out the content in real time, this is a good signal to stop and empty the current playback queue.",
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "modelTurn": {
+          "$ref": "Content",
+          "description": "Output only. The content that the model has generated as part of the current conversation with the user.",
+          "readOnly": true
+        },
+        "outputTranscription": {
+          "$ref": "BidiGenerateContentTranscription",
+          "description": "Output only. Output audio transcription. These transcriptions are part of the Generation output of the server. The last output transcription of this turn is sent before either `generation_complete` or `interrupted`, which in turn are followed by `turn_complete`. There is no guaranteed exact ordering between transcriptions and other `model_turn` output but the server tries to send the transcripts close to the corresponding audio output.",
+          "readOnly": true
+        },
+        "turnComplete": {
+          "description": "Output only. If true, indicates that the model has completed its turn. Generation will only start in response to additional client messages. Note when playback status reporting is enabled, this is emitted only when the playback status indicates that the playback is done. Future playback status of the same generation will be ignored.",
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "urlContextMetadata": {
+          "$ref": "UrlContextMetadata",
+          "readOnly": true
+        },
+        "waitingForInput": {
+          "description": "Output only. If true, indicates that the model is not generating content because it is waiting for more input from the user, e.g. because it expects the user to continue talking.",
+          "readOnly": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentServerMessage": {
+      "description": "Response message for the BidiGenerateContent call.",
+      "id": "BidiGenerateContentServerMessage",
+      "properties": {
+        "goAway": {
+          "$ref": "GoAway",
+          "description": "Output only. A notice that the server will soon disconnect.",
+          "readOnly": true
+        },
+        "serverContent": {
+          "$ref": "BidiGenerateContentServerContent",
+          "description": "Output only. Content generated by the model in response to client messages.",
+          "readOnly": true
+        },
+        "sessionResumptionUpdate": {
+          "$ref": "SessionResumptionUpdate",
+          "description": "Output only. Update of the session resumption state.",
+          "readOnly": true
+        },
+        "setupComplete": {
+          "$ref": "BidiGenerateContentSetupComplete",
+          "description": "Output only. Sent in response to a `BidiGenerateContentSetup` message from the client when setup is complete.",
+          "readOnly": true
+        },
+        "toolCall": {
+          "$ref": "BidiGenerateContentToolCall",
+          "description": "Output only. Request for the client to execute the `function_calls` and return the responses with the matching `id`s.",
+          "readOnly": true
+        },
+        "toolCallCancellation": {
+          "$ref": "BidiGenerateContentToolCallCancellation",
+          "description": "Output only. Notification for the client that a previously issued `ToolCallMessage` with the specified `id`s should be cancelled.",
+          "readOnly": true
+        },
+        "usageMetadata": {
+          "$ref": "LiveUsageMetadata",
+          "description": "Output only. Usage metadata about the response(s).",
+          "readOnly": true
+        },
+        "voiceActivity": {
+          "$ref": "VoiceActivity",
+          "description": "Output only. Voice activity detected in audio stream.",
+          "readOnly": true
+        }
+      },
+      "type": "object"
+    },
     "BidiGenerateContentSetup": {
       "description": "Message to be sent in the first (and only in the first) `BidiGenerateContentClientMessage`. Contains configuration that will apply for the duration of the streaming RPC. Clients should wait for a `BidiGenerateContentSetupComplete` message before sending any additional messages.",
       "id": "BidiGenerateContentSetup",
@@ -2914,6 +3199,311 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "BidiGenerateContentSetupComplete": {
+      "description": "Sent in response to a `BidiGenerateContentSetup` message from the client.",
+      "id": "BidiGenerateContentSetupComplete",
+      "properties": {},
+      "type": "object"
+    },
+    "BidiGenerateContentToolCall": {
+      "description": "Request for the client to execute the `function_calls` and return the responses with the matching `id`s.",
+      "id": "BidiGenerateContentToolCall",
+      "properties": {
+        "functionCalls": {
+          "description": "Output only. The function call to be executed.",
+          "items": {
+            "$ref": "FunctionCall"
+          },
+          "readOnly": true,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentToolCallCancellation": {
+      "description": "Notification for the client that a previously issued `ToolCallMessage` with the specified `id`s should not have been executed and should be cancelled. If there were side-effects to those tool calls, clients may attempt to undo the tool calls. This message occurs only in cases where the clients interrupt server turns.",
+      "id": "BidiGenerateContentToolCallCancellation",
+      "properties": {
+        "ids": {
+          "description": "Output only. The ids of the tool calls to be cancelled.",
+          "items": {
+            "type": "string"
+          },
+          "readOnly": true,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentToolResponse": {
+      "description": "Client generated response to a `ToolCall` received from the server. Individual `FunctionResponse` objects are matched to the respective `FunctionCall` objects by the `id` field. Note that in the unary and server-streaming GenerateContent APIs function calling happens by exchanging the `Content` parts, while in the bidi GenerateContent APIs function calling happens over these dedicated set of messages.",
+      "id": "BidiGenerateContentToolResponse",
+      "properties": {
+        "functionResponses": {
+          "description": "Optional. The response to the function calls.",
+          "items": {
+            "$ref": "FunctionResponse"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateContentTranscription": {
+      "description": "Transcription of audio (input or output).",
+      "id": "BidiGenerateContentTranscription",
+      "properties": {
+        "endOffset": {
+          "description": "Optional. End offset in time of the transcription relative to the start of the audio.",
+          "format": "google-duration",
+          "type": "string"
+        },
+        "languageCode": {
+          "description": "The BCP-47 language code of the transcription.",
+          "type": "string"
+        },
+        "startOffset": {
+          "description": "Optional. Start offset in time of the transcription relative to the start of the audio.",
+          "format": "google-duration",
+          "type": "string"
+        },
+        "text": {
+          "description": "Transcription text.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicClientContent": {
+      "description": "User input to start or steer the music.",
+      "id": "BidiGenerateMusicClientContent",
+      "properties": {
+        "weightedPrompts": {
+          "description": "Required. Weighted prompts as the model input.",
+          "items": {
+            "$ref": "WeightedPrompt"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicClientMessage": {
+      "description": "Messages sent by the client in the BidiGenerateMusic call.",
+      "id": "BidiGenerateMusicClientMessage",
+      "properties": {
+        "clientContent": {
+          "$ref": "BidiGenerateMusicClientContent",
+          "description": "Optional. Weighted prompts and music generation configs as the input of music generation."
+        },
+        "musicGenerationConfig": {
+          "$ref": "BidiGenerateMusicGenerationConfig",
+          "description": "Optional. Configuration for music generation."
+        },
+        "playbackControl": {
+          "description": "Optional. Playback control signal for the music generation.",
+          "enum": [
+            "PLAYBACK_CONTROL_UNSPECIFIED",
+            "PLAY",
+            "PAUSE",
+            "STOP",
+            "RESET_CONTEXT"
+          ],
+          "enumDescriptions": [
+            "This value is unused.",
+            "Start generating the music.",
+            "Hold the music generation. Use PLAY to resume from the current position.",
+            "Stop the music generation and reset the context (prompts retained). Use PLAY to restart the music generation.",
+            "Reset the context (prompts retained) without stopping the music generation."
+          ],
+          "type": "string"
+        },
+        "setup": {
+          "$ref": "BidiGenerateMusicSetup",
+          "description": "Optional. Session configuration sent in the first and only first client message."
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicFilteredPrompt": {
+      "description": "Filtered prompt with reason.",
+      "id": "BidiGenerateMusicFilteredPrompt",
+      "properties": {
+        "filteredReason": {
+          "description": "Output only. The reason why the prompt was filtered.",
+          "readOnly": true,
+          "type": "string"
+        },
+        "text": {
+          "description": "Optional. Text prompt.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicGenerationConfig": {
+      "description": "Configuration for music generation.",
+      "id": "BidiGenerateMusicGenerationConfig",
+      "properties": {
+        "bpm": {
+          "description": "Optional. Beats per minute. Range is [60, 200].",
+          "format": "int32",
+          "type": "integer"
+        },
+        "brightness": {
+          "description": "Optional. Higher value produces brighter audio. Range is [0.0, 1.0].",
+          "format": "float",
+          "type": "number"
+        },
+        "density": {
+          "description": "Optional. Density of sounds. Range is [0.0, 1.0].",
+          "format": "float",
+          "type": "number"
+        },
+        "guidance": {
+          "description": "Optional. Controls how closely the model follows prompts. Higher guidance follows more closely, but will make transitions more abrupt. Range is [0.0, 6.0]. Default is 4.0.",
+          "format": "float",
+          "type": "number"
+        },
+        "musicGenerationMode": {
+          "description": "Optional. The mode of music generation. Default is QUALITY.",
+          "enum": [
+            "MUSIC_GENERATION_MODE_UNSPECIFIED",
+            "QUALITY",
+            "DIVERSITY",
+            "VOCALIZATION"
+          ],
+          "enumDescriptions": [
+            "This value is unused.",
+            "This mode steers text prompts to regions of latent space with higher quality music.",
+            "This mode steers text prompts to regions of latent space with a larger diversity of music.",
+            "This mode steers text prompts to regions of latent space more likely to generate vocal music."
+          ],
+          "type": "string"
+        },
+        "muteBass": {
+          "description": "Optional. The audio output should not contain bass.",
+          "type": "boolean"
+        },
+        "muteDrums": {
+          "description": "Optional. The audio output should not contain drums.",
+          "type": "boolean"
+        },
+        "onlyBassAndDrums": {
+          "description": "Optional. The audio output should only contain bass and drums.",
+          "type": "boolean"
+        },
+        "scale": {
+          "description": "Optional. Scale of the generated music.",
+          "enum": [
+            "SCALE_UNSPECIFIED",
+            "C_MAJOR_A_MINOR",
+            "D_FLAT_MAJOR_B_FLAT_MINOR",
+            "D_MAJOR_B_MINOR",
+            "E_FLAT_MAJOR_C_MINOR",
+            "E_MAJOR_D_FLAT_MINOR",
+            "F_MAJOR_D_MINOR",
+            "G_FLAT_MAJOR_E_FLAT_MINOR",
+            "G_MAJOR_E_MINOR",
+            "A_FLAT_MAJOR_F_MINOR",
+            "A_MAJOR_G_FLAT_MINOR",
+            "B_FLAT_MAJOR_G_MINOR",
+            "B_MAJOR_A_FLAT_MINOR"
+          ],
+          "enumDescriptions": [
+            "Default value. This value is unused.",
+            "C major or A minor",
+            "D flat major or B flat minor",
+            "D major or B minor",
+            "E flat major or C minor",
+            "E major or D flat minor",
+            "F major or D minor",
+            "G flat major or E flat minor",
+            "G major or E minor",
+            "A flat major or F minor",
+            "A major or G flat minor",
+            "B flat major or G minor",
+            "B major or A flat minor"
+          ],
+          "type": "string"
+        },
+        "seed": {
+          "description": "Optional. Seeds audio generation. If not set, the request uses a randomly generated seed.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "temperature": {
+          "description": "Optional. Controls the variance in audio generation. Higher values produce higher variance. Range is [0.0, 3.0]. Default is 1.1.",
+          "format": "float",
+          "type": "number"
+        },
+        "topK": {
+          "description": "Optional. Controls how the model selects tokens for output. Samples the topK tokens with the highest probabilities. Range is [1, 1000]. Default is 40.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicServerContent": {
+      "description": "Incremental server update generated by the model in response to client messages. Content is generated as quickly as possible, and not in real time. Clients may choose to buffer and play it out in real time.",
+      "id": "BidiGenerateMusicServerContent",
+      "properties": {
+        "audioChunks": {
+          "description": "Output only. Audio chunks that the model has generated.",
+          "items": {
+            "$ref": "AudioChunk"
+          },
+          "readOnly": true,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicServerMessage": {
+      "description": "Response message for the BidiGenerateMusic call.",
+      "id": "BidiGenerateMusicServerMessage",
+      "properties": {
+        "filteredPrompt": {
+          "$ref": "BidiGenerateMusicFilteredPrompt",
+          "description": "Output only. Filtered prompt with reason.",
+          "readOnly": true
+        },
+        "serverContent": {
+          "$ref": "BidiGenerateMusicServerContent",
+          "description": "Output only. Content generated by the model in response to client messages.",
+          "readOnly": true
+        },
+        "setupComplete": {
+          "$ref": "BidiGenerateMusicSetupComplete",
+          "description": "Output only. Sent in response to a `BidiGenerateMusicSetup` message from the client when setup is complete.",
+          "readOnly": true
+        },
+        "warning": {
+          "description": "Output only. The warning message from the server. Warnings won't terminate the stream.",
+          "readOnly": true,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicSetup": {
+      "description": "Message to be sent in the first (and only in the first) `BidiGenerateMusicClientMessage`. Clients should wait for a `BidiGenerateMusicSetupComplete` message before sending any additional messages.",
+      "id": "BidiGenerateMusicSetup",
+      "properties": {
+        "model": {
+          "description": "Required. The model's resource name. This serves as an ID for the model to use. Format: `models/{model}`",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BidiGenerateMusicSetupComplete": {
+      "description": "Sent in response to a `BidiGenerateMusicSetup` message from the client.",
+      "id": "BidiGenerateMusicSetupComplete",
+      "properties": {},
       "type": "object"
     },
     "Blob": {
@@ -3596,29 +4186,6 @@
       },
       "type": "object"
     },
-    "CountMessageTokensRequest": {
-      "description": "Counts the number of tokens in the `prompt` sent to a model. Models may tokenize text differently, so each model may return a different `token_count`.",
-      "id": "CountMessageTokensRequest",
-      "properties": {
-        "prompt": {
-          "$ref": "MessagePrompt",
-          "description": "Required. The prompt, whose token count is to be returned."
-        }
-      },
-      "type": "object"
-    },
-    "CountMessageTokensResponse": {
-      "description": "A response from `CountMessageTokens`. It returns the model's `token_count` for the `prompt`.",
-      "id": "CountMessageTokensResponse",
-      "properties": {
-        "tokenCount": {
-          "description": "The number of tokens that the `model` tokenizes the `prompt` into. Always non-negative.",
-          "format": "int32",
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "CountTextTokensRequest": {
       "description": "Counts the number of tokens in the `prompt` sent to a model. Models may tokenize text differently, so each model may return a different `token_count`.",
       "id": "CountTextTokensRequest",
@@ -3694,7 +4261,7 @@
       "type": "object"
     },
     "CreateEnvironmentRequest": {
-      "description": "Request for `CreateEnvironment`.",
+      "description": "Request for creating an environment.",
       "id": "CreateEnvironmentRequest",
       "properties": {
         "customConfig": {
@@ -3703,6 +4270,13 @@
             "type": "any"
           },
           "description": "Optional. Arbitrary customer-defined JSON configuration passed through to the self-hosted environment poller. Only supported when `mode` is `SELF_HOSTED`.",
+          "type": "object"
+        },
+        "env": {
+          "additionalProperties": {
+            "$ref": "EnvVar"
+          },
+          "description": "Environment variables to set in the sandbox environment.",
           "type": "object"
         },
         "fromEnvironment": {
@@ -3992,6 +4566,40 @@
           "format": "google-datetime",
           "readOnly": true,
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DocumentMetadata": {
+      "description": "Metadata describes the input document content. Set this in `Part.document_metadata` or `FunctionResponsePart.document_metadata` when `inline_data` or `file_data` contains a document to configure static document preprocessing.",
+      "id": "DocumentMetadata",
+      "properties": {
+        "contentLayers": {
+          "description": "Optional. Content layers to return. If empty, defaults to [PAGE_IMAGE] when DocumentMetadata is set. When DocumentMetadata is not set, default document processing is used (for example, page images for PDFs).",
+          "items": {
+            "enum": [
+              "CONTENT_LAYER_UNSPECIFIED",
+              "PAGE_IMAGE",
+              "PAGE_TEXT"
+            ],
+            "enumDescriptions": [
+              "Default value.",
+              "Rendered page images.",
+              "Extracted page text."
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "endPage": {
+          "description": "Optional. 1-indexed inclusive end page.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "startPage": {
+          "description": "Optional. 1-indexed inclusive start page.",
+          "format": "int32",
+          "type": "integer"
         }
       },
       "type": "object"
@@ -4412,6 +5020,21 @@
       "properties": {},
       "type": "object"
     },
+    "EnvVar": {
+      "description": "An environment variable to set in the execution environment.",
+      "id": "EnvVar",
+      "properties": {
+        "credential": {
+          "description": "Optional reference to a server-managed Credential resource by ID.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Direct string value for plain environment variables.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Environment": {
       "description": "An execution environment for an agent.",
       "id": "Environment",
@@ -4431,7 +5054,7 @@
           "type": "object"
         },
         "environmentKey": {
-          "description": "Output only. Secret token generated upon environment creation for self_hosted environments. Used by the self-hosted sandbox daemon to authenticate polling and streaming requests. Only returned in the CreateEnvironment response; omitted from subsequent GetEnvironment and ListEnvironments calls.",
+          "description": "Output only. Secret token generated upon environment creation for self_hosted environments. Used by the self-hosted sandbox daemon to authenticate polling and streaming requests. Only returned when the environment is created; omitted when getting or listing environments later.",
           "readOnly": true,
           "type": "string"
         },
@@ -4583,21 +5206,6 @@
             "$ref": "EgressRule"
           },
           "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "Example": {
-      "description": "An input/output example used to instruct the Model. It demonstrates how the model should respond or format its response.",
-      "id": "Example",
-      "properties": {
-        "input": {
-          "$ref": "Message",
-          "description": "Required. An example of an input `Message` from the user."
-        },
-        "output": {
-          "$ref": "Message",
-          "description": "Required. An example of what the model should output given the input."
         }
       },
       "type": "object"
@@ -5023,6 +5631,14 @@
       "description": "A datatype containing media that is part of a `FunctionResponse` message. A `FunctionResponsePart` consists of data which has an associated datatype. A `FunctionResponsePart` can only contain one of the accepted types in `FunctionResponsePart.data`. Media can be passed as raw bytes (`inline_data`) or by URI (`file_data`) with an IANA MIME type identifying the type and subtype of the media.",
       "id": "FunctionResponsePart",
       "properties": {
+        "audioMetadata": {
+          "$ref": "AudioMetadata",
+          "description": "Optional. Audio metadata. The metadata should only be specified while the audio data is presented in inline_data or file_data."
+        },
+        "documentMetadata": {
+          "$ref": "DocumentMetadata",
+          "description": "Optional. Document metadata. The metadata should only be specified while the document data is presented in inline_data or file_data."
+        },
         "fileData": {
           "$ref": "FunctionResponseFileData",
           "description": "URI based data."
@@ -5044,6 +5660,18 @@
             "Model-driven dynamic navigation. Recommended for most use cases."
           ],
           "type": "string"
+        },
+        "mediaResolution": {
+          "$ref": "V1mainMediaResolution",
+          "description": "Optional. Media resolution for the input media."
+        },
+        "spreadsheetMetadata": {
+          "$ref": "SpreadsheetMetadata",
+          "description": "Optional. Spreadsheet metadata. The metadata should only be specified while the spreadsheet data is presented in inline_data or file_data."
+        },
+        "videoMetadata": {
+          "$ref": "VideoMetadata",
+          "description": "Optional. Video metadata. The metadata should only be specified while the video data is presented in inline_data or file_data."
         }
       },
       "type": "object"
@@ -5401,6 +6029,10 @@
       "description": "Request to generate a completion from the model.",
       "id": "GenerateContentRequest",
       "properties": {
+        "cacheControl": {
+          "$ref": "RequestCacheControl",
+          "description": "Optional. Request-level prefix caching controls. When omitted, the project or platform default applies. Cannot be combined with `cached_content` unless `mode` is `OFF` (returns `INVALID_ARGUMENT`)."
+        },
         "cachedContent": {
           "description": "Optional. The name of the content [cached](https://aistudio.google.com/docs/caching) to use as context to serve the prediction. Format: `cachedContents/{cachedContent}`",
           "type": "string"
@@ -5511,65 +6143,6 @@
           "$ref": "UsageMetadata",
           "description": "Output only. Metadata on the generation requests' token usage.",
           "readOnly": true
-        }
-      },
-      "type": "object"
-    },
-    "GenerateMessageRequest": {
-      "description": "Request to generate a message response from the model.",
-      "id": "GenerateMessageRequest",
-      "properties": {
-        "candidateCount": {
-          "description": "Optional. The number of generated response messages to return. This value must be between `[1, 8]`, inclusive. If unset, this will default to `1`.",
-          "format": "int32",
-          "type": "integer"
-        },
-        "prompt": {
-          "$ref": "MessagePrompt",
-          "description": "Required. The structured textual input given to the model as a prompt. Given a prompt, the model will return what it predicts is the next message in the discussion."
-        },
-        "temperature": {
-          "description": "Optional. Controls the randomness of the output. Values can range over `[0.0,1.0]`, inclusive. A value closer to `1.0` will produce responses that are more varied, while a value closer to `0.0` will typically result in less surprising responses from the model.",
-          "format": "float",
-          "type": "number"
-        },
-        "topK": {
-          "description": "Optional. The maximum number of tokens to consider when sampling. The model uses combined Top-k and nucleus sampling. Top-k sampling considers the set of `top_k` most probable tokens.",
-          "format": "int32",
-          "type": "integer"
-        },
-        "topP": {
-          "description": "Optional. The maximum cumulative probability of tokens to consider when sampling. The model uses combined Top-k and nucleus sampling. Nucleus sampling considers the smallest set of tokens whose probability sum is at least `top_p`.",
-          "format": "float",
-          "type": "number"
-        }
-      },
-      "type": "object"
-    },
-    "GenerateMessageResponse": {
-      "description": "The response from the model. This includes candidate messages and conversation history in the form of chronologically-ordered messages.",
-      "id": "GenerateMessageResponse",
-      "properties": {
-        "candidates": {
-          "description": "Candidate response messages from the model.",
-          "items": {
-            "$ref": "Message"
-          },
-          "type": "array"
-        },
-        "filters": {
-          "description": "A set of content filtering metadata for the prompt and response text. This indicates which `SafetyCategory`(s) blocked a candidate from this response, the lowest `HarmProbability` that triggered a block, and the HarmThreshold setting for that category.",
-          "items": {
-            "$ref": "ContentFilter"
-          },
-          "type": "array"
-        },
-        "messages": {
-          "description": "The conversation history used by the model.",
-          "items": {
-            "$ref": "Message"
-          },
-          "type": "array"
         }
       },
       "type": "object"
@@ -5837,7 +6410,7 @@
       "type": "object"
     },
     "GetEnvironmentFilesResponse": {
-      "description": "Response for `GetEnvironmentFiles`.",
+      "description": "Response for getting an environment's files.",
       "id": "GetEnvironmentFilesResponse",
       "properties": {
         "files": {
@@ -5849,6 +6422,18 @@
         },
         "next_page_token": {
           "description": "Pagination token for directory listing. NOLINT",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "GoAway": {
+      "description": "A notice that the server will soon disconnect.",
+      "id": "GoAway",
+      "properties": {
+        "timeLeft": {
+          "description": "The remaining time before the connection will be terminated as ABORTED. This duration will never be less than a model-specific minimum, which will be specified together with the rate limits for the model.",
+          "format": "google-duration",
           "type": "string"
         }
       },
@@ -6220,8 +6805,59 @@
           "description": "Optional. The aspect ratio of the image to generate. Supported aspect ratios: `1:1`, `1:4`, `4:1`, `1:8`, `8:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, or `21:9`. If not specified, the model will choose a default aspect ratio based on any reference images provided.",
           "type": "string"
         },
+        "background": {
+          "description": "Optional. Background transparency mode for generated images.",
+          "enum": [
+            "BACKGROUND_UNSPECIFIED",
+            "AUTO",
+            "TRANSPARENT",
+            "OPAQUE"
+          ],
+          "enumDescriptions": [
+            "Default value. Treated as `AUTO`.",
+            "The model automatically decides whether the background is transparent or opaque based on the prompt. Supported when the output MIME type is `image/png`, `image/jpeg`, or unset (when unset, transparent images are returned as `image/png` and opaque images as `image/jpeg`).",
+            "Generates an image with a transparent background. Supported when the output MIME type is `image/png` or unset (unset returns `image/png`); fails with `INVALID_ARGUMENT` when the output MIME type is `image/jpeg`.",
+            "Generates an image with an opaque background."
+          ],
+          "type": "string"
+        },
         "imageSize": {
           "description": "Optional. Specifies the size of generated images. Supported values are `512`, `1K`, `2K`, `4K`. If not specified, the model will use default value `1K`.",
+          "type": "string"
+        },
+        "task": {
+          "description": "Optional. Optional image task. If not set, the model decides what to do from the prompt and input images.",
+          "enum": [
+            "TASK_UNSPECIFIED",
+            "UPSCALE",
+            "SVG_LAYERING"
+          ],
+          "enumDescriptions": [
+            "The model decides what to do from the prompt and input images.",
+            "Upscales the input images to `image_size` without changing their content. Returns one image per input image, in input order.",
+            "Generates an image as separate SVG layers."
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ImageMetadata": {
+      "description": "Metadata describing how the model uses an input image.",
+      "id": "ImageMetadata",
+      "properties": {
+        "referenceType": {
+          "description": "Optional. How the model uses this image.",
+          "enum": [
+            "REFERENCE_TYPE_UNSPECIFIED",
+            "BASE_IMAGE",
+            "MASK"
+          ],
+          "enumDescriptions": [
+            "Default value. No masked-editing role is assigned to the image.",
+            "The image to edit; the mask is applied to it. At most one per turn. If no image is marked, the model selects the image to edit.",
+            "A mask over the base image. White pixels mark the area to edit. Exactly one per masked edit; must match the base image's size."
+          ],
           "type": "string"
         }
       },
@@ -6305,11 +6941,13 @@
           "description": "Optional. The MIME type of the image output.",
           "enum": [
             "MIME_TYPE_UNSPECIFIED",
-            "IMAGE_JPEG"
+            "IMAGE_JPEG",
+            "IMAGE_PNG"
           ],
           "enumDescriptions": [
             "Default value. This value is unused.",
-            "JPEG image format."
+            "JPEG image format.",
+            "PNG image format."
           ],
           "type": "string"
         }
@@ -6662,7 +7300,7 @@
       "type": "object"
     },
     "ListEnvironmentsResponse": {
-      "description": "Response for `ListEnvironments`.",
+      "description": "Response for listing environments.",
       "id": "ListEnvironmentsResponse",
       "properties": {
         "environments": {
@@ -6812,6 +7450,80 @@
       },
       "type": "object"
     },
+    "LiveUsageMetadata": {
+      "description": "Usage metadata about response(s).",
+      "id": "LiveUsageMetadata",
+      "properties": {
+        "cacheTokensDetails": {
+          "description": "Output only. List of modalities of the cached content in the request input.",
+          "items": {
+            "$ref": "ModalityTokenCount"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "cachedContentTokenCount": {
+          "description": "Number of tokens in the cached part of the prompt (the cached content)",
+          "format": "int32",
+          "type": "integer"
+        },
+        "promptTokenCount": {
+          "description": "Output only. Number of tokens in the prompt. When `cached_content` is set, this is still the total effective prompt size meaning this includes the number of tokens in the cached content.",
+          "format": "int32",
+          "readOnly": true,
+          "type": "integer"
+        },
+        "promptTokensDetails": {
+          "description": "Output only. List of modalities that were processed in the request input.",
+          "items": {
+            "$ref": "ModalityTokenCount"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "responseTokenCount": {
+          "description": "Output only. Total number of tokens across all the generated response candidates.",
+          "format": "int32",
+          "readOnly": true,
+          "type": "integer"
+        },
+        "responseTokensDetails": {
+          "description": "Output only. List of modalities that were returned in the response.",
+          "items": {
+            "$ref": "ModalityTokenCount"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "thoughtsTokenCount": {
+          "description": "Output only. Number of tokens of thoughts for thinking models.",
+          "format": "int32",
+          "readOnly": true,
+          "type": "integer"
+        },
+        "toolUsePromptTokenCount": {
+          "description": "Output only. Number of tokens present in tool-use prompt(s).",
+          "format": "int32",
+          "readOnly": true,
+          "type": "integer"
+        },
+        "toolUsePromptTokensDetails": {
+          "description": "Output only. List of modalities that were processed for tool-use request inputs.",
+          "items": {
+            "$ref": "ModalityTokenCount"
+          },
+          "readOnly": true,
+          "type": "array"
+        },
+        "totalTokenCount": {
+          "description": "Output only. Total token count for the generation request (prompt + response candidates).",
+          "format": "int32",
+          "readOnly": true,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LogprobsResult": {
       "description": "Logprobs Result",
       "id": "LogprobsResult",
@@ -6901,47 +7613,27 @@
       },
       "type": "object"
     },
-    "Message": {
-      "description": "The base unit of structured text. A `Message` includes an `author` and the `content` of the `Message`. The `author` is used to tag messages when they are fed to the model as text.",
-      "id": "Message",
+    "MediaResolution": {
+      "description": "Media resolution for tokenization.",
+      "id": "MediaResolution",
       "properties": {
-        "author": {
-          "description": "Optional. The author of this Message. This serves as a key for tagging the content of this Message when it is fed to the model as text. The author can be any alphanumeric string.",
+        "level": {
+          "description": "The tokenization quality used for given media.",
+          "enum": [
+            "MEDIA_RESOLUTION_UNSPECIFIED",
+            "MEDIA_RESOLUTION_LOW",
+            "MEDIA_RESOLUTION_MEDIUM",
+            "MEDIA_RESOLUTION_HIGH",
+            "MEDIA_RESOLUTION_ULTRA_HIGH"
+          ],
+          "enumDescriptions": [
+            "Media resolution has not been set.",
+            "Media resolution set to low.",
+            "Media resolution set to medium.",
+            "Media resolution set to high.",
+            "Media resolution set to ultra high."
+          ],
           "type": "string"
-        },
-        "citationMetadata": {
-          "$ref": "CitationMetadata",
-          "description": "Output only. Citation information for model-generated `content` in this `Message`. If this `Message` was generated as output from the model, this field may be populated with attribution information for any text included in the `content`. This field is used only on output.",
-          "readOnly": true
-        },
-        "content": {
-          "description": "Required. The text content of the structured `Message`.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "MessagePrompt": {
-      "description": "All of the structured input text passed to the model as a prompt. A `MessagePrompt` contains a structured set of fields that provide context for the conversation, examples of user input/model output message pairs that prime the model to respond in different ways, and the conversation history or list of messages representing the alternating turns of the conversation between the user and the model.",
-      "id": "MessagePrompt",
-      "properties": {
-        "context": {
-          "description": "Optional. Text that should be provided to the model first to ground the response. If not empty, this `context` will be given to the model first before the `examples` and `messages`. When using a `context` be sure to provide it with every request to maintain continuity. This field can be a description of your prompt to the model to help provide context and guide the responses. Examples: \"Translate the phrase from English to French.\" or \"Given a statement, classify the sentiment as happy, sad or neutral.\" Anything included in this field will take precedence over message history if the total input size exceeds the model's `input_token_limit` and the input request is truncated.",
-          "type": "string"
-        },
-        "examples": {
-          "description": "Optional. Examples of what the model should generate. This includes both user input and the response that the model should emulate. These `examples` are treated identically to conversation messages except that they take precedence over the history in `messages`: If the total input size exceeds the model's `input_token_limit` the input will be truncated. Items will be dropped from `messages` before `examples`.",
-          "items": {
-            "$ref": "Example"
-          },
-          "type": "array"
-        },
-        "messages": {
-          "description": "Required. A snapshot of the recent conversation history sorted chronologically. Turns alternate between two authors. If the total input size exceeds the model's `input_token_limit` the input will be truncated: The oldest items will be dropped from `messages`.",
-          "items": {
-            "$ref": "Message"
-          },
-          "type": "array"
         }
       },
       "type": "object"
@@ -7187,6 +7879,10 @@
       "description": "A datatype containing media that is part of a multi-part `Content` message. A `Part` consists of data which has an associated datatype. A `Part` can only contain one of the accepted types in `Part.data`. A `Part` must have a fixed IANA MIME type identifying the type and subtype of the media if the `inline_data` field is filled with raw bytes.",
       "id": "Part",
       "properties": {
+        "audioMetadata": {
+          "$ref": "AudioMetadata",
+          "description": "Optional. Audio metadata. The metadata should only be specified while the audio data is presented in inline_data or file_data."
+        },
         "audioTranscription": {
           "$ref": "AudioTranscription",
           "description": "Optional. Audio (input or output) transcription. This is only set when this Part contains audio data."
@@ -7194,6 +7890,10 @@
         "codeExecutionResult": {
           "$ref": "CodeExecutionResult",
           "description": "Result of executing the `ExecutableCode`."
+        },
+        "documentMetadata": {
+          "$ref": "DocumentMetadata",
+          "description": "Optional. Document metadata. The metadata should only be specified while the document data is presented in inline_data or file_data."
         },
         "executableCode": {
           "$ref": "ExecutableCode",
@@ -7210,6 +7910,10 @@
         "functionResponse": {
           "$ref": "FunctionResponse",
           "description": "The result output of a `FunctionCall` that contains a string representing the `FunctionDeclaration.name` and a structured JSON object containing any output from the function is used as context to the model."
+        },
+        "imageMetadata": {
+          "$ref": "ImageMetadata",
+          "description": "Optional. Metadata describing how the model uses an input image. Only valid on parts that contain an image."
         },
         "inlineData": {
           "$ref": "Blob",
@@ -7244,6 +7948,10 @@
         "speechMetadata": {
           "$ref": "SpeechMetadata",
           "description": "Optional. Metadata applied to text parts to customize how they should be spoken or synthesized, such as specifying speaker identity or speaking style."
+        },
+        "spreadsheetMetadata": {
+          "$ref": "SpreadsheetMetadata",
+          "description": "Optional. Spreadsheet metadata. The metadata should only be specified while the spreadsheet data is presented in inline_data or file_data."
         },
         "text": {
           "description": "Inline text.",
@@ -7528,6 +8236,25 @@
             "$ref": "File"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "RequestCacheControl": {
+      "description": "Request-level prefix caching controls.",
+      "id": "RequestCacheControl",
+      "properties": {
+        "mode": {
+          "description": "Required. Request-level prefix caching mode. Omitting `cache_control` applies the project or platform default.",
+          "enum": [
+            "MODE_UNSPECIFIED",
+            "OFF"
+          ],
+          "enumDescriptions": [
+            "Unspecified caching mode. Set `mode` explicitly when `cache_control` is provided on the request.",
+            "Disables all cache writes for this request while still allowing cached-read lookups."
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -8034,6 +8761,21 @@
       },
       "type": "object"
     },
+    "SessionResumptionUpdate": {
+      "description": "Update of the session resumption state. Only sent if `BidiGenerateContentSetup.session_resumption` was set.",
+      "id": "SessionResumptionUpdate",
+      "properties": {
+        "newHandle": {
+          "description": "New handle that represents a state that can be resumed. Empty if `resumable`=false.",
+          "type": "string"
+        },
+        "resumable": {
+          "description": "True if the current session can be resumed at this point. Resumption is not possible at some points in the session. For example, when the model is executing function calls or generating. Resuming the session (using a previous session token) in such a state will result in some data loss. In these cases, `new_handle` will be empty and `resumable` will be false.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "SlidingWindow": {
       "description": "The SlidingWindow method operates by discarding content at the beginning of the context window. The resulting context will always begin at the start of a USER role turn. System instructions and any `BidiGenerateContentSetup.prefix_turns` will always remain at the beginning of the result.",
       "id": "SlidingWindow",
@@ -8084,6 +8826,21 @@
       },
       "type": "object"
     },
+    "SourceMetadata": {
+      "description": "Metadata about the input source used for generating this audio chunk.",
+      "id": "SourceMetadata",
+      "properties": {
+        "clientContent": {
+          "$ref": "BidiGenerateMusicClientContent",
+          "description": "Weighted prompts for generating this audio chunk."
+        },
+        "musicGenerationConfig": {
+          "$ref": "BidiGenerateMusicGenerationConfig",
+          "description": "Music generation config for generating this audio chunk."
+        }
+      },
+      "type": "object"
+    },
     "SpeakerVoiceConfig": {
       "description": "The configuration for a single speaker in a multi speaker setup.",
       "id": "SpeakerVoiceConfig",
@@ -8111,6 +8868,22 @@
           "$ref": "MultiSpeakerVoiceConfig",
           "description": "Optional. The configuration for the multi-speaker setup. It is mutually exclusive with the voice_config field."
         },
+        "textNormalization": {
+          "description": "Optional. Controls text normalization before speech synthesis.",
+          "enum": [
+            "TEXT_NORMALIZATION_UNSPECIFIED",
+            "AUTO",
+            "ENABLED",
+            "DISABLED"
+          ],
+          "enumDescriptions": [
+            "Unspecified text normalization mode. Defaults to `AUTO`.",
+            "Automatically determines whether to apply text normalization based on the model and speech mode.",
+            "Enables text normalization for numbers, currencies, dates, and units.",
+            "Disables text normalization for pre-normalized or phonetic inputs."
+          ],
+          "type": "string"
+        },
         "voiceConfig": {
           "$ref": "VoiceConfig",
           "description": "The configuration in case of single-voice output."
@@ -8128,6 +8901,41 @@
         },
         "style": {
           "description": "Optional. Optional style instruction for the speech synthesis.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SpreadsheetMetadata": {
+      "description": "Metadata describes the input spreadsheet content. Set this in `Part.spreadsheet_metadata` or `FunctionResponsePart.spreadsheet_metadata` when `inline_data` or `file_data` contains a spreadsheet to configure static spreadsheet preprocessing.",
+      "id": "SpreadsheetMetadata",
+      "properties": {
+        "contentLayers": {
+          "description": "Optional. Content layers to return. If empty, defaults to [DATA, FORMULAS] when SpreadsheetMetadata is set.",
+          "items": {
+            "enum": [
+              "CONTENT_LAYER_UNSPECIFIED",
+              "DATA",
+              "FORMULAS",
+              "VISUAL"
+            ],
+            "enumDescriptions": [
+              "Default value.",
+              "Cell values, merges, and formats.",
+              "Formula expressions and their computed results.",
+              "A rendered image of the sheet."
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sheetIndex": {
+          "description": "Optional. The 1-indexed index of the sheet to extract, in workbook order. If not set, all sheets are extracted.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "visibleCells": {
+          "description": "Optional. The range of cells to extract, in A1 notation (e.g. \"A1:D10\"). If not set, the full occupied area of the sheet is used.",
           "type": "string"
         }
       },
@@ -8452,6 +9260,19 @@
             "Media processing tool types (e.g. video, audio, etc.), maps to invisible tools used for multimodal understanding like GOOGLE_UNDERSTANDING_VIDEO."
           ],
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Tools": {
+      "description": "Wrapper for the list of tools to distinguish between: - The list of tools being absent (no update) and - The list of tools being empty (clear the previous list).",
+      "id": "Tools",
+      "properties": {
+        "tools": {
+          "items": {
+            "$ref": "Tool"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -8927,7 +9748,7 @@
       "id": "V1mainMediaResolution",
       "properties": {
         "level": {
-          "description": "The tokenization quality used for given media. for Gemini API support .",
+          "description": "The tokenization quality used for given media.",
           "enum": [
             "MEDIA_RESOLUTION_UNSPECIFIED",
             "MEDIA_RESOLUTION_LOW",
@@ -8994,6 +9815,25 @@
       "description": "Metadata describes the input video content. Set this in `Part.video_metadata` or `FunctionResponsePart.video_metadata` when `inline_data` or `file_data` contains video to configure static video preprocessing (such as time clipping, frame rate, maximum frame count, or extracted content layers).",
       "id": "VideoMetadata",
       "properties": {
+        "contentLayers": {
+          "description": "Optional. Content layers to return. If empty, defaults to [FRAMES, AUDIO].",
+          "items": {
+            "enum": [
+              "CONTENT_LAYER_UNSPECIFIED",
+              "FRAMES",
+              "AUDIO",
+              "TRANSCRIPT"
+            ],
+            "enumDescriptions": [
+              "Default value.",
+              "Extract video frames.",
+              "Extract audio track.",
+              "Extract audio transcript."
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
         "endOffset": {
           "description": "Optional. The end offset of the video.",
           "format": "google-duration",
@@ -9007,6 +9847,34 @@
         "startOffset": {
           "description": "Optional. The start offset of the video.",
           "format": "google-duration",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "VoiceActivity": {
+      "description": "Voice activity detected in audio stream.",
+      "id": "VoiceActivity",
+      "properties": {
+        "audioOffset": {
+          "description": "Output only. The time voice activity detected in audio time, relative to the start of the audio stream.",
+          "format": "google-duration",
+          "readOnly": true,
+          "type": "string"
+        },
+        "type": {
+          "description": "Output only. The type of the VAD(voice activity detection) signal.",
+          "enum": [
+            "TYPE_UNSPECIFIED",
+            "ACTIVITY_START",
+            "ACTIVITY_END"
+          ],
+          "enumDescriptions": [
+            "The default is UNSPECIFIED.",
+            "Start of sentence signal.",
+            "End of sentence signal."
+          ],
+          "readOnly": true,
           "type": "string"
         }
       },
@@ -9048,6 +9916,22 @@
       "description": "Standard web search for grounding and related configurations.",
       "id": "WebSearch",
       "properties": {},
+      "type": "object"
+    },
+    "WeightedPrompt": {
+      "description": "Weighted prompt as the model input.",
+      "id": "WeightedPrompt",
+      "properties": {
+        "text": {
+          "description": "Text prompt.",
+          "type": "string"
+        },
+        "weight": {
+          "description": "Required. Weight of the prompt. The weight is used to control the relative importance of the prompt. Higher weights are more important than lower weights. Weights of all weighted_prompts in this BidiGenerateMusicClientContent must not be all 0. Weights of all weighted_prompts in this BidiGenerateMusicClientContent message will be normalized.",
+          "format": "float",
+          "type": "number"
+        }
+      },
       "type": "object"
     },
     "WhiteSpaceConfig": {

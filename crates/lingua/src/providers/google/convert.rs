@@ -16,9 +16,10 @@ use crate::providers::google::generated::{
     Content as GoogleContent, ExecutableCode, FileData as GoogleFileData,
     FinishReason as GoogleFinishReason, FunctionCall as GoogleFunctionCall, FunctionCallingConfig,
     FunctionCallingConfigMode, FunctionDeclaration, FunctionResponse as GoogleFunctionResponse,
-    GenerateContentRequest, GenerateContentResponse, GenerationConfig,
-    Modality as GoogleTokenModality, ModalityTokenCount as GoogleModalityTokenCount,
-    Part as GooglePart, Tool as GoogleTool, ToolConfig, UsageMetadata,
+    FunctionResponsePart as GoogleFunctionResponsePart, GenerateContentRequest,
+    GenerateContentResponse, GenerationConfig, Modality as GoogleTokenModality,
+    ModalityTokenCount as GoogleModalityTokenCount, Part as GooglePart, Tool as GoogleTool,
+    ToolConfig, UsageMetadata,
 };
 use crate::serde_json::{self, Map, Value};
 use crate::universal::convert::TryFromLLM;
@@ -55,18 +56,69 @@ struct GoogleAssistantPartProviderOptions {
 // Google Content -> Universal Message
 // ============================================================================
 
+/// Returns the first provider-only field set on a Google part, if any.
+///
+/// The media preprocessing directives (`audioMetadata`, `documentMetadata`,
+/// `imageMetadata`, `mediaResolution`, `spreadsheetMetadata`, `videoMetadata`)
+/// configure Google's own ingestion and image-editing pipelines and have no
+/// provider-neutral meaning.
+fn google_provider_only_part_field(part: &GooglePart) -> Option<&'static str> {
+    if part.audio_metadata.is_some() {
+        Some("audioMetadata")
+    } else if part.audio_transcription.is_some() {
+        Some("audioTranscription")
+    } else if part.document_metadata.is_some() {
+        Some("documentMetadata")
+    } else if part.image_metadata.is_some() {
+        Some("imageMetadata")
+    } else if part.media_processing.is_some() {
+        Some("mediaProcessing")
+    } else if part.media_resolution.is_some() {
+        Some("mediaResolution")
+    } else if part.speech_metadata.is_some() {
+        Some("speechMetadata")
+    } else if part.spreadsheet_metadata.is_some() {
+        Some("spreadsheetMetadata")
+    } else if part.tool_call.is_some() {
+        Some("toolCall")
+    } else if part.video_metadata.is_some() {
+        Some("videoMetadata")
+    } else {
+        None
+    }
+}
+
+/// Returns the first provider-only field set on a function response part, if any.
+fn google_provider_only_function_response_part_field(
+    part: &GoogleFunctionResponsePart,
+) -> Option<&'static str> {
+    if part.audio_metadata.is_some() {
+        Some("functionResponse part audioMetadata")
+    } else if part.document_metadata.is_some() {
+        Some("functionResponse part documentMetadata")
+    } else if part.media_resolution.is_some() {
+        Some("functionResponse part mediaResolution")
+    } else if part.spreadsheet_metadata.is_some() {
+        Some("functionResponse part spreadsheetMetadata")
+    } else if part.video_metadata.is_some() {
+        Some("functionResponse part videoMetadata")
+    } else {
+        None
+    }
+}
+
 /// Rejects Google part fields whose semantics depend on provider-owned
 /// execution or resources and therefore have no universal representation.
 pub(super) fn reject_google_provider_only_part(part: &GooglePart) -> Result<(), ConvertError> {
-    let field = if part.audio_transcription.is_some() {
-        "audioTranscription"
-    } else if part.media_processing.is_some() {
-        "mediaProcessing"
-    } else if part.speech_metadata.is_some() {
-        "speechMetadata"
-    } else if part.tool_call.is_some() {
-        "toolCall"
-    } else {
+    let field = google_provider_only_part_field(part).or_else(|| {
+        part.function_response
+            .as_ref()
+            .and_then(|response| response.parts.as_deref())
+            .unwrap_or_default()
+            .iter()
+            .find_map(google_provider_only_function_response_part_field)
+    });
+    let Some(field) = field else {
         return Ok(());
     };
     Err(ConvertError::UnsupportedMapping {

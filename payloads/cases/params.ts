@@ -27,6 +27,7 @@ import {
   GOOGLE_MODEL,
   GOOGLE_GEMINI_3_MODEL,
   GOOGLE_GEMINI_4_MODEL,
+  GOOGLE_GEMINI_4_XHIGH_MODEL,
   GOOGLE_IMAGE_MODEL,
   GOOGLE_TTS_MODEL,
   BEDROCK_MODEL,
@@ -3669,6 +3670,25 @@ export const paramsCases: TestCaseCollection = {
       },
     },
     bedrock: null,
+  },
+
+  // XHIGH is only accepted by the Gemini 4 Hydrogen/Neon family, so this case
+  // stays on the Google target where the level survives the round trip.
+  thinkingLevelLowercaseXhighParam: {
+    "chat-completions": null,
+    responses: null,
+    anthropic: null,
+    google: {
+      model: GOOGLE_GEMINI_4_XHIGH_MODEL,
+      contents: [{ role: "user", parts: [{ text: "Say ok." }] }],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "xhigh",
+        },
+      },
+    },
+    bedrock: null,
+    transformTargets: ["google"],
   },
 
   thinkingLevelParam: {

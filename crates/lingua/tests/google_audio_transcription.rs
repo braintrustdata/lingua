@@ -30,6 +30,26 @@ fn google_response_with_audio_transcription_part() -> Bytes {
     }))
 }
 
+/// VERBATIM transcription segments carry the detected BCP-47 language.
+fn google_response_with_transcription_language_code() -> Bytes {
+    to_bytes(json!({
+        "candidates": [{
+            "index": 0,
+            "content": {
+                "role": "model",
+                "parts": [{
+                    "audioTranscription": {
+                        "speakerLabel": "A",
+                        "text": "Hola, buenos dias",
+                        "languageCode": "es"
+                    }
+                }]
+            },
+            "finishReason": "STOP"
+        }]
+    }))
+}
+
 fn assert_unsupported(error: &TransformError, field: &str) {
     let TransformError::ToUniversalFailed(reason) = error else {
         panic!("expected a to-universal conversion failure, got {error:?}");
@@ -65,6 +85,39 @@ fn google_audio_transcription_cross_provider_transform_is_unsupported() {
                 .expect_err("hosted transcription output has no cross-provider stream mapping");
         assert_unsupported(&error, "audioTranscription");
     }
+}
+
+#[test]
+fn google_audio_transcription_language_code_cross_provider_transform_is_unsupported() {
+    for target in [ProviderFormat::Anthropic, ProviderFormat::ChatCompletions] {
+        let error =
+            lingua::transform_response(google_response_with_transcription_language_code(), target)
+                .expect_err("a detected transcription language has no cross-provider mapping");
+        assert_unsupported(&error, "audioTranscription");
+
+        let error = lingua::transform_stream_chunk(
+            google_response_with_transcription_language_code(),
+            target,
+        )
+        .expect_err("a detected transcription language has no cross-provider stream mapping");
+        assert_unsupported(&error, "audioTranscription");
+    }
+
+    // The language code must survive the native path rather than being truncated.
+    let response = google_response_with_transcription_language_code();
+    let result = lingua::transform_response(response.clone(), ProviderFormat::Google)
+        .expect("a native Google response must pass through");
+    let TransformResult::PassThrough(actual) = result.result else {
+        panic!("native Google responses must not be re-serialized");
+    };
+    assert_eq!(actual, response);
+
+    let chunk = lingua::transform_stream_chunk(response.clone(), ProviderFormat::Google)
+        .expect("a native Google stream chunk must pass through");
+    let TransformResult::PassThrough(actual) = chunk else {
+        panic!("native Google stream chunks must not be re-serialized");
+    };
+    assert_eq!(actual, response);
 }
 
 #[test]

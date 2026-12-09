@@ -88,6 +88,9 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
     if params.labels.is_some() {
         return Err(unsupported_google_field("labels", TARGET));
     }
+    if params.cache_control.is_some() {
+        return Err(unsupported_google_field("cacheControl", TARGET));
+    }
     if let Some(config) = &params.generation_config {
         if config.audio_transcription_config.is_some() {
             return Err(unsupported_google_field(
@@ -95,7 +98,27 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
                 TARGET,
             ));
         }
+        if let Some(image) = &config.image_config {
+            if image.background.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig.background",
+                    TARGET,
+                ));
+            }
+            if image.task.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig.task",
+                    TARGET,
+                ));
+            }
+        }
         if let Some(speech) = &config.speech_config {
+            if speech.text_normalization.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig textNormalization",
+                    TARGET,
+                ));
+            }
             let speaker_voices = speech
                 .multi_speaker_voice_config
                 .iter()
@@ -1302,6 +1325,10 @@ fn add_dummy_thought_signatures_for_transferred_function_call_history(messages: 
 mod tests {
     use super::*;
     use crate::providers::google::GenerateContentRequest;
+    use crate::providers::google::generated::{
+        CacheControlMode, ImageMimeType, RequestCacheControl,
+        ResponseFormatConfig as GoogleResponseFormatConfig,
+    };
     use crate::serde_json::json;
     use crate::universal::ReasoningEffort;
     use crate::universal::request::ToolChoiceMode;
@@ -2806,6 +2833,240 @@ mod tests {
             })),
             "speechMetadata",
         );
+    }
+
+    #[test]
+    fn test_google_part_media_metadata_native_passthrough() {
+        let cases = [
+            (
+                json!({"audioMetadata": {"startOffset": "1s", "endOffset": "9s"}}),
+                "audioMetadata",
+            ),
+            (
+                json!({"documentMetadata": {
+                    "startPage": 2,
+                    "endPage": 5,
+                    "contentLayers": ["PAGE_TEXT"]
+                }}),
+                "documentMetadata",
+            ),
+            (
+                json!({"spreadsheetMetadata": {
+                    "sheetIndex": 1,
+                    "visibleCells": "A1:D10",
+                    "contentLayers": ["FORMULAS"]
+                }}),
+                "spreadsheetMetadata",
+            ),
+            (
+                json!({"mediaResolution": {"level": "MEDIA_RESOLUTION_ULTRA_HIGH"}}),
+                "mediaResolution",
+            ),
+            (
+                json!({"videoMetadata": {"contentLayers": ["TRANSCRIPT"], "fps": 2.0}}),
+                "videoMetadata",
+            ),
+        ];
+
+        for (metadata, field) in cases {
+            let mut part = json!({
+                "inlineData": {"mimeType": "application/octet-stream", "data": "AAAA"}
+            });
+            part.as_object_mut()
+                .expect("part is an object")
+                .extend(metadata.as_object().expect("metadata is an object").clone());
+            assert_google_provider_only_passthrough(
+                Some(json!({"contents": [{"role": "user", "parts": [part.clone()]}]})),
+                Some(json!({
+                    "candidates": [{
+                        "index": 0,
+                        "content": {"role": "model", "parts": [part]}
+                    }]
+                })),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn test_google_function_response_part_media_metadata_native_passthrough() {
+        let part = json!({
+            "functionResponse": {
+                "name": "read_sheet",
+                "response": {"output": "done"},
+                "parts": [{
+                    "inlineData": {"mimeType": "text/csv", "data": "AAAA"},
+                    "spreadsheetMetadata": {"sheetIndex": 2}
+                }]
+            }
+        });
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [part.clone()]}]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [part]}
+                }]
+            })),
+            "functionResponse part spreadsheetMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_part_image_reference_type_native_passthrough() {
+        let part = json!({
+            "inlineData": {"mimeType": "image/png", "data": "AAAA"},
+            "imageMetadata": {"referenceType": "MASK"}
+        });
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [
+                    {"text": "Edit the masked region."},
+                    part.clone()
+                ]}]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [part]}
+                }]
+            })),
+            "imageMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_request_cache_control_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+                "cacheControl": {"mode": "OFF"}
+            })),
+            None,
+            "cacheControl",
+        );
+    }
+
+    #[test]
+    fn test_google_request_cache_control_is_typed_not_extras() {
+        let params: GoogleParams = serde_json::from_value(json!({
+            "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+            "cacheControl": {"mode": "OFF"}
+        }))
+        .expect("request should deserialize");
+
+        assert_eq!(
+            params.cache_control,
+            Some(RequestCacheControl {
+                mode: Some(CacheControlMode::Off)
+            })
+        );
+        assert!(params.extras.is_empty(), "{:?}", params.extras);
+    }
+
+    #[test]
+    fn test_google_image_config_generation_controls_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "model": "gemini-2.5-flash-image",
+                "contents": [{"role": "user", "parts": [{"text": "A red dot."}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"aspectRatio": "1:1", "background": "TRANSPARENT"}
+                }
+            })),
+            None,
+            "generationConfig.imageConfig.background",
+        );
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "model": "gemini-2.5-flash-image",
+                "contents": [{"role": "user", "parts": [{"text": "A red dot."}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"task": "UPSCALE"}
+                }
+            })),
+            None,
+            "generationConfig.imageConfig.task",
+        );
+    }
+
+    #[test]
+    fn test_google_image_mime_type_png_round_trips() {
+        let format: GoogleResponseFormatConfig = serde_json::from_value(json!({
+            "image": {"mimeType": "IMAGE_PNG"}
+        }))
+        .expect("response format should deserialize");
+
+        assert_eq!(
+            format
+                .image
+                .as_ref()
+                .and_then(|image| image.mime_type.clone()),
+            Some(ImageMimeType::ImagePng)
+        );
+        assert_eq!(
+            serde_json::to_value(&format).expect("response format should serialize"),
+            json!({"image": {"mimeType": "IMAGE_PNG"}})
+        );
+    }
+
+    #[test]
+    fn test_google_speech_text_normalization_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "model": "gemini-2.5-flash-preview-tts",
+                "contents": [{"role": "user", "parts": [{"text": "Read 42 aloud."}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"textNormalization": "ENABLED"}
+                }
+            })),
+            None,
+            "generationConfig.speechConfig textNormalization",
+        );
+    }
+
+    #[test]
+    fn test_google_thinking_level_accepts_lowercase_xhigh_alias() {
+        let request = |level: &str| {
+            json!({
+                "model": "gemini-4-hydrogen",
+                "contents": [{"role": "user", "parts": [{"text": "Say ok."}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": level}}
+            })
+        };
+
+        let lowercase = GoogleAdapter
+            .request_to_universal(request("xhigh"))
+            .expect("lowercase xhigh should deserialize");
+        let uppercase = GoogleAdapter
+            .request_to_universal(request("XHIGH"))
+            .expect("uppercase XHIGH should deserialize");
+        for (universal, spelling) in [(&lowercase, "xhigh"), (&uppercase, "XHIGH")] {
+            assert_eq!(
+                universal
+                    .params
+                    .reasoning
+                    .as_ref()
+                    .and_then(|reasoning| reasoning.effort),
+                Some(ReasoningEffort::Xhigh),
+                "{spelling}"
+            );
+
+            // Serialization stays canonical: the alias is deserialize-only.
+            let payload = GoogleAdapter
+                .request_from_universal(universal)
+                .expect("request should export");
+            assert_eq!(
+                payload["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                json!("XHIGH"),
+                "{spelling}"
+            );
+        }
     }
 
     #[test]
