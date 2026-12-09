@@ -1071,7 +1071,7 @@ impl TryFromLLM<UniversalDecisionResponse> for decisions::DecisionResponse {
     }
 }
 
-fn answer_to_resource(answer: DecisionAnswer) -> decisions::AnswerResource {
+pub(super) fn answer_to_resource(answer: DecisionAnswer) -> decisions::AnswerResource {
     let base = decisions::AnswerResource {
         name: answer.name,
         probability: None,

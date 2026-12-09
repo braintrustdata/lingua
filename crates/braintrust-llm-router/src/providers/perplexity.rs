@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use lingua::ProviderFormat;
-use lingua::serde_json::Value;
+use lingua::serde_json::{self, Value};
 use reqwest::Url;
 
 use crate::auth::AuthConfig;
@@ -97,6 +97,29 @@ impl Provider for PerplexityProvider {
     ) -> Result<Bytes> {
         match format {
             ProviderFormat::TypeSafe => {
+                // Perplexity takes image_url parts in state, not TypeSafe assets.
+                // Distinguish a missing field from every supplied value, even null.
+                #[derive(Default, serde::Deserialize)]
+                #[serde(untagged)]
+                enum Assets {
+                    Present(serde::de::IgnoredAny),
+                    #[default]
+                    Missing,
+                }
+                #[derive(serde::Deserialize)]
+                struct Request {
+                    #[serde(default)]
+                    assets: Assets,
+                }
+                let request: Request = serde_json::from_slice(&payload).map_err(|error| {
+                    Error::InvalidRequest(format!("invalid Perplexity decision request: {error}"))
+                })?;
+                match request.assets {
+                    Assets::Present(_) => return Err(Error::InvalidRequest(
+                        "Perplexity decisions do not support TypeSafe assets; use image_url parts in state instead".into(),
+                    )),
+                    Assets::Missing => {}
+                }
                 let base = self.openai.resolve_base(Some(&spec.model))?;
                 let url = v1_api_url(&base, "decisions")?;
                 self.openai

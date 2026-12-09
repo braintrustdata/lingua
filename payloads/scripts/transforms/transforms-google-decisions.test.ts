@@ -45,3 +45,54 @@ test.each(["decisions", "typesafe"])(
     ).toThrow("Google Decisions response serialization is not implemented");
   }
 );
+
+// Gemini may return answers without token counts. Keep unknown usage absent.
+test("Gemini answers without usage convert to OpenAI Decisions", () => {
+  const source = JSON.stringify({
+    model: "gemini-decision-1",
+    input: "My package arrived damaged.",
+    questions: [
+      {
+        type: "choice",
+        name: "ticket_route",
+        instructions: "Which team should handle this ticket?",
+        choices: [{ value: "technical_support" }, { value: "billing" }],
+      },
+    ],
+  });
+  const answersOnly = JSON.stringify({
+    answers: {
+      ticket_route: {
+        type: "choice",
+        choice: "technical_support",
+        probabilities: { technical_support: 0.9, billing: 0.1 },
+        confidence: 0.9,
+      },
+    },
+  });
+  expect(() =>
+    validate_decision_response(answersOnly, "google-decisions")
+  ).not.toThrow();
+  expect(
+    transform_decision_response(
+      source,
+      answersOnly,
+      "decisions",
+      "google-decisions"
+    ).data
+  ).toEqual({
+    model: "gemini-decision-1",
+    answers: [
+      {
+        type: "choice",
+        name: "ticket_route",
+        choice: "technical_support",
+        confidence: 0.9,
+        probabilities: [
+          { value: "technical_support", probability: 0.9 },
+          { value: "billing", probability: 0.1 },
+        ],
+      },
+    ],
+  });
+});
