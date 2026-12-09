@@ -3,7 +3,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use lingua::processing::{adapter_for_format, adapters, normalize_universal_request_for_target};
+use lingua::processing::{
+    adapter_for_format, adapters, normalize_universal_request_for_target,
+    unable_to_detect_request_error,
+};
 use lingua::providers::google::generated::Part;
 use lingua::providers::openai::generated::{
     ContentInputItemContentList, File, HilariousType, InputAudio, InputAudioFormat,
@@ -398,7 +401,7 @@ where
         .iter()
         .map(|adapter| adapter.as_ref())
         .find(|adapter| adapter.detect_request(&parsed.value))
-        .ok_or(TransformError::UnableToDetectRequestFormat)?;
+        .ok_or_else(|| unable_to_detect_request_error(&parsed.value))?;
     let normalized_body = if source_adapter.format() == ProviderFormat::ChatCompletions {
         normalize_pdf_images(parsed.bytes.clone(), format, &mut fetch).await?
     } else {

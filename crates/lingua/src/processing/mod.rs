@@ -30,4 +30,5 @@ pub use transform::{
     TransformResult, extract_model, normalize_universal_request_for_target, parse_json,
     parse_json_body, parse_json_value, request_to_universal, response_to_universal,
     sanitize_payload, transform_request, transform_response, transform_stream_chunk,
+    unable_to_detect_request_error,
 };

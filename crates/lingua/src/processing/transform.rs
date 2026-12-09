@@ -48,6 +48,11 @@ pub enum TransformError {
     #[error("Unable to detect request source format")]
     UnableToDetectRequestFormat,
 
+    #[error(
+        "input_audio format \"{0}\" isn't supported; use \"wav\" or \"mp3\", or send other audio as a file part"
+    )]
+    UnsupportedInputAudioFormat(String),
+
     #[error("Unable to detect response source format")]
     UnableToDetectResponseFormat,
 
@@ -94,6 +99,7 @@ impl TransformError {
             self,
             TransformError::UnableToDetectFormat
                 | TransformError::UnableToDetectRequestFormat
+                | TransformError::UnsupportedInputAudioFormat(_)
                 | TransformError::UnableToDetectResponseFormat
                 | TransformError::UnableToDetectStreamFormat
                 | TransformError::ValidationFailed { .. }
@@ -993,14 +999,32 @@ fn detect_adapter_with_kind(
         });
     }
 
-    Err(unable_to_detect_format_error(kind))
+    Err(unable_to_detect_format_error(payload, kind))
 }
 
-fn unable_to_detect_format_error(kind: DetectKind) -> TransformError {
+fn unable_to_detect_format_error(payload: &Value, kind: DetectKind) -> TransformError {
     match kind {
-        DetectKind::Request => TransformError::UnableToDetectRequestFormat,
+        DetectKind::Request => unable_to_detect_request_error(payload),
         DetectKind::Response => TransformError::UnableToDetectResponseFormat,
         DetectKind::Stream => TransformError::UnableToDetectStreamFormat,
+    }
+}
+
+/// No adapter accepts a Chat Completions request whose `input_audio` format
+/// isn't WAV or MP3, so name that format instead of a generic detection error.
+pub fn unable_to_detect_request_error(payload: &Value) -> TransformError {
+    let unsupported_format = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message.get("content")?.as_array())
+        .flatten()
+        .filter_map(|part| part.get("input_audio")?.get("format")?.as_str())
+        .find(|format| !matches!(*format, "wav" | "mp3"));
+    match unsupported_format {
+        Some(format) => TransformError::UnsupportedInputAudioFormat(format.to_string()),
+        None => TransformError::UnableToDetectRequestFormat,
     }
 }
 
@@ -2316,6 +2340,20 @@ mod tests {
 
         assert!(matches!(err, TransformError::UnableToDetectRequestFormat));
         assert_eq!(err.to_string(), "Unable to detect request source format");
+    }
+
+    #[test]
+    fn test_transform_request_names_unsupported_input_audio_format() {
+        let input = Bytes::from_static(
+            br#"{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"ogg"}}]}]}"#,
+        );
+
+        let err = transform_request(input, ProviderFormat::Google, None).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            r#"input_audio format "ogg" isn't supported; use "wav" or "mp3", or send other audio as a file part"#
+        );
     }
 
     #[test]
