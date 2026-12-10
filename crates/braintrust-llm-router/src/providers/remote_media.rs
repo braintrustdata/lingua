@@ -27,7 +27,7 @@ use super::json_selection::{
 
 const MAX_REMOTE_MEDIA_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REMOTE_PDF_BYTES: usize = 20 * 1024 * 1024;
-const MAX_REMOTE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+const MAX_REMOTE_AUDIO_BYTES: usize = 50 * 1024 * 1024;
 
 fn remote_media_limits(
     url: &str,
@@ -650,7 +650,7 @@ mod tests {
             let (allowed, limit) = remote_media_limits(url, None);
             assert!(allowed.unwrap().contains(&"audio/wav"));
             assert!(limit >= 120 * 24_000 * 2 * 2 + 44);
-            assert_eq!(limit, 20 * 1024 * 1024);
+            assert_eq!(limit, 50 * 1024 * 1024);
         }
         for url in [
             "https://example.com/conversation.ogg",
@@ -658,7 +658,7 @@ mod tests {
         ] {
             let (allowed, limit) = remote_media_limits(url, None);
             assert!(allowed.unwrap().contains(&"audio/ogg"));
-            assert_eq!(limit, 20 * 1024 * 1024);
+            assert_eq!(limit, 50 * 1024 * 1024);
         }
         for url in [
             "https://example.com/image.png",
@@ -838,7 +838,7 @@ mod tests {
                 "audio/wav",
                 MAX_REMOTE_AUDIO_BYTES + 1,
                 Some("audio/wav"),
-                Some("20 MB limit"),
+                Some("50 MB limit"),
             ),
             (
                 "/asset/invalid",
