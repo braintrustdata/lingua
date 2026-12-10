@@ -221,3 +221,92 @@ fn recording(
         segments,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serde_json::json;
+
+    fn segments(rates: &[(&str, Option<json::Value>)]) -> Vec<RecordingSegment> {
+        let entries: json::Map<String, json::Value> = rates
+            .iter()
+            .enumerate()
+            .map(|(i, (id, rate))| {
+                let mut entry = json!({
+                    "state": "pending",
+                    "start_offset_ms": i * 1000,
+                    "duration_ms": 1000,
+                    "mime_type": "audio/pcm",
+                    "channels": {"0": {"sources": ["mic"]}},
+                });
+                if let Some(rate) = rate {
+                    entry["sample_rate_hz"] = rate.clone();
+                }
+                (id.to_string(), entry)
+            })
+            .collect();
+        let metadata = json!({
+            "audio.schema.version": "3.0.0",
+            "audio.timeline": {"origin_unix_ms": 1794338995940_u64},
+            "audio.sources": {"mic": {}},
+            "audio.segments": entries,
+        });
+        let (_, payload) = parse(Some("session"), None, Some(&metadata));
+        assert_eq!(payload.errors, Vec::<String>::new());
+        payload.recording.unwrap().segments
+    }
+
+    #[test]
+    fn segment_without_sample_rate_serializes_as_before() {
+        let segments = segments(&[("part-0", None)]);
+        assert_eq!(segments[0].sample_rate_hz, None);
+        assert_eq!(
+            json::to_value(&segments[0]).unwrap(),
+            json!({
+                "id": "part-0",
+                "state": "pending",
+                "start_offset_ms": 0,
+                "duration_ms": 1000,
+                "mime_type": "audio/pcm",
+                "channels": [{"index": 0, "sources": ["mic"]}],
+            })
+        );
+    }
+
+    #[test]
+    fn keeps_integer_sample_rates_and_drops_malformed_ones() {
+        let cases = [
+            ("a", Some(json!(48000)), Some(48000)),
+            ("b", Some(json!(24000)), Some(24000)),
+            ("c", Some(json!(u32::MAX)), Some(u32::MAX)),
+            ("d", Some(json!(null)), None),
+            ("e", Some(json!("48000")), None),
+            ("f", Some(json!(48000.5)), None),
+            ("g", Some(json!(-1)), None),
+            ("h", Some(json!(u64::from(u32::MAX) + 1)), None),
+            ("i", Some(json!({"hz": 48000})), None),
+        ];
+        let input: Vec<_> = cases.iter().map(|(id, v, _)| (*id, v.clone())).collect();
+        let segments = segments(&input);
+        assert_eq!(segments.len(), cases.len());
+        for ((id, _, expected), segment) in cases.iter().zip(&segments) {
+            assert_eq!(segment.id, *id);
+            assert_eq!(segment.sample_rate_hz, *expected, "segment {id}");
+            assert_eq!(segment.duration_ms, Some(1000), "segment {id}");
+        }
+    }
+
+    #[test]
+    fn trajectory_json_without_sample_rate_still_deserializes() {
+        let old = json!({
+            "id": "part-0",
+            "state": "ready",
+            "start_offset_ms": 0,
+            "duration_ms": 1000,
+            "channels": [],
+        });
+        let segment: RecordingSegment = json::from_value(old.clone()).unwrap();
+        assert_eq!(segment.sample_rate_hz, None);
+        assert_eq!(json::to_value(&segment).unwrap(), old);
+    }
+}
