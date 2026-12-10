@@ -45,11 +45,12 @@ pub use processing::{
     transform_decision_response,
 };
 pub use processing::{
-    ParsedJsonBody, ParsedStreamEvent, RequestTransformResult, ResponseTransformResult,
-    StreamOutputChunk, StreamTransformSession, TransformError, TransformResult, extract_model,
-    normalize_json_lone_surrogate_escapes, parse_json, parse_json_body, parse_json_value,
-    parse_stream_event, request_to_universal, response_to_universal, sanitize_payload,
-    transform_request, transform_response, transform_stream_chunk,
+    ParsedJsonBody, ParsedStreamEvent, RequestTransformOptions, RequestTransformResult,
+    ResponseTransformResult, StreamOutputChunk, StreamTransformSession, TransformError,
+    TransformResult, extract_model, normalize_json_lone_surrogate_escapes, parse_json,
+    parse_json_body, parse_json_value, parse_stream_event, request_to_universal,
+    response_to_universal, sanitize_payload, transform_request, transform_request_with_options,
+    transform_response, transform_stream_chunk,
 };
 
 // Re-export universal types

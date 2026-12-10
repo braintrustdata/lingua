@@ -72,6 +72,11 @@ name = "history_import"
 harness = false
 required-features = ["openai", "anthropic"]
 
+[[bench]]
+name = "transform_paths"
+harness = false
+required-features = ["openai"]
+
 [lib]
 name = "lingua"
 crate-type = ["cdylib", "rlib"]

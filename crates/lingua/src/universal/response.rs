@@ -749,6 +749,9 @@ pub(crate) struct OpenAIChatUsageView {
     total_tokens: Option<i64>,
     prompt_tokens_details: Option<TypedUsageDetails<OpenAIChatUsageDetailsView>>,
     completion_tokens_details: Option<TypedUsageDetails<OpenAIChatUsageDetailsView>>,
+    /// Cache writes reported by OpenAI-compatible gateways such as Vercel AI Gateway.
+    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    cache_creation_input_tokens: Option<i64>,
 }
 
 impl From<OpenAIChatUsageView> for UniversalUsage {
@@ -778,7 +781,7 @@ impl From<OpenAIChatUsageView> for UniversalUsage {
             completion_tokens: usage.completion_tokens,
             total_tokens,
             prompt_cached_tokens: prompt_details.cached_tokens,
-            prompt_cache_creation_tokens: None,
+            prompt_cache_creation_tokens: usage.cache_creation_input_tokens,
             prompt_cache_creation_5m_tokens: None,
             prompt_cache_creation_1h_tokens: None,
             prompt_cache_creation_30m_tokens: None,
@@ -792,7 +795,7 @@ impl From<OpenAIChatUsageView> for UniversalUsage {
                     prompt_details.audio_tokens,
                 ),
                 cached: usage_token_breakdown(prompt_details.cached_tokens, None),
-                cache_creation: None,
+                cache_creation: usage_token_breakdown(usage.cache_creation_input_tokens, None),
                 tool_prompt: None,
             }),
             output_details: optional_output_details(OutputTokenDetails {
@@ -1980,6 +1983,32 @@ mod tests {
             assert_eq!(usage.total_tokens, Some(18));
             assert_eq!(usage.prompt_cached_tokens, Some(4));
         }
+    }
+
+    #[test]
+    fn test_openai_chat_usage_reads_cache_creation_input_tokens() {
+        let provider_usage = crate::serde_json::json!({
+            "prompt_tokens": 8398,
+            "completion_tokens": 56,
+            "total_tokens": 8454,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+            "cache_creation_input_tokens": 8061
+        });
+
+        let usage =
+            UniversalUsage::from_provider_value(&provider_usage, ProviderFormat::ChatCompletions);
+
+        assert_eq!(usage.prompt_tokens, Some(8398));
+        assert_eq!(usage.prompt_cached_tokens, Some(0));
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(8061));
+        assert_eq!(
+            usage
+                .input_details
+                .as_ref()
+                .and_then(|details| details.cache_creation.as_ref())
+                .and_then(|details| details.total_tokens),
+            Some(8061)
+        );
     }
 
     #[test]

@@ -309,6 +309,12 @@ pub trait Provider: Send + Sync {
     /// All formats this provider can handle.
     fn provider_formats(&self) -> Vec<ProviderFormat>;
 
+    /// Whether the Chat Completions endpoint accepts `reasoning_effort` with tools, so those
+    /// requests do not need to be redirected to the Responses API.
+    fn chat_completions_accepts_reasoning_with_tools(&self) -> bool {
+        false
+    }
+
     /// Execute a completion request.
     ///
     /// Returns raw bytes response from the provider. The Router handles

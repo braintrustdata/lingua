@@ -419,11 +419,43 @@ pub fn normalize_universal_request_for_target(
     }
 }
 
+/// Options for [`transform_request_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct RequestTransformOptions {
+    /// Redirect Chat Completions requests that combine `reasoning_effort` with tools to the
+    /// Responses API. Disable for targets whose Chat Completions endpoint accepts both.
+    pub upgrade_reasoning_tools_to_responses: bool,
+}
+
+impl Default for RequestTransformOptions {
+    fn default() -> Self {
+        Self {
+            upgrade_reasoning_tools_to_responses: true,
+        }
+    }
+}
+
 pub fn transform_request(
     input: Bytes,
     target_format: ProviderFormat,
     model: Option<&str>,
 ) -> Result<RequestTransformResult, TransformError> {
+    transform_request_with_options(
+        input,
+        target_format,
+        model,
+        RequestTransformOptions::default(),
+    )
+}
+
+pub fn transform_request_with_options(
+    input: Bytes,
+    target_format: ProviderFormat,
+    model: Option<&str>,
+    options: RequestTransformOptions,
+) -> Result<RequestTransformResult, TransformError> {
+    #[cfg(not(feature = "openai"))]
+    let _ = options;
     let parsed = parse_json_body(input)?;
     let payload = parsed.value;
     let request_bytes = parsed.bytes;
@@ -444,6 +476,7 @@ pub fn transform_request(
     // the Responses API.
     #[cfg(feature = "openai")]
     let target_format = if target_format == ProviderFormat::ChatCompletions
+        && options.upgrade_reasoning_tools_to_responses
         && chat_completions_needs_responses_upgrade(&payload)
         && !upgrade_model
             .as_deref()
@@ -3284,6 +3317,35 @@ mod tests {
                 panic!("Expected transformation, got passthrough");
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_transform_request_with_options_can_skip_responses_upgrade() {
+        let payload = json!({
+            "model": "anthropic/claude-haiku-4.5",
+            "messages": [{"role": "user", "content": "Tokyo weather?"}],
+            "reasoning_effort": "medium",
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": {"type": "object", "properties": {}}
+                }
+            }]
+        });
+
+        let result = transform_request_with_options(
+            to_bytes(&payload),
+            ProviderFormat::ChatCompletions,
+            None,
+            RequestTransformOptions {
+                upgrade_reasoning_tools_to_responses: false,
+            },
+        )
+        .unwrap();
+
+        assert!(result.is_passthrough());
     }
 
     #[test]
