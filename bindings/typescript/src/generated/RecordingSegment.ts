@@ -3,7 +3,7 @@ import type { AttachmentReference } from "./AttachmentReference";
 import type { Channel } from "./Channel";
 import type { SegmentState } from "./SegmentState";
 
-export type RecordingSegment = { id: string, state: SegmentState, start_offset_ms: number, duration_ms?: number, 
+export type RecordingSegment = { id: string, state: SegmentState, start_offset_ms: number, duration_ms?: number, sample_rate_hz?: number, 
 /**
  * Set when ready.
  */

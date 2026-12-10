@@ -58,6 +58,8 @@ pub struct RecordingSegment {
     pub start_offset_ms: u64,
     #[ts(optional, type = "number")]
     pub duration_ms: Option<u64>,
+    #[ts(optional)]
+    pub sample_rate_hz: Option<u32>,
     /// Set when ready.
     #[ts(optional)]
     pub attachment: Option<AttachmentReference>,

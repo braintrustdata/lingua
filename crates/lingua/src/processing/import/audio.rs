@@ -40,6 +40,7 @@ struct SegmentEntry {
     state: SegmentState,
     start_offset_ms: u64,
     duration_ms: Option<u64>,
+    sample_rate_hz: Option<json::Value>,
     attachment: Option<AttachmentEntry>,
     mime_type: Option<String>,
     #[serde(default)]
@@ -193,6 +194,9 @@ fn recording(
             state,
             start_offset_ms: entry.start_offset_ms,
             duration_ms: entry.duration_ms,
+            sample_rate_hz: entry
+                .sample_rate_hz
+                .and_then(|v| u32::try_from(v.as_u64()?).ok()),
             attachment,
             mime_type: entry.mime_type,
             channels,

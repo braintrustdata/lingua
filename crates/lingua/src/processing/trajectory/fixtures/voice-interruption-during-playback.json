@@ -7234,6 +7234,7 @@
           "duration_ms": 43691,
           "id": "part-0",
           "mime_type": "audio/ogg",
+          "sample_rate_hz": 48000,
           "start_offset_ms": 0,
           "state": "ready"
         },
@@ -7261,6 +7262,7 @@
           "duration_ms": 10865,
           "id": "part-1",
           "mime_type": "audio/ogg",
+          "sample_rate_hz": 48000,
           "start_offset_ms": 43691,
           "state": "ready"
         }

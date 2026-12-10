@@ -5041,6 +5041,7 @@
           "duration_ms": 39939,
           "id": "part-0",
           "mime_type": "audio/ogg",
+          "sample_rate_hz": 48000,
           "start_offset_ms": 0,
           "state": "ready"
         }
