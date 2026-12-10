@@ -1,13 +1,17 @@
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::io::ErrorKind;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use http::Extensions;
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Certificate, Client, ClientBuilder, Request, Response, redirect::Policy};
 use reqwest_middleware::{ClientWithMiddleware, Middleware, Next};
 use reqwest_retry::{
@@ -64,7 +68,9 @@ pub fn rustls_client_builder() -> ClientBuilder {
     ClientBuilder::new().use_rustls_tls()
 }
 
-pub fn build_client(settings: &ClientSettings) -> Result<Client> {
+/// Everything in `settings` except DNS overrides, which [`build_client`] applies
+/// through a [`PinnedResolver`].
+fn client_builder(settings: &ClientSettings) -> Result<ClientBuilder> {
     let mut builder = rustls_client_builder()
         .connect_timeout(settings.connect_timeout)
         .timeout(settings.request_timeout)
@@ -86,13 +92,7 @@ pub fn build_client(settings: &ClientSettings) -> Result<Client> {
         builder = builder.redirect(Policy::none());
     }
 
-    for override_entry in &settings.dns_overrides {
-        builder = builder.resolve_to_addrs(&override_entry.domain, &override_entry.addrs);
-    }
-
-    builder = add_additional_ca_bundle(builder, settings.additional_ca_bundle.as_deref())?;
-
-    builder.build().map_err(Error::from)
+    add_additional_ca_bundle(builder, settings.additional_ca_bundle.as_deref())
 }
 
 pub fn add_additional_ca_bundle(
@@ -142,21 +142,23 @@ pub fn build_middleware_client(settings: &ClientSettings) -> Result<ClientWithMi
 }
 
 fn build_middleware_client_inner(settings: &ClientSettings) -> Result<ClientWithMiddleware> {
+    let key = shared_client_key(settings);
+    let cached = SHARED_CLIENTS
+        .get(&key)
+        .map(|shared| shared.checkout(&settings.dns_overrides));
+
     #[cfg(feature = "tracing")]
-    {
-        if let Some(existing) = SHARED_CLIENTS.get(settings) {
-            tracing::Span::current().record("cache.hit", true);
-            return Ok(existing.clone());
-        }
-        tracing::Span::current().record("cache.hit", false);
+    tracing::Span::current().record("cache.hit", cached.is_some());
+
+    if let Some(existing) = cached {
+        return Ok(existing);
     }
 
-    #[cfg(not(feature = "tracing"))]
-    {
-        if let Some(existing) = SHARED_CLIENTS.get(settings) {
-            return Ok(existing.clone());
-        }
-    }
+    let pins = (!settings.dns_overrides.is_empty()).then(|| {
+        let pins = Arc::new(PinnedAddrs::default());
+        pins.update(&settings.dns_overrides);
+        pins
+    });
 
     #[cfg(feature = "tracing")]
     let client = tracing::info_span!(
@@ -168,21 +170,181 @@ fn build_middleware_client_inner(settings: &ClientSettings) -> Result<ClientWith
         client.http1_only = settings.http1_only,
     )
     .in_scope(|| {
-        let client = build_client(settings)?;
+        let client = build_client(settings, pins.clone())?;
         Ok::<ClientWithMiddleware, Error>(build_retrying_middleware_client(client))
     })?;
 
     #[cfg(not(feature = "tracing"))]
     let client = {
-        let client = build_client(settings)?;
+        let client = build_client(settings, pins.clone())?;
         build_retrying_middleware_client(client)
     };
 
-    if let Some(existing) = SHARED_CLIENTS.get(settings) {
-        return Ok(existing.clone());
-    }
-    SHARED_CLIENTS.insert(settings.clone(), client.clone());
+    let client = match SHARED_CLIENTS.entry(key) {
+        // Another caller cached this client first; use theirs with our addresses.
+        Entry::Occupied(entry) => return Ok(entry.get().checkout(&settings.dns_overrides)),
+        Entry::Vacant(entry) => entry.insert(SharedClient::new(client, pins)).client.clone(),
+    };
+    evict_shared_clients(
+        &SHARED_CLIENTS,
+        now_millis(),
+        SHARED_CLIENT_IDLE_TTL,
+        MAX_SHARED_CLIENTS,
+    );
     Ok(client)
+}
+
+fn build_client(settings: &ClientSettings, pins: Option<Arc<PinnedAddrs>>) -> Result<Client> {
+    let mut builder = client_builder(settings)?;
+    if let Some(pins) = pins {
+        builder = builder.dns_resolver(PinnedResolver(pins));
+    }
+    builder.build().map_err(Error::from)
+}
+
+/// Shared clients are keyed by the domains and ports they pin, not by the IP
+/// addresses those domains resolved to. Callers re-resolve and re-validate hosts
+/// on their own schedule; keying by IP would build and retain a new client every
+/// time a provider's DNS answer changes (CDN rotation, record order).
+///
+/// Ports stay in the key because they choose the destination: a URL without an
+/// explicit port connects to the pinned address's port. Clients for the same
+/// domain on different ports must not share, and overwrite, each other's pins.
+fn shared_client_key(settings: &ClientSettings) -> ClientSettings {
+    let mut key = settings.clone();
+    for override_entry in &mut key.dns_overrides {
+        override_entry.domain.make_ascii_lowercase();
+        let mut ports = override_entry
+            .addrs
+            .iter()
+            .map(|addr| SocketAddr::from((Ipv4Addr::UNSPECIFIED, addr.port())))
+            .collect::<Vec<_>>();
+        ports.sort_unstable();
+        ports.dedup();
+        override_entry.addrs = ports;
+    }
+    key
+}
+
+/// The most recently supplied addresses for each domain a shared client pins.
+#[derive(Debug, Default)]
+struct PinnedAddrs(RwLock<HashMap<String, Arc<Vec<SocketAddr>>>>);
+
+impl PinnedAddrs {
+    fn update(&self, overrides: &[DnsOverride]) {
+        let current = |pins: &HashMap<String, Arc<Vec<SocketAddr>>>, entry: &DnsOverride| {
+            pins.get(&entry.domain.to_ascii_lowercase())
+                .is_some_and(|addrs| addrs[..] == entry.addrs[..])
+        };
+        // Most checkouts repeat the cached answer; only take the write lock to change it.
+        if overrides.iter().all(|entry| current(&self.0.read(), entry)) {
+            return;
+        }
+        let mut pins = self.0.write();
+        for entry in overrides {
+            if !current(&pins, entry) {
+                pins.insert(
+                    entry.domain.to_ascii_lowercase(),
+                    Arc::new(entry.addrs.clone()),
+                );
+            }
+        }
+    }
+
+    fn get(&self, domain: &str) -> Option<Arc<Vec<SocketAddr>>> {
+        self.0.read().get(domain).cloned()
+    }
+}
+
+/// Resolves pinned domains to their latest supplied addresses, so new connections
+/// from a long-lived shared client follow each caller's validated DNS answer.
+/// Other names use the system resolver, as reqwest's default resolver does.
+struct PinnedResolver(Arc<PinnedAddrs>);
+
+impl Resolve for PinnedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        if let Some(addrs) = self.0.get(name.as_str()) {
+            let addrs: Addrs = Box::new(Vec::clone(&addrs).into_iter());
+            return Box::pin(std::future::ready(Ok(addrs)));
+        }
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::task::spawn_blocking(move || (host.as_str(), 0).to_socket_addrs())
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn StdError + Send + Sync>)??
+                .collect::<Vec<_>>();
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Shared clients idle this long are dropped from the cache once it reaches
+/// [`MAX_SHARED_CLIENTS`]. Requests already holding a client are unaffected.
+const SHARED_CLIENT_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_SHARED_CLIENTS: usize = 512;
+
+static CACHE_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
+
+fn now_millis() -> u64 {
+    CACHE_EPOCH.elapsed().as_millis() as u64
+}
+
+struct SharedClient {
+    client: ClientWithMiddleware,
+    pins: Option<Arc<PinnedAddrs>>,
+    last_used_ms: AtomicU64,
+}
+
+impl SharedClient {
+    fn new(client: ClientWithMiddleware, pins: Option<Arc<PinnedAddrs>>) -> Self {
+        Self {
+            client,
+            pins,
+            last_used_ms: AtomicU64::new(now_millis()),
+        }
+    }
+
+    fn checkout(&self, overrides: &[DnsOverride]) -> ClientWithMiddleware {
+        if let Some(pins) = &self.pins {
+            pins.update(overrides);
+        }
+        self.last_used_ms.store(now_millis(), Ordering::Relaxed);
+        self.client.clone()
+    }
+}
+
+/// Keeps the cache bounded: once it exceeds `capacity`, drop entries idle longer
+/// than `idle_ttl`, then the least recently used until it fits.
+fn evict_shared_clients(
+    clients: &DashMap<ClientSettings, SharedClient>,
+    now_ms: u64,
+    idle_ttl: Duration,
+    capacity: usize,
+) {
+    if clients.len() <= capacity {
+        return;
+    }
+    let idle_ms = idle_ttl.as_millis() as u64;
+    clients.retain(|_, shared| {
+        now_ms.saturating_sub(shared.last_used_ms.load(Ordering::Relaxed)) < idle_ms
+    });
+    let excess = clients.len().saturating_sub(capacity);
+    if excess == 0 {
+        return;
+    }
+    let mut by_age = clients
+        .iter()
+        .map(|entry| {
+            (
+                entry.last_used_ms.load(Ordering::Relaxed),
+                entry.key().clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    by_age.sort_unstable_by_key(|(last_used_ms, _)| *last_used_ms);
+    for (_, key) in by_age.into_iter().take(excess) {
+        clients.remove(&key);
+    }
 }
 
 fn build_retrying_middleware_client(client: Client) -> ClientWithMiddleware {
@@ -379,8 +541,7 @@ impl RetryableStrategy for ConnectionRetryStrategy {
 
 static OVERRIDE_CLIENT: Lazy<RwLock<Option<ClientWithMiddleware>>> =
     Lazy::new(|| RwLock::new(None));
-static SHARED_CLIENTS: Lazy<DashMap<ClientSettings, ClientWithMiddleware>> =
-    Lazy::new(DashMap::new);
+static SHARED_CLIENTS: Lazy<DashMap<ClientSettings, SharedClient>> = Lazy::new(DashMap::new);
 
 pub fn set_override_client(client: ClientWithMiddleware) {
     *OVERRIDE_CLIENT.write() = Some(
@@ -401,7 +562,7 @@ fn clear_cached_clients() {
 
 #[cfg(test)]
 fn has_cached_client(settings: &ClientSettings) -> bool {
-    SHARED_CLIENTS.contains_key(settings)
+    SHARED_CLIENTS.contains_key(&shared_client_key(settings))
 }
 
 #[cfg(test)]
@@ -647,6 +808,196 @@ mod tests {
         assert_eq!(format!("{first:?}"), format!("{second:?}"));
     }
 
+    fn pinned_settings(domain: &str, addrs: &[&str]) -> ClientSettings {
+        ClientSettings {
+            connect_timeout: Duration::from_millis(300),
+            follow_redirects: false,
+            dns_overrides: vec![DnsOverride {
+                domain: domain.to_string(),
+                addrs: addrs
+                    .iter()
+                    .map(|addr| addr.parse().expect("socket addr"))
+                    .collect(),
+            }],
+            ..ClientSettings::default()
+        }
+    }
+
+    /// Other tests share the process-wide cache, so count only this domain's clients.
+    fn cached_clients_pinning(domain: &str) -> usize {
+        SHARED_CLIENTS
+            .iter()
+            .filter(|entry| {
+                entry
+                    .key()
+                    .dns_overrides
+                    .iter()
+                    .any(|entry| entry.domain == domain)
+            })
+            .count()
+    }
+
+    #[test]
+    #[serial]
+    fn build_middleware_client_keeps_one_cached_client_as_pinned_addresses_change() {
+        clear_override_client();
+        clear_cached_clients();
+
+        for last_octet in 1..=50 {
+            let addrs = [
+                "127.0.0.1:443".to_string(),
+                format!("127.0.0.{last_octet}:443"),
+            ];
+            let addrs = addrs.iter().map(String::as_str).collect::<Vec<_>>();
+            build_middleware_client(&pinned_settings("Rotating.Example.com", &addrs))
+                .expect("pinned client");
+        }
+
+        assert_eq!(cached_clients_pinning("rotating.example.com"), 1);
+        assert!(has_cached_client(&pinned_settings(
+            "rotating.example.com",
+            &["127.0.0.1:443"]
+        )));
+    }
+
+    /// Whether a request failed to connect, rather than failing name resolution or
+    /// reaching a server. Hosts without IPv6 loopback report `AddrNotAvailable`.
+    fn is_connection_failure(error: &reqwest_middleware::Error) -> bool {
+        fn failed(source: &(dyn StdError + 'static)) -> bool {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
+                    )
+                })
+        }
+        match error {
+            reqwest_middleware::Error::Reqwest(error) => {
+                let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+                while let Some(current) = source {
+                    if failed(current) {
+                        return true;
+                    }
+                    source = current.source();
+                }
+                false
+            }
+            reqwest_middleware::Error::Middleware(error) => error.chain().any(failed),
+        }
+    }
+
+    async fn mock_server_answering(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pinned"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn pinned_clients_connect_to_the_latest_supplied_addresses() {
+        clear_override_client();
+        clear_cached_clients();
+        let server = mock_server_answering(200).await;
+        // Without a port in the URL, connections use the pinned address's port.
+        let url = "http://pinned.test/pinned";
+        let port = server.address().port();
+        // The mock server listens on IPv4 loopback only, so IPv6 loopback on the same
+        // port does not reach it.
+        let unreachable = format!("[::1]:{port}");
+        let first = build_middleware_client(&pinned_settings("pinned.test", &[&unreachable]))
+            .expect("first client");
+        let error = first
+            .get(url)
+            .send()
+            .await
+            .expect_err("pinned to an address nothing listens on");
+        assert!(is_connection_failure(&error), "unexpected error: {error:?}");
+
+        let reachable = format!("127.0.0.1:{port}");
+        let second = build_middleware_client(&pinned_settings("pinned.test", &[&reachable]))
+            .expect("second client");
+        assert_eq!(cached_clients_pinning("pinned.test"), 1);
+        for client in [&second, &first] {
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .expect("pinned to the mock server");
+            assert_eq!(response.status(), 200);
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn pinned_clients_for_one_domain_on_different_ports_keep_their_own_pins() {
+        clear_override_client();
+        clear_cached_clients();
+        let first_server = mock_server_answering(200).await;
+        let second_server = mock_server_answering(202).await;
+        let url = "http://pinned.test/pinned";
+        // Build both clients before either sends, so a shared client would already
+        // hold the second server's pin when the first request resolves.
+        let first = build_middleware_client(&pinned_settings(
+            "pinned.test",
+            &[&first_server.address().to_string()],
+        ))
+        .expect("first client");
+        let second = build_middleware_client(&pinned_settings(
+            "pinned.test",
+            &[&second_server.address().to_string()],
+        ))
+        .expect("second client");
+
+        assert_eq!(cached_clients_pinning("pinned.test"), 2);
+        for (client, status) in [(&first, 200), (&second, 202), (&first, 200)] {
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .expect("pinned to a mock server");
+            assert_eq!(response.status(), status);
+        }
+    }
+
+    #[test]
+    fn shared_client_cache_drops_idle_then_least_recently_used_entries() {
+        let clients = DashMap::new();
+        let used_at = |minutes: u64| {
+            let key = shared_client_key(&pinned_settings(
+                &format!("host{minutes}.example.com"),
+                &["127.0.0.1:443"],
+            ));
+            let shared = SharedClient::new(build_retrying_middleware_client(Client::new()), None);
+            shared
+                .last_used_ms
+                .store(minutes * 60_000, Ordering::Relaxed);
+            clients.insert(key.clone(), shared);
+            key
+        };
+        let idle = used_at(0);
+        let oldest_active = used_at(25);
+        let recent = used_at(28);
+        let newest = used_at(29);
+
+        evict_shared_clients(&clients, 30 * 60_000, Duration::from_secs(10 * 60), 2);
+
+        assert!(!clients.contains_key(&idle));
+        assert!(!clients.contains_key(&oldest_active));
+        assert!(clients.contains_key(&recent));
+        assert!(clients.contains_key(&newest));
+
+        let third = used_at(30);
+        clients.remove(&third);
+        evict_shared_clients(&clients, 50 * 60_000, Duration::from_secs(10 * 60), 2);
+        assert_eq!(clients.len(), 2, "eviction only runs over capacity");
+    }
+
     #[test]
     fn default_request_timeout_is_600_seconds() {
         assert_eq!(
@@ -662,7 +1013,7 @@ mod tests {
             ..ClientSettings::default()
         };
 
-        let error = build_client(&settings).expect_err("certificate-free bundle should fail");
+        let error = build_client(&settings, None).expect_err("certificate-free bundle should fail");
         assert_eq!(
             error.to_string(),
             "invalid request: additional CA bundle contains no certificates"
@@ -678,7 +1029,7 @@ mod tests {
             ..ClientSettings::default()
         };
 
-        let error = build_client(&settings).expect_err("malformed certificate should fail");
+        let error = build_client(&settings, None).expect_err("malformed certificate should fail");
         assert!(matches!(error, Error::Http(_)));
     }
 
@@ -689,13 +1040,14 @@ mod tests {
             ..ClientSettings::default()
         };
 
-        build_client(&settings).expect("multi-certificate CA bundle");
+        build_client(&settings, None).expect("multi-certificate CA bundle");
     }
 
     #[tokio::test]
     async fn additional_ca_bundle_enables_a_private_tls_connection() {
         let (url, server) = spawn_https_server();
-        let default_client = build_client(&ClientSettings::default()).expect("default client");
+        let default_client =
+            build_client(&ClientSettings::default(), None).expect("default client");
 
         let client_error = default_client
             .get(&url)
@@ -728,7 +1080,7 @@ mod tests {
             additional_ca_bundle: Some(format!("{UNRELATED_CA_CERT}\n{TEST_CA_CERT}")),
             ..ClientSettings::default()
         };
-        let client = build_client(&settings).expect("client with additional CA");
+        let client = build_client(&settings, None).expect("client with additional CA");
         let response = client.get(url).send().await.expect("private TLS request");
 
         assert_eq!(response.text().await.expect("response body"), "ok");

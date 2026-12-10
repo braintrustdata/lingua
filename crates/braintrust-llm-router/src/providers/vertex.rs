@@ -625,6 +625,7 @@ mod tests {
                 map
             },
             available_providers: vec![],
+            retired: None,
             providers: None,
         };
         assert_eq!(provider.resolve_location(&spec), "europe-west4");
@@ -653,6 +654,7 @@ mod tests {
             supports_streaming: true,
             extra: ::serde_json::Map::new(),
             available_providers: vec![],
+            retired: None,
             providers: None,
         };
         assert_eq!(provider.resolve_location(&spec), "us-central1");

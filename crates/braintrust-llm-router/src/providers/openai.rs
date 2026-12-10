@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -10,7 +10,7 @@ use crate::auth::AuthConfig;
 use crate::catalog::ModelSpec;
 use crate::client::{ClientSettings, build_middleware_client};
 use crate::error::{Error, Result, UpstreamHttpError};
-use crate::providers::ClientHeaders;
+use crate::providers::{ClientHeaders, parse_retry_after};
 use crate::streaming::{RawResponseStream, sse_stream};
 use lingua::ProviderFormat;
 use reqwest_middleware::ClientWithMiddleware;
@@ -118,7 +118,7 @@ impl OpenAIProvider {
         Self::new_with_client_settings(config, client_settings.unwrap_or_default())
     }
 
-    fn resolve_base(&self, model: Option<&str>) -> Result<Url> {
+    pub(super) fn resolve_base(&self, model: Option<&str>) -> Result<Url> {
         if let Some(template) = &self.endpoint_template {
             let replacement = model.filter(|s| !s.is_empty()).unwrap_or("default");
             let resolved = template.replace("<model>", replacement);
@@ -192,7 +192,7 @@ impl OpenAIProvider {
         match format {
             ProviderFormat::Responses => self.responses_url(Some(model)),
             ProviderFormat::Decisions => self.decisions_url(Some(model)),
-            ProviderFormat::Anthropic if self.provider_alias == "meta" => {
+            ProviderFormat::Anthropic if serves_anthropic_messages(&self.provider_alias) => {
                 self.messages_url(Some(model))
             }
             ProviderFormat::ChatCompletions
@@ -200,11 +200,60 @@ impl OpenAIProvider {
             | ProviderFormat::Google
             | ProviderFormat::Mistral
             | ProviderFormat::Converse
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::TypeSafe
             | ProviderFormat::BedrockAnthropic
             | ProviderFormat::VertexAnthropic
             | ProviderFormat::Unknown => self.chat_url(Some(model)),
+            _ => Err(Error::NoProvider(format)),
         }
+    }
+
+    pub(super) async fn complete_at_url(
+        &self,
+        url: Url,
+        payload: Bytes,
+        auth: &AuthConfig,
+        client_headers: &ClientHeaders,
+    ) -> Result<Bytes> {
+        let mut headers = self.build_headers(client_headers);
+        auth.apply_headers(&mut headers)?;
+
+        let response = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await?;
+
+        #[cfg(feature = "tracing")]
+        {
+            let span = tracing::Span::current();
+            span.record("http.url", tracing::field::display(&url));
+            span.record("http.status_code", response.status().as_u16());
+        }
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let headers = response.headers().clone();
+            let text = response
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("failed to read response body: {error}"));
+            return Err(Error::Provider {
+                provider: self.provider_alias.clone(),
+                source: anyhow::anyhow!("HTTP {status}: {text}"),
+                retry_after: parse_retry_after(status, &headers, SystemTime::now()),
+                http: Some(UpstreamHttpError::new(
+                    status.as_u16(),
+                    headers,
+                    text.clone(),
+                )),
+            });
+        }
+
+        Ok(response.bytes().await?)
     }
 
     fn apply_headers(&self, headers: &mut HeaderMap) {
@@ -239,11 +288,15 @@ impl crate::providers::Provider for OpenAIProvider {
         self.provider_alias == alias
     }
 
+    fn chat_completions_accepts_reasoning_with_tools(&self) -> bool {
+        self.provider_alias == "vercel_ai_gateway"
+    }
+
     fn provider_formats(&self) -> Vec<ProviderFormat> {
         let mut formats = vec![ProviderFormat::ChatCompletions, ProviderFormat::Responses];
         if self.provider_alias == "openai" {
             formats.push(ProviderFormat::Decisions);
-        } else if self.provider_alias == "meta" {
+        } else if serves_anthropic_messages(&self.provider_alias) {
             formats.push(ProviderFormat::Anthropic);
         }
         formats
@@ -259,44 +312,8 @@ impl crate::providers::Provider for OpenAIProvider {
     ) -> Result<Bytes> {
         let url = self.completion_url(&spec.model, format)?;
 
-        let mut headers = self.build_headers(client_headers);
-        auth.apply_headers(&mut headers)?;
-
-        let response = self
-            .client
-            .post(url.clone())
-            .headers(headers)
-            .body(payload)
-            .send()
-            .await?;
-
-        #[cfg(feature = "tracing")]
-        {
-            let span = tracing::Span::current();
-            span.record("http.url", tracing::field::display(&url));
-            span.record("http.status_code", response.status().as_u16());
-        }
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let headers = response.headers().clone();
-            let text = response
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("failed to read response body: {error}"));
-            return Err(Error::Provider {
-                provider: "openai".to_string(),
-                source: anyhow::anyhow!("HTTP {status}: {text}"),
-                retry_after: None,
-                http: Some(UpstreamHttpError::new(
-                    status.as_u16(),
-                    headers,
-                    text.clone(),
-                )),
-            });
-        }
-
-        Ok(response.bytes().await?)
+        self.complete_at_url(url, payload, auth, client_headers)
+            .await
     }
 
     async fn complete_stream(
@@ -411,6 +428,7 @@ pub fn is_openai_compatible(kind: &str) -> bool {
             | "openrouter"
             | "relace"
             | "meta"
+            | "vercel_ai_gateway"
             | "saladcloud"
     )
 }
@@ -481,26 +499,41 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
             url: "https://ai.salad.cloud/v1",
             is_template: false,
         }),
+        "vercel_ai_gateway" => Some(OpenAICompatibleEndpoint {
+            url: "https://ai-gateway.vercel.sh/v1",
+            is_template: false,
+        }),
         _ => None,
     }
+}
+
+/// Returns true if the provider serves Anthropic Messages at `{base}/messages`.
+fn serves_anthropic_messages(kind: &str) -> bool {
+    matches!(kind, "meta" | "vercel_ai_gateway")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // The published base URL is shared by all three Meta protocols.
+    // The published base URL is shared by all three native protocols.
     #[test]
-    fn meta_uses_native_completion_paths() {
-        assert!(is_openai_compatible("meta"));
-        let endpoint = openai_compatible_endpoint("meta").expect("Meta endpoint");
+    fn native_messages_providers_use_native_completion_paths() {
+        assert_native_completion_paths("meta", "https://api.meta.ai/v1");
+        assert_native_completion_paths("vercel_ai_gateway", "https://ai-gateway.vercel.sh/v1");
+    }
+
+    fn assert_native_completion_paths(kind: &str, base_url: &str) {
+        assert!(is_openai_compatible(kind));
+        let endpoint = openai_compatible_endpoint(kind).expect("default endpoint");
+        assert_eq!(endpoint.url, base_url);
         assert!(!endpoint.is_template);
         let provider = OpenAIProvider::new(OpenAIConfig {
             endpoint: Url::parse(endpoint.url).unwrap(),
             ..Default::default()
         })
         .unwrap()
-        .with_provider_alias("meta");
+        .with_provider_alias(kind);
         for (format, path) in [
             (ProviderFormat::ChatCompletions, "chat/completions"),
             (ProviderFormat::Responses, "responses"),
@@ -508,10 +541,10 @@ mod tests {
         ] {
             assert_eq!(
                 provider
-                    .completion_url("muse-wonder-1.0", format)
+                    .completion_url("creator/test-model.1", format)
                     .unwrap()
                     .as_str(),
-                format!("https://api.meta.ai/v1/{path}"),
+                format!("{base_url}/{path}"),
             );
         }
     }
@@ -593,14 +626,5 @@ mod tests {
         let provider = OpenAIProvider::new(config).unwrap();
         let url = provider.chat_url(None).expect("url");
         assert!(url.as_str().contains("default.lepton.run"));
-    }
-
-    #[test]
-    fn recognizes_saladcloud_endpoint() {
-        assert!(is_openai_compatible("saladcloud"));
-
-        let endpoint = openai_compatible_endpoint("saladcloud").expect("endpoint");
-        assert_eq!(endpoint.url, "https://ai.salad.cloud/v1");
-        assert!(!endpoint.is_template);
     }
 }

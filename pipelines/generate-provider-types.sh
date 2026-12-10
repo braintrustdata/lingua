@@ -74,6 +74,10 @@ download_provider_spec() {
             SPEC_URL="https://api.typesafe.ai/openapi.json"
             SPEC_FILE="$PROJECT_ROOT/specs/typesafe/openapi.json"
             ;;
+        "google-decisions")
+            echo "Using the Gemini Decisions schema transcribed from the official API reference."
+            return
+            ;;
         "google")
             echo "Downloading Google Discovery spec..."
             SPEC_URL='https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta'
@@ -258,6 +262,9 @@ echo "Generated files:"
 if [ "$PROVIDER" = "openai-decisions" ]; then
     echo "- $PROJECT_ROOT/crates/lingua/src/providers/openai/decisions_generated.rs (types from OpenAPI spec)"
     echo "- $PROJECT_ROOT/specs/openai/decisions.yml (local Decisions OpenAPI excerpt)"
+elif [ "$PROVIDER" = "google-decisions" ]; then
+    echo "- $PROJECT_ROOT/crates/lingua/src/providers/google/decisions_generated.rs (types from JSON schema)"
+    echo "- $PROJECT_ROOT/specs/google/decisions.schema.json (local Gemini Decisions schema)"
 elif [ "$PROVIDER" = "typesafe" ]; then
     echo "- $PROJECT_ROOT/crates/lingua/src/providers/typesafe/generated.rs (types from OpenAPI spec)"
     echo "- $PROJECT_ROOT/specs/typesafe/openapi.json (local OpenAPI spec)"
@@ -272,4 +279,8 @@ echo ""
 echo "Next steps:"
 echo "1. Types are automatically integrated into your build"
 echo "2. Run 'cargo test' manually to validate conversion logic"
-echo "3. Update conversion logic in crates/lingua/src/providers/$PROVIDER/convert.rs if needed"
+if [ "$PROVIDER" = "google-decisions" ]; then
+    echo "3. Update conversion logic in crates/lingua/src/providers/google/decisions_adapter.rs if needed"
+else
+    echo "3. Update conversion logic in crates/lingua/src/providers/$PROVIDER/convert.rs if needed"
+fi

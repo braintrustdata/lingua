@@ -8,9 +8,9 @@ pub mod trajectory;
 pub mod transform;
 
 pub use adapters::{
-    DecisionAdapter, ProviderAdapter, adapter_for_format, adapters, collect_extras,
-    decision_adapter_for_format, insert_opt_bool, insert_opt_f64, insert_opt_i64,
-    insert_opt_string, insert_opt_value,
+    DecisionAdapter, DecisionRequestQuestions, ProviderAdapter, SkippedDecisionQuestion,
+    adapter_for_format, adapters, collect_extras, decision_adapter_for_format, insert_opt_bool,
+    insert_opt_f64, insert_opt_i64, insert_opt_string, insert_opt_value,
 };
 pub use decisions::{
     DecisionRequestTransform, DecisionResponseContext, transform_decision_request,
@@ -26,8 +26,9 @@ pub use stream::{
     ParsedStreamEvent, StreamOutputChunk, StreamTransformSession, parse_stream_event,
 };
 pub use transform::{
-    ParsedJsonBody, RequestTransformResult, ResponseTransformResult, TransformError,
-    TransformResult, extract_model, normalize_universal_request_for_target, parse_json,
-    parse_json_body, parse_json_value, request_to_universal, response_to_universal,
-    sanitize_payload, transform_request, transform_response, transform_stream_chunk,
+    ParsedJsonBody, RequestTransformOptions, RequestTransformResult, ResponseTransformResult,
+    TransformError, TransformResult, extract_model, normalize_universal_request_for_target,
+    parse_json, parse_json_body, parse_json_value, request_to_universal, response_to_universal,
+    sanitize_payload, transform_request, transform_request_with_options, transform_response,
+    transform_stream_chunk,
 };

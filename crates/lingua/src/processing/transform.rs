@@ -207,12 +207,11 @@ impl TransformResult {
 }
 
 pub(crate) struct StreamTransformStep {
-    pub(crate) result: TransformResult,
+    pub(crate) passthrough: Option<Bytes>,
     pub(crate) source_format: ProviderFormat,
     pub(crate) source_is_native_stream: bool,
     pub(crate) universal: Option<UniversalStreamChunk>,
     pub(crate) event_type: Option<String>,
-    pub(crate) is_passthrough: bool,
     #[cfg(feature = "openai")]
     pub(crate) responses_text_message_event: Option<ResponsesTextMessageEvent>,
 }
@@ -420,11 +419,43 @@ pub fn normalize_universal_request_for_target(
     }
 }
 
+/// Options for [`transform_request_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct RequestTransformOptions {
+    /// Redirect Chat Completions requests that combine `reasoning_effort` with tools to the
+    /// Responses API. Disable for targets whose Chat Completions endpoint accepts both.
+    pub upgrade_reasoning_tools_to_responses: bool,
+}
+
+impl Default for RequestTransformOptions {
+    fn default() -> Self {
+        Self {
+            upgrade_reasoning_tools_to_responses: true,
+        }
+    }
+}
+
 pub fn transform_request(
     input: Bytes,
     target_format: ProviderFormat,
     model: Option<&str>,
 ) -> Result<RequestTransformResult, TransformError> {
+    transform_request_with_options(
+        input,
+        target_format,
+        model,
+        RequestTransformOptions::default(),
+    )
+}
+
+pub fn transform_request_with_options(
+    input: Bytes,
+    target_format: ProviderFormat,
+    model: Option<&str>,
+    options: RequestTransformOptions,
+) -> Result<RequestTransformResult, TransformError> {
+    #[cfg(not(feature = "openai"))]
+    let _ = options;
     let parsed = parse_json_body(input)?;
     let payload = parsed.value;
     let request_bytes = parsed.bytes;
@@ -445,6 +476,7 @@ pub fn transform_request(
     // the Responses API.
     #[cfg(feature = "openai")]
     let target_format = if target_format == ProviderFormat::ChatCompletions
+        && options.upgrade_reasoning_tools_to_responses
         && chat_completions_needs_responses_upgrade(&payload)
         && !upgrade_model
             .as_deref()
@@ -684,7 +716,15 @@ pub fn transform_stream_chunk(
     input: Bytes,
     target_format: ProviderFormat,
 ) -> Result<TransformResult, TransformError> {
-    Ok(transform_stream_chunk_step(input, target_format, true, |_, _| {})?.result)
+    let step = transform_stream_chunk_step(input, target_format, true, |_, _| {})?;
+    match step.passthrough {
+        Some(bytes) => Ok(TransformResult::PassThrough(bytes)),
+        None => Ok(TransformResult::Transformed {
+            bytes: encode_stream_chunk(step.universal.as_ref(), target_format)?,
+            source_format: step.source_format,
+            actual_target_format: target_format,
+        }),
+    }
 }
 
 fn extract_event_type(value: &Value) -> Option<String> {
@@ -692,6 +732,18 @@ fn extract_event_type(value: &Value) -> Option<String> {
         .get("type")
         .and_then(Value::as_str)
         .map(ToString::to_string)
+}
+
+pub(crate) fn encode_stream_chunk(
+    chunk: Option<&UniversalStreamChunk>,
+    target_format: ProviderFormat,
+) -> Result<Bytes, TransformError> {
+    let target_adapter = adapter_for_format(target_format)
+        .ok_or(TransformError::UnsupportedTargetFormat(target_format))?;
+    match chunk {
+        Some(chunk) => serialize_stream_value(&target_adapter.stream_from_universal(chunk)?),
+        None => Ok(EMPTY_JSON.clone()),
+    }
 }
 
 pub(crate) fn serialize_stream_value(value: &Value) -> Result<Bytes, TransformError> {
@@ -875,7 +927,6 @@ pub(crate) fn transform_stream_chunk_step(
     let parsed = parse_json_body(input)?;
     let chunk = parsed.value;
     let chunk_bytes = parsed.bytes;
-    let event_type = extract_event_type(&chunk);
 
     let detection =
         detect_adapter_with_kind(&chunk, DetectKind::Stream, allow_full_response_fallback)?;
@@ -887,7 +938,7 @@ pub(crate) fn transform_stream_chunk_step(
         && source_format == ProviderFormat::Responses
         && target_format == ProviderFormat::ChatCompletions
     {
-        Some(responses_text_message_event(chunk.clone())?)
+        Some(responses_text_message_event(&chunk)?)
     } else {
         None
     };
@@ -895,12 +946,11 @@ pub(crate) fn transform_stream_chunk_step(
     // provider-only fields that cannot cross providers stay byte-preserved.
     if source_format == target_format && source_is_native_stream {
         return Ok(StreamTransformStep {
-            result: TransformResult::PassThrough(chunk_bytes),
+            passthrough: Some(chunk_bytes),
             source_format,
             source_is_native_stream,
             universal: None,
-            event_type,
-            is_passthrough: true,
+            event_type: extract_event_type(&chunk),
             #[cfg(feature = "openai")]
             responses_text_message_event,
         });
@@ -922,26 +972,12 @@ pub(crate) fn transform_stream_chunk_step(
         }
     };
 
-    let target_adapter = adapter_for_format(target_format)
-        .ok_or(TransformError::UnsupportedTargetFormat(target_format))?;
-    let bytes = match &universal {
-        Some(universal_chunk) => {
-            serialize_stream_value(&target_adapter.stream_from_universal(universal_chunk)?)?
-        }
-        None => EMPTY_JSON.clone(),
-    };
-
     Ok(StreamTransformStep {
-        result: TransformResult::Transformed {
-            bytes,
-            source_format,
-            actual_target_format: target_format,
-        },
+        passthrough: None,
         source_format,
         source_is_native_stream,
         universal,
         event_type: None,
-        is_passthrough: false,
         #[cfg(feature = "openai")]
         responses_text_message_event,
     })
@@ -3281,6 +3317,35 @@ mod tests {
                 panic!("Expected transformation, got passthrough");
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_transform_request_with_options_can_skip_responses_upgrade() {
+        let payload = json!({
+            "model": "anthropic/claude-haiku-4.5",
+            "messages": [{"role": "user", "content": "Tokyo weather?"}],
+            "reasoning_effort": "medium",
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": {"type": "object", "properties": {}}
+                }
+            }]
+        });
+
+        let result = transform_request_with_options(
+            to_bytes(&payload),
+            ProviderFormat::ChatCompletions,
+            None,
+            RequestTransformOptions {
+                upgrade_reasoning_tools_to_responses: false,
+            },
+        )
+        .unwrap();
+
+        assert!(result.is_passthrough());
     }
 
     #[test]

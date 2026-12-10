@@ -439,7 +439,7 @@ fn assistant_content_from_decision(
     }
 }
 
-fn question_from_param(
+pub(super) fn question_from_param(
     question: decisions::QuestionParam,
     index: usize,
 ) -> Result<DecisionQuestion, ConvertError> {
@@ -1071,7 +1071,7 @@ impl TryFromLLM<UniversalDecisionResponse> for decisions::DecisionResponse {
     }
 }
 
-fn answer_to_resource(answer: DecisionAnswer) -> decisions::AnswerResource {
+pub(super) fn answer_to_resource(answer: DecisionAnswer) -> decisions::AnswerResource {
     let base = decisions::AnswerResource {
         name: answer.name,
         probability: None,

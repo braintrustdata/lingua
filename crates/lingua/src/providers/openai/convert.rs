@@ -1,6 +1,7 @@
 use crate::error::ConvertError;
 use crate::import_parse::{
-    non_empty_messages, try_convert_non_empty, try_parse, try_parse_vec_or_single,
+    ListOr, StringOrEither, non_empty_messages, try_convert_non_empty, try_parse,
+    try_parse_vec_or_single,
 };
 use crate::import_value::{ImportValue, InputKind};
 use crate::providers::openai::generated as openai;
@@ -259,9 +260,70 @@ pub struct ChatCompletionRequestMessageExt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[serde(from = "crate::import_parse::ListOr<ChatCompletionRequestMessageContentPartExt, String>")]
 pub enum ChatCompletionRequestMessageContentExt {
     Parts(Vec<ChatCompletionRequestMessageContentPartExt>),
     String(String),
+}
+
+impl From<ListOr<ChatCompletionRequestMessageContentPartExt, String>>
+    for ChatCompletionRequestMessageContentExt
+{
+    fn from(content: ListOr<ChatCompletionRequestMessageContentPartExt, String>) -> Self {
+        match content {
+            ListOr::List(parts) => Self::Parts(parts),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<ListOr<openai::ContentInputItemContentList, String>> for openai::InputItemContent {
+    fn from(content: ListOr<openai::ContentInputItemContentList, String>) -> Self {
+        match content {
+            ListOr::List(parts) => Self::InputContentArray(parts),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<ListOr<openai::InputItem, String>> for openai::InputParam {
+    fn from(input: ListOr<openai::InputItem, String>) -> Self {
+        match input {
+            ListOr::List(items) => Self::InputItemArray(items),
+            ListOr::Other(text) => Self::String(text),
+        }
+    }
+}
+
+impl From<StringOrEither<openai::ComputerScreenshotImage, Vec<openai::PurpleInputContent>>>
+    for openai::Output
+{
+    fn from(
+        output: StringOrEither<openai::ComputerScreenshotImage, Vec<openai::PurpleInputContent>>,
+    ) -> Self {
+        match output {
+            StringOrEither::String(text) => Self::String(text),
+            StringOrEither::First(image) => Self::ComputerScreenshotImage(image),
+            StringOrEither::Second(parts) => Self::PurpleInputContentArray(parts),
+        }
+    }
+}
+
+impl From<StringOrEither<openai::ComputerScreenshotImage, Vec<openai::OutputInputItemContentList>>>
+    for openai::OutputUnion
+{
+    fn from(
+        output: StringOrEither<
+            openai::ComputerScreenshotImage,
+            Vec<openai::OutputInputItemContentList>,
+        >,
+    ) -> Self {
+        match output {
+            StringOrEither::String(text) => Self::String(text),
+            StringOrEither::First(image) => Self::ComputerScreenshotImage(image),
+            StringOrEither::Second(parts) => Self::FluffyInputContentArray(parts),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1348,14 +1410,19 @@ pub(crate) fn try_parse_responses_items_for_import<V: ImportValue>(
 }
 
 pub(crate) fn opaque_item_kind_for_import<V: ImportValue>(data: &V) -> Option<OpaqueItemKind> {
-    if data.kind() != InputKind::Object {
+    #[derive(Deserialize)]
+    struct ItemType {
+        #[serde(rename = "type")]
+        item_type: openai::InputItemType,
+    }
+
+    if data.kind() != InputKind::Object
+        || data.parse::<ItemType>()?.item_type != openai::InputItemType::Compaction
+    {
         return None;
     }
     let item = try_parse::<openai::InputItem>(data)?;
-    (item.input_item_type == Some(openai::InputItemType::Compaction)
-        && item.id.is_some()
-        && item.encrypted_content.is_some())
-    .then_some(OpaqueItemKind::Compaction)
+    (item.id.is_some() && item.encrypted_content.is_some()).then_some(OpaqueItemKind::Compaction)
 }
 
 #[derive(Deserialize)]

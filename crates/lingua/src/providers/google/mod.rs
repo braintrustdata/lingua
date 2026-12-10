@@ -4,7 +4,10 @@
 pub mod adapter;
 pub mod capabilities;
 pub mod convert;
+pub mod decisions_adapter;
+pub mod decisions_generated;
 pub mod detect;
+pub use decisions_adapter::GoogleDecisionsAdapter;
 pub mod generated;
 pub mod params;
 

@@ -110,11 +110,27 @@ impl GoogleProvider {
     }
 
     fn url_for_format(&self, model: &str, stream: bool, format: ProviderFormat) -> Result<Url> {
-        if format == ProviderFormat::ChatCompletions {
-            return self.chat_completions_url();
+        match format {
+            ProviderFormat::ChatCompletions => self.chat_completions_url(),
+            ProviderFormat::Google => self.generate_url(model, stream),
+            ProviderFormat::GoogleDecisions => {
+                if stream {
+                    return Err(Error::InvalidRequest(
+                        "Gemini Decisions does not support streaming".into(),
+                    ));
+                }
+                let mut url = self.config.endpoint.clone();
+                let mut segments = url
+                    .path_segments_mut()
+                    .map_err(|_| Error::InvalidRequest("endpoint must be absolute".into()))?;
+                segments.pop_if_empty().push("decisions");
+                drop(segments);
+                Ok(url)
+            }
+            _ => Err(Error::InvalidRequest(format!(
+                "Google does not support {format}"
+            ))),
         }
-
-        self.generate_url(model, stream)
     }
 
     fn apply_auth_headers(
@@ -123,6 +139,16 @@ impl GoogleProvider {
         auth: &AuthConfig,
         format: ProviderFormat,
     ) -> Result<()> {
+        if format == ProviderFormat::GoogleDecisions
+            && let Some(key) = auth.api_key()
+        {
+            headers.insert(
+                "x-goog-api-key",
+                HeaderValue::from_str(key)
+                    .map_err(|e| Error::Auth(format!("invalid API key header: {e}")))?,
+            );
+            return Ok(());
+        }
         if format == ProviderFormat::ChatCompletions
             && let Some(key) = auth.api_key()
         {
@@ -145,7 +171,11 @@ impl crate::providers::Provider for GoogleProvider {
     }
 
     fn provider_formats(&self) -> Vec<ProviderFormat> {
-        vec![ProviderFormat::Google, ProviderFormat::ChatCompletions]
+        vec![
+            ProviderFormat::Google,
+            ProviderFormat::ChatCompletions,
+            ProviderFormat::GoogleDecisions,
+        ]
     }
 
     async fn complete(
@@ -203,6 +233,11 @@ impl crate::providers::Provider for GoogleProvider {
         format: ProviderFormat,
         client_headers: &ClientHeaders,
     ) -> Result<RawResponseStream> {
+        if format == ProviderFormat::GoogleDecisions {
+            return Err(Error::InvalidRequest(
+                "Gemini Decisions does not support streaming".into(),
+            ));
+        }
         if !spec.supports_streaming {
             return self
                 .complete_stream_via_complete(payload, auth, spec, format, client_headers)
@@ -311,6 +346,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -320,6 +356,76 @@ mod tests {
             key: "test-key".into(),
             header: Some("x-goog-api-key".into()),
             prefix: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn decisions_posts_native_bytes_with_google_key() {
+        let server = MockServer::start().await;
+        let payload = Bytes::from_static(br#"{ "model": "gemini-decision-1", "input": "Ping", "questions": {"ok":{"type":"noul","instructions":"Is this a ping?"}} }"#);
+        let response = r#"{ "answers": {}, "prompt_feedback": {"block_reason":"safety"} }"#;
+        Mock::given(method("POST"))
+            .and(path("/v1beta/decisions"))
+            .and(header("x-goog-api-key", "test-key"))
+            .and(header("content-type", "application/json"))
+            .and(wiremock::matchers::body_bytes(payload.to_vec()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = provider(Url::parse(&format!("{}/v1beta/", server.uri())).unwrap());
+        assert_eq!(provider.id(), "google");
+        assert!(
+            provider
+                .provider_formats()
+                .contains(&ProviderFormat::GoogleDecisions)
+        );
+        // Even a generic API-key configuration must use Google's native header.
+        let auth = AuthConfig::ApiKey {
+            key: "test-key".into(),
+            header: None,
+            prefix: None,
+        };
+        let bytes = provider
+            .complete(
+                payload.clone(),
+                &auth,
+                &spec("gemini-decision-1"),
+                ProviderFormat::GoogleDecisions,
+                &ClientHeaders::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bytes, response.as_bytes());
+        let requests = server.received_requests().await.unwrap();
+        assert!(!requests[0].headers.contains_key("authorization"));
+        assert!(
+            provider
+                .complete_stream(
+                    payload,
+                    &auth,
+                    &spec("gemini-decision-1"),
+                    ProviderFormat::GoogleDecisions,
+                    &ClientHeaders::default()
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn decisions_url_uses_versioned_base_with_or_without_trailing_slash() {
+        for endpoint in [
+            "https://generativelanguage.googleapis.com/v1beta",
+            "https://generativelanguage.googleapis.com/v1beta/",
+        ] {
+            let url = provider(Url::parse(endpoint).unwrap())
+                .url_for_format("gemini-decision-1", false, ProviderFormat::GoogleDecisions)
+                .unwrap();
+            assert_eq!(
+                url.as_str(),
+                "https://generativelanguage.googleapis.com/v1beta/decisions"
+            );
         }
     }
 

@@ -59,12 +59,23 @@ ipnet.workspace = true
 reqwest.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tokio-test.workspace = true
 paste.workspace = true
 log.workspace = true
 env_logger.workspace = true
 proptest.workspace = true
 coverage-report = { path = "../coverage-report" }
+
+[[bench]]
+name = "history_import"
+harness = false
+required-features = ["openai", "anthropic"]
+
+[[bench]]
+name = "transform_paths"
+harness = false
+required-features = ["openai"]
 
 [lib]
 name = "lingua"

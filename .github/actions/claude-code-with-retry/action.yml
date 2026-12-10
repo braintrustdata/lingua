@@ -16,12 +16,20 @@ inputs:
     description: Whether Claude Code should display its report.
     required: false
     default: "false"
-  plugin_marketplaces:
-    description: Plugin marketplaces forwarded to Claude Code.
+  braintrust_api_key:
+    description: Braintrust API key used to upload Claude Code traces. Tracing is disabled when empty.
     required: false
     default: ""
-  plugins:
-    description: Plugins forwarded to Claude Code.
+  braintrust_project:
+    description: Braintrust project that receives Claude Code traces.
+    required: false
+    default: lingua-provider-type-updates
+  braintrust_parent_span_id:
+    description: Span under which Claude Code traces are nested.
+    required: false
+    default: ""
+  braintrust_root_span_id:
+    description: Root span id of braintrust_parent_span_id.
     required: false
     default: ""
   settings:
@@ -52,30 +60,32 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install standalone Braintrust CLI
+    - name: Set up Braintrust Claude Code tracing
+      id: trace
+      if: inputs.braintrust_api_key != ''
+      continue-on-error: true
       shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/braintrust-cli"
-        pnpm --dir "$RUNNER_TEMP/braintrust-cli" add @braintrust/bt@0.26.0
-        cli_bin="$RUNNER_TEMP/braintrust-cli/node_modules/.bin"
-        "$cli_bin/bt" --version
-        "$cli_bin/bt" trace hook --help
-        echo "$cli_bin" >> "$GITHUB_PATH"
+      env:
+        BRAINTRUST_PROJECT: ${{ inputs.braintrust_project }}
+        BRAINTRUST_PARENT_SPAN_ID: ${{ inputs.braintrust_parent_span_id }}
+        BRAINTRUST_ROOT_SPAN_ID: ${{ inputs.braintrust_root_span_id }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/braintrust-provider-types.mjs" setup-claude-trace
 
     - name: Run Claude Code
       id: primary
       continue-on-error: true
       uses: anthropics/claude-code-action@fbda2eb1bdc90d319b8d853f5deb53bca199a7c1
+      env:
+        BRAINTRUST_API_KEY: ${{ steps.trace.outcome == 'success' && inputs.braintrust_api_key || '' }}
       with:
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
         github_token: ${{ inputs.github_token }}
         allowed_bots: ${{ inputs.allowed_bots }}
         display_report: ${{ inputs.display_report }}
-        plugin_marketplaces: ${{ inputs.plugin_marketplaces }}
-        plugins: ${{ inputs.plugins }}
         settings: ${{ inputs.settings }}
-        claude_args: ${{ inputs.claude_args }}
+        claude_args: |
+          ${{ steps.trace.outputs.plugin_dir && format('--plugin-dir "{0}"', steps.trace.outputs.plugin_dir) || '' }}
+          ${{ inputs.claude_args }}
         prompt: ${{ inputs.prompt }}
 
     - name: Wait before retrying Claude Code
@@ -103,16 +113,31 @@ runs:
         inputs.retry_on_failure == 'true'
       continue-on-error: true
       uses: anthropics/claude-code-action@fbda2eb1bdc90d319b8d853f5deb53bca199a7c1
+      env:
+        BRAINTRUST_API_KEY: ${{ steps.trace.outcome == 'success' && inputs.braintrust_api_key || '' }}
       with:
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
         github_token: ${{ inputs.github_token }}
         allowed_bots: ${{ inputs.allowed_bots }}
         display_report: ${{ inputs.display_report }}
-        plugin_marketplaces: ${{ inputs.plugin_marketplaces }}
-        plugins: ${{ inputs.plugins }}
         settings: ${{ inputs.settings }}
-        claude_args: ${{ inputs.claude_args }}
+        claude_args: |
+          ${{ steps.trace.outputs.plugin_dir && format('--plugin-dir "{0}"', steps.trace.outputs.plugin_dir) || '' }}
+          ${{ inputs.claude_args }}
         prompt: ${{ inputs.prompt }}
+
+    - name: Flush Braintrust Claude Code trace
+      if: always() && steps.trace.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      run: |
+        bt trace stop || echo "::warning::bt trace stop failed"
+        log="$BRAINTRUST_DAEMON_DATA_DIR/serve.log"
+        if [ ! -f "$log" ]; then
+          echo "::warning::No bt daemon log at $log; the trace hooks did not run."
+          exit 0
+        fi
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^\S+\s+(WARN|ERROR) ' || echo "No bt daemon warnings or errors."
 
     - name: Check Claude Code outcome
       id: outcome

@@ -448,6 +448,7 @@ impl FinishReason {
                 ProviderFormat::ChatCompletions
                 | ProviderFormat::Mistral
                 | ProviderFormat::Decisions
+                | ProviderFormat::GoogleDecisions
                 | ProviderFormat::TypeSafe
                 | ProviderFormat::Unknown,
             ) => "stop",
@@ -458,6 +459,7 @@ impl FinishReason {
                 ProviderFormat::ChatCompletions
                 | ProviderFormat::Mistral
                 | ProviderFormat::Decisions
+                | ProviderFormat::GoogleDecisions
                 | ProviderFormat::TypeSafe
                 | ProviderFormat::Unknown,
             ) => "length",
@@ -486,6 +488,7 @@ impl FinishReason {
                 ProviderFormat::ChatCompletions
                 | ProviderFormat::Mistral
                 | ProviderFormat::Decisions
+                | ProviderFormat::GoogleDecisions
                 | ProviderFormat::TypeSafe
                 | ProviderFormat::Unknown,
             ) => "tool_calls",
@@ -505,6 +508,7 @@ impl FinishReason {
                 ProviderFormat::ChatCompletions
                 | ProviderFormat::Mistral
                 | ProviderFormat::Decisions
+                | ProviderFormat::GoogleDecisions
                 | ProviderFormat::TypeSafe
                 | ProviderFormat::Unknown,
             ) => "content_filter",
@@ -592,6 +596,7 @@ impl UniversalResponse {
             ProviderFormat::ChatCompletions
             | ProviderFormat::Mistral
             | ProviderFormat::Decisions
+            | ProviderFormat::GoogleDecisions
             | ProviderFormat::TypeSafe
             | ProviderFormat::Unknown => "chatcmpl-",
             ProviderFormat::Responses => "resp_",
@@ -744,6 +749,9 @@ pub(crate) struct OpenAIChatUsageView {
     total_tokens: Option<i64>,
     prompt_tokens_details: Option<TypedUsageDetails<OpenAIChatUsageDetailsView>>,
     completion_tokens_details: Option<TypedUsageDetails<OpenAIChatUsageDetailsView>>,
+    /// Cache writes reported by OpenAI-compatible gateways such as Vercel AI Gateway.
+    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    cache_creation_input_tokens: Option<i64>,
 }
 
 impl From<OpenAIChatUsageView> for UniversalUsage {
@@ -773,7 +781,7 @@ impl From<OpenAIChatUsageView> for UniversalUsage {
             completion_tokens: usage.completion_tokens,
             total_tokens,
             prompt_cached_tokens: prompt_details.cached_tokens,
-            prompt_cache_creation_tokens: None,
+            prompt_cache_creation_tokens: usage.cache_creation_input_tokens,
             prompt_cache_creation_5m_tokens: None,
             prompt_cache_creation_1h_tokens: None,
             prompt_cache_creation_30m_tokens: None,
@@ -787,7 +795,7 @@ impl From<OpenAIChatUsageView> for UniversalUsage {
                     prompt_details.audio_tokens,
                 ),
                 cached: usage_token_breakdown(prompt_details.cached_tokens, None),
-                cache_creation: None,
+                cache_creation: usage_token_breakdown(usage.cache_creation_input_tokens, None),
                 tool_prompt: None,
             }),
             output_details: optional_output_details(OutputTokenDetails {
@@ -967,6 +975,29 @@ impl UniversalUsage {
                 serde_json::from_value::<OpenAIChatUsageView>(usage.clone())
                     .unwrap_or_default()
                     .into()
+            }
+            ProviderFormat::GoogleDecisions => {
+                #[cfg(feature = "google")]
+                {
+                    // This infallible telemetry API accepts malformed usage, like
+                    // the other provider views. DecisionAdapter uses the strict
+                    // parser and propagates conversion errors instead.
+                    let view: TypedUsageDetails<
+                        crate::providers::google::decisions_generated::Usage,
+                    > = serde_json::from_value(usage.clone())
+                        .expect("usage view accepts both typed usage and arbitrary JSON");
+                    match view {
+                        TypedUsageDetails::Valid(usage) => {
+                            crate::providers::google::decisions_adapter::usage_to_universal(usage)
+                        }
+                        TypedUsageDetails::Malformed(value) => {
+                            drop(value);
+                            Self::default()
+                        }
+                    }
+                }
+                #[cfg(not(feature = "google"))]
+                Self::default()
             }
             ProviderFormat::Responses | ProviderFormat::Decisions | ProviderFormat::TypeSafe => {
                 let usage = openai_responses_usage_view(usage);
@@ -1330,6 +1361,33 @@ impl UniversalUsage {
                 "output_tokens_details": { "reasoning_tokens": reasoning_tokens.unwrap_or(0) },
                 "total_tokens": total,
             }),
+            ProviderFormat::GoogleDecisions => {
+                let modalities = |entries: Option<&Vec<ModalityTokenCount>>| {
+                    entries
+                        .into_iter()
+                        .flatten()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "modality": entry.modality, "tokens": entry.token_count,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let input = self.input_details.as_ref();
+                let output = self.output_details.as_ref();
+                serde_json::json!({
+                    "total_input_tokens": inclusive_prompt,
+                    "total_output_tokens": self.completion_tokens,
+                    "total_tokens": self.total_tokens,
+                    "total_cached_tokens": cached_tokens,
+                    "total_thought_tokens": reasoning_tokens,
+                    "total_tool_use_tokens": input.and_then(|details| details.tool_prompt.as_ref()).and_then(|subset| subset.total_tokens),
+                    "input_tokens_by_modality": modalities(input.and_then(|details| details.content_by_modality.as_ref())),
+                    "cached_tokens_by_modality": modalities(input.and_then(|details| details.cached.as_ref()).and_then(|subset| subset.by_modality.as_ref())),
+                    "tool_use_tokens_by_modality": modalities(input.and_then(|details| details.tool_prompt.as_ref()).and_then(|subset| subset.by_modality.as_ref())),
+                    "output_tokens_by_modality": modalities(output.and_then(|details| details.content_by_modality.as_ref())),
+                })
+            }
             ProviderFormat::TypeSafe => serde_json::json!({
                 "input_tokens": prompt,
                 "output_tokens": completion,
@@ -1925,6 +1983,32 @@ mod tests {
             assert_eq!(usage.total_tokens, Some(18));
             assert_eq!(usage.prompt_cached_tokens, Some(4));
         }
+    }
+
+    #[test]
+    fn test_openai_chat_usage_reads_cache_creation_input_tokens() {
+        let provider_usage = crate::serde_json::json!({
+            "prompt_tokens": 8398,
+            "completion_tokens": 56,
+            "total_tokens": 8454,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+            "cache_creation_input_tokens": 8061
+        });
+
+        let usage =
+            UniversalUsage::from_provider_value(&provider_usage, ProviderFormat::ChatCompletions);
+
+        assert_eq!(usage.prompt_tokens, Some(8398));
+        assert_eq!(usage.prompt_cached_tokens, Some(0));
+        assert_eq!(usage.prompt_cache_creation_tokens, Some(8061));
+        assert_eq!(
+            usage
+                .input_details
+                .as_ref()
+                .and_then(|details| details.cache_creation.as_ref())
+                .and_then(|details| details.total_tokens),
+            Some(8061)
+        );
     }
 
     #[test]

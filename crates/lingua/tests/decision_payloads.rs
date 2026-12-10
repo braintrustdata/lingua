@@ -74,13 +74,21 @@ fn openai_decisions_snapshots_round_trip_through_universal() {
 fn typesafe_snapshots_are_valid_system_one_payloads() {
     let adapter = decision_adapter_for_format(ProviderFormat::TypeSafe).unwrap();
     for (case, dir) in snapshot_dirs("typesafe", "request.json") {
+        let payload: serde_json::Value = read(dir.join("request.json"));
         adapter
-            .validate_request(read(dir.join("request.json")))
+            .validate_request(payload.clone())
             .unwrap_or_else(|e| panic!("{case} request: {e}"));
+        let questions = adapter
+            .request_questions(payload)
+            .unwrap_or_else(|e| panic!("{case} request questions: {e}"));
+        assert!(questions.skipped.is_empty(), "{case}: {questions:?}");
         if dir.join("response.json").exists() {
             adapter
                 .validate_response(read(dir.join("response.json")))
                 .unwrap_or_else(|e| panic!("{case} response: {e}"));
+            adapter
+                .response_to_universal_projected(read(dir.join("response.json")), &questions)
+                .unwrap_or_else(|e| panic!("{case} response to universal: {e}"));
         }
     }
 }

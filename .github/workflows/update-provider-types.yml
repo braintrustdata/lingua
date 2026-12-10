@@ -242,22 +242,15 @@ jobs:
           github_token: ${{ github.token }}
           display_report: "false"
           retry_on_failure: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.repair_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.repair_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
-                "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ (steps.repair_task_trace.outputs.root_span_id != '' || steps.braintrust_trace.outputs.root_span_id != '') && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.repair_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.repair_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}",
-                "BRAINTRUST_DEBUG": "false"
+                "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}"
               }
             }
           claude_args: |
@@ -336,23 +329,16 @@ jobs:
           github_token: ${{ github.token }}
           display_report: "false"
           retry_on_failure: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.integration_plan_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.integration_plan_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
                 "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ (steps.integration_plan_task_trace.outputs.root_span_id != '' || steps.braintrust_trace.outputs.root_span_id != '') && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.integration_plan_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.integration_plan_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}",
-                "PROVIDER_UPDATE_PLAN_PATH": "${{ runner.temp }}/provider-type-update-plan.json",
-                "BRAINTRUST_DEBUG": "false"
+                "PROVIDER_UPDATE_PLAN_PATH": "${{ runner.temp }}/provider-type-update-plan.json"
               }
             }
           claude_args: |
@@ -491,22 +477,15 @@ jobs:
           github_token: ${{ github.token }}
           display_report: "false"
           retry_on_failure: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.integration_implementation_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.integration_implementation_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
-                "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ (steps.integration_implementation_task_trace.outputs.root_span_id != '' || steps.braintrust_trace.outputs.root_span_id != '') && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.integration_implementation_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.integration_implementation_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}",
-                "BRAINTRUST_DEBUG": "false"
+                "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}"
               }
             }
           claude_args: |
@@ -715,23 +694,16 @@ jobs:
           github_token: ${{ github.token }}
           display_report: "false"
           retry_on_failure: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.mechanical_repair_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.mechanical_repair_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
                 "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ (steps.mechanical_repair_task_trace.outputs.root_span_id != '' || steps.braintrust_trace.outputs.root_span_id != '') && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.mechanical_repair_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.mechanical_repair_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}",
-                "PROVIDER_UPDATE_PLAN_PATH": "${{ runner.temp }}/provider-type-update-plan.json",
-                "BRAINTRUST_DEBUG": "false"
+                "PROVIDER_UPDATE_PLAN_PATH": "${{ runner.temp }}/provider-type-update-plan.json"
               }
             }
           claude_args: |
@@ -1125,24 +1097,17 @@ jobs:
           github_token: ${{ github.token }}
           display_report: "false"
           retry_on_failure: "false"
-          plugin_marketplaces: |
-            https://github.com/braintrustdata/braintrust-claude-plugin.git
-          plugins: |
-            trace-claude-code@braintrust-claude-plugin
+          braintrust_api_key: ${{ secrets.BRAINTRUST_API_KEY }}
+          braintrust_parent_span_id: ${{ steps.integration_verification_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}
+          braintrust_root_span_id: ${{ steps.integration_verification_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}
           settings: |
             {
               "env": {
                 "ANTHROPIC_BASE_URL": "https://gateway.staging.braintrust.dev",
                 "ANTHROPIC_CUSTOM_HEADERS": "x-bt-project-name: automations-spend-control",
                 "ANTHROPIC_AUTH_TOKEN": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "TRACE_TO_BRAINTRUST": "${{ (steps.integration_verification_task_trace.outputs.root_span_id != '' || steps.braintrust_trace.outputs.root_span_id != '') && 'true' || 'false' }}",
-                "BRAINTRUST_CC_PROJECT": "lingua-provider-type-updates",
-                "BRAINTRUST_API_KEY": "${{ secrets.BRAINTRUST_API_KEY }}",
-                "CC_PARENT_SPAN_ID": "${{ steps.integration_verification_task_trace.outputs.span_id || steps.braintrust_trace.outputs.span_id }}",
-                "CC_ROOT_SPAN_ID": "${{ steps.integration_verification_task_trace.outputs.root_span_id || steps.braintrust_trace.outputs.root_span_id }}",
                 "PROVIDER_UPDATE_PLAN_PATH": "${{ runner.temp }}/provider-type-update-plan.json",
-                "PROVIDER_UPDATE_VERIFICATION_PATH": "${{ runner.temp }}/provider-type-update-verification.json",
-                "BRAINTRUST_DEBUG": "false"
+                "PROVIDER_UPDATE_VERIFICATION_PATH": "${{ runner.temp }}/provider-type-update-verification.json"
               }
             }
           claude_args: |

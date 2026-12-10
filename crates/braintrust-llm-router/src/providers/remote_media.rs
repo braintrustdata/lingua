@@ -105,10 +105,7 @@ impl RemoteMediaPolicy {
             ProviderFormat::Anthropic
             | ProviderFormat::VertexAnthropic
             | ProviderFormat::Responses => Some(Self::NONE),
-            ProviderFormat::Mistral
-            | ProviderFormat::Decisions
-            | ProviderFormat::TypeSafe
-            | ProviderFormat::Unknown => None,
+            _ => None,
         }
     }
 }
@@ -629,6 +626,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }

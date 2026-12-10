@@ -60,9 +60,11 @@ pub struct StreamCaptures {
 }
 
 use crate::providers::{
-    AnthropicProvider, AzureAiGatewayProvider, AzureProvider, BedrockProvider, DatabricksProvider,
-    GoogleProvider, MistralProvider, NaceProvider, OpenAIProvider, TypeSafeProvider,
-    VertexProvider, is_openai_compatible, openai_compatible_endpoint,
+    AnthropicProvider, AzureAiGatewayProvider, AzureFoundryProvider, AzureProvider,
+    BasetenProvider, BedrockProvider, BoundlessProvider, DatabricksProvider, DigitalOceanProvider,
+    GoogleProvider, HeyGenProvider, LiquidProvider, MistralProvider, ModaicProvider, NaceProvider,
+    OpenAIProvider, ParallelProvider, PerplexityProvider, ScaleDownProvider, SubquadraticProvider,
+    TypeSafeProvider, VertexProvider, is_openai_compatible, openai_compatible_endpoint,
 };
 
 /// Create a provider instance from configuration parameters.
@@ -73,7 +75,7 @@ use crate::providers::{
 /// # Arguments
 ///
 /// * `kind` - Provider type: "openai", "anthropic", "azure", "google", "vertex", "bedrock", "mistral", or OpenAI-compatible
-/// * `endpoint` - Custom endpoint URL (optional; Meta and SaladCloud use their registered defaults when no endpoint or template is supplied)
+/// * `endpoint` - Custom endpoint URL (optional)
 /// * `endpoint_template` - Endpoint template with `<model>` placeholder (optional, OpenAI only)
 /// * `timeout` - Request timeout (optional)
 /// * `metadata` - Provider-specific options (organization_id, project, api_version, etc.)
@@ -126,6 +128,11 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "azure_foundry" => Ok(Arc::new(AzureFoundryProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "google" => Ok(Arc::new(GoogleProvider::from_config(
             endpoint,
             timeout,
@@ -137,13 +144,40 @@ pub fn create_provider(
             metadata,
             client_settings,
         )?)),
+        "baseten" => Ok(Arc::new(BasetenProvider::from_config(
+            endpoint,
+            endpoint_template,
+            timeout,
+            metadata,
+            client_settings,
+        )?)),
         "bedrock" => Ok(Arc::new(BedrockProvider::from_config(
             endpoint,
             timeout,
             metadata,
             client_settings,
         )?)),
+        "boundless" => Ok(Arc::new(BoundlessProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "databricks" => Ok(Arc::new(DatabricksProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "heygen" => Ok(Arc::new(HeyGenProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "digitalocean" => Ok(Arc::new(DigitalOceanProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "liquid" => Ok(Arc::new(LiquidProvider::from_config(
             endpoint,
             timeout,
             client_settings,
@@ -153,7 +187,34 @@ pub fn create_provider(
             timeout,
             client_settings,
         )?)),
+        "modaic" => Ok(Arc::new(ModaicProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
         "nace" => Ok(Arc::new(NaceProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "parallel" => Ok(Arc::new(ParallelProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "perplexity" => Ok(Arc::new(PerplexityProvider::from_config(
+            endpoint,
+            endpoint_template,
+            timeout,
+            metadata,
+            client_settings,
+        )?)),
+        "scaledown" => Ok(Arc::new(ScaleDownProvider::from_config(
+            endpoint,
+            timeout,
+            client_settings,
+        )?)),
+        "subquadratic" => Ok(Arc::new(SubquadraticProvider::from_config(
             endpoint,
             timeout,
             client_settings,
@@ -165,16 +226,10 @@ pub fn create_provider(
             client_settings,
         )?)),
         kind if is_openai_compatible(kind) => {
-            let default_endpoint = if matches!(kind, "meta" | "saladcloud")
-                && endpoint.is_none()
-                && endpoint_template.is_none()
-            {
+            let default_endpoint = if endpoint.is_none() && endpoint_template.is_none() {
                 openai_compatible_endpoint(kind)
-                    .map(|endpoint| Url::parse(endpoint.url))
-                    .transpose()
-                    .map_err(|e| {
-                        Error::InvalidRequest(format!("invalid {kind} default endpoint: {e}"))
-                    })?
+                    .filter(|endpoint| !endpoint.is_template)
+                    .map(|endpoint| Url::parse(endpoint.url).expect("valid default endpoint URL"))
             } else {
                 None
             };
@@ -297,12 +352,14 @@ struct PreparedRequestInner {
 #[derive(Clone, Copy)]
 struct RequestPreparationOptions {
     rewrite_body_model: bool,
+    upgrade_reasoning_tools_to_responses: bool,
 }
 
 impl Default for RequestPreparationOptions {
     fn default() -> Self {
         Self {
             rewrite_body_model: true,
+            upgrade_reasoning_tools_to_responses: true,
         }
     }
 }
@@ -423,7 +480,14 @@ async fn prepare_provider_request_with_additional_ca_bundle(
         maybe_rewrite_model,
         requires_json_response,
         lingua_passthrough,
-    ) = match lingua::transform_request(body.clone(), format, model_override) {
+    ) = match lingua::transform_request_with_options(
+        body.clone(),
+        format,
+        model_override,
+        lingua::RequestTransformOptions {
+            upgrade_reasoning_tools_to_responses: options.upgrade_reasoning_tools_to_responses,
+        },
+    ) {
         Ok(result) => {
             let requires_json_response = result.requires_json_response;
             match result.result {
@@ -581,7 +645,12 @@ impl Router {
                     route.spec.as_ref(),
                     route.format,
                     stream,
-                    options,
+                    RequestPreparationOptions {
+                        upgrade_reasoning_tools_to_responses: !route
+                            .provider
+                            .chat_completions_accepts_reasoning_with_tools(),
+                        ..options
+                    },
                     self.remote_media_additional_ca_bundle.as_deref(),
                 )
                 .await?
@@ -640,6 +709,7 @@ impl Router {
                 false,
                 RequestPreparationOptions {
                     rewrite_body_model: !preserve_body_model,
+                    ..RequestPreparationOptions::default()
                 },
             )
             .await?;
@@ -886,6 +956,7 @@ impl Router {
                 true,
                 RequestPreparationOptions {
                     rewrite_body_model: !preserve_body_model,
+                    ..RequestPreparationOptions::default()
                 },
             )
             .await?;
@@ -1056,6 +1127,7 @@ impl Router {
                     supports_streaming: !is_typesafe,
                     extra: Default::default(),
                     available_providers: Vec::new(),
+                    retired: None,
                     providers: None,
                 });
                 let mut seen = HashSet::new();
@@ -1717,9 +1789,25 @@ impl RouterBuilder {
                 if entry.provider.id() == "google" && format == ProviderFormat::ChatCompletions {
                     continue;
                 }
-                // Drex routes select Nace by model. Leave shared format defaults
-                // available to the native OpenAI Decisions and TypeSafe providers.
-                if entry.provider.id() == "nace" {
+                // Select vendor decision APIs by catalog or explicit defaults.
+                // Leave inferred defaults to the native format providers.
+                if entry.provider.id() == "nace"
+                    || (format.is_decision()
+                        && matches!(
+                            entry.provider.id(),
+                            "azure_foundry"
+                                | "baseten"
+                                | "boundless"
+                                | "digitalocean"
+                                | "heygen"
+                                | "liquid"
+                                | "modaic"
+                                | "parallel"
+                                | "perplexity"
+                                | "scaledown"
+                                | "subquadratic"
+                        ))
+                {
                     continue;
                 }
                 #[cfg(feature = "tracing")]
@@ -1920,6 +2008,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -1945,6 +2034,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         }
     }
@@ -2622,6 +2712,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["vertex".to_string()],
+            retired: None,
             providers: None,
         };
 
@@ -2667,6 +2758,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: vec!["google".to_string()],
+            retired: None,
             providers: None,
         };
 
@@ -2777,6 +2869,7 @@ mod tests {
             false,
             RequestPreparationOptions {
                 rewrite_body_model: false,
+                ..RequestPreparationOptions::default()
             },
         )
         .await
@@ -2805,6 +2898,7 @@ mod tests {
             false,
             RequestPreparationOptions {
                 rewrite_body_model: false,
+                ..RequestPreparationOptions::default()
             },
         )
         .await
@@ -3888,9 +3982,18 @@ mod tests {
         for provider in ["openai", "bedrock"] {
             let server = MockServer::start().await;
             let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
-            let provider =
-                create_provider(provider, Some(&endpoint), None, None, &HashMap::new(), None)
-                    .unwrap();
+            let provider = create_provider(
+                provider,
+                Some(&endpoint),
+                None,
+                None,
+                &HashMap::new(),
+                Some(crate::ClientSettings {
+                    pool_max_idle_per_host: 0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
             let router = Router::builder()
                 .with_catalog(Arc::new(ModelCatalog::empty()))
                 .add_provider_arc("custom-endpoint", provider, dummy_auth(), vec![])
@@ -4245,6 +4348,7 @@ mod tests {
                 supports_streaming: true,
                 extra: Default::default(),
                 available_providers: providers,
+                retired: None,
                 providers: None,
             };
         let model = "us.anthropic.claude-sonnet-4-6";
@@ -4332,6 +4436,7 @@ mod tests {
             supports_streaming: true,
             extra: Default::default(),
             available_providers: Default::default(),
+            retired: None,
             providers: None,
         };
         let model = "amazon.nova-lite-v1:0";
@@ -4965,28 +5070,95 @@ mod tests {
         );
     }
 
-    // A cataloged Meta chat model serves callers on each protocol's native path
-    // with a single Bearer credential, including streamed Messages.
+    // A cataloged chat model on a provider with native Messages serves callers
+    // on each protocol's native path with a single Bearer credential, including
+    // streamed Messages.
     #[tokio::test]
-    async fn meta_routes_each_protocol_with_bearer_auth() {
+    async fn vercel_ai_gateway_keeps_reasoning_with_tools_on_chat_completions() {
+        let model = "anthropic/claude-haiku-4.5";
+        let mut catalog = ModelCatalog::empty();
+        let mut spec = openai_spec(model, ModelFlavor::Chat);
+        spec.available_providers = vec!["vercel_ai_gateway".into()];
+        catalog.insert(model.into(), spec);
+        let provider =
+            create_provider("vercel_ai_gateway", None, None, None, &HashMap::new(), None).unwrap();
+        let router = Router::builder()
+            .with_catalog(Arc::new(catalog))
+            .add_provider_arc(
+                "vercel_ai_gateway",
+                provider,
+                crate::auth::api_key_auth("test-key"),
+                vec![],
+            )
+            .build()
+            .unwrap();
+        let body = Bytes::from(
+            serde_json::json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "Tokyo weather?"}],
+                "reasoning_effort": "low",
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "parameters": {"type": "object", "properties": {}}
+                    }
+                }]
+            })
+            .to_string(),
+        );
+
+        let (request, metadata) = create_test_request(
+            &router,
+            body.clone(),
+            model,
+            ProviderFormat::ChatCompletions,
+        )
+        .await
+        .expect("create request");
+
+        assert_eq!(metadata.provider_format, ProviderFormat::ChatCompletions);
+        assert_eq!(request.inner.format, ProviderFormat::ChatCompletions);
+        assert_eq!(request.inner.payload, body);
+    }
+
+    #[tokio::test]
+    async fn native_messages_providers_route_each_protocol_with_bearer_auth() {
+        assert_routes_each_protocol_with_bearer_auth("meta", "meta", "meta", "muse-wonder-1.0")
+            .await;
+        // Custom secret names resolve through the default Vercel secret alias.
+        assert_routes_each_protocol_with_bearer_auth(
+            "vercel_ai_gateway",
+            "my-vercel",
+            "VERCEL_AI_GATEWAY_API_KEY",
+            "creator/test-model.1",
+        )
+        .await;
+    }
+
+    async fn assert_routes_each_protocol_with_bearer_auth(
+        kind: &str,
+        registration: &str,
+        catalog_provider: &str,
+        model: &str,
+    ) {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         let endpoint = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
         let provider =
-            create_provider("meta", Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
-        let model = "muse-wonder-1.0";
+            create_provider(kind, Some(&endpoint), None, None, &HashMap::new(), None).unwrap();
         let mut catalog = ModelCatalog::empty();
         let mut spec = openai_spec(model, ModelFlavor::Chat);
-        spec.available_providers = vec!["meta".into()];
+        spec.available_providers = vec![catalog_provider.into()];
         catalog.insert(model.into(), spec);
         let router = Router::builder()
             .with_catalog(Arc::new(catalog))
             .add_provider_arc(
-                "meta",
+                registration,
                 provider,
-                crate::auth::api_key_auth("test-meta"),
+                crate::auth::api_key_auth("test-key"),
                 vec![],
             )
             .build()
@@ -4998,7 +5170,9 @@ mod tests {
             (ProviderFormat::Responses, "/v1/responses"),
             (ProviderFormat::Anthropic, "/v1/messages"),
         ] {
-            let routes = router.resolve_provider_routes(model, format, &[]).unwrap();
+            let routes = router
+                .resolve_provider_routes(model, format, &[registration.into()])
+                .unwrap();
             assert_eq!(routes.len(), 1);
             let route = &routes[0];
             assert_eq!(route.format(), format);
@@ -5008,7 +5182,7 @@ mod tests {
             ] {
                 Mock::given(method("POST"))
                     .and(path(endpoint))
-                    .and(header("authorization", "Bearer test-meta"))
+                    .and(header("authorization", "Bearer test-key"))
                     .and(|req: &wiremock::Request| {
                         !req.headers.contains_key("anthropic-beta")
                             && !req.headers.contains_key("anthropic-version")
@@ -5068,9 +5242,19 @@ mod tests {
         ] {
             let server = MockServer::start().await;
             let endpoint = Url::parse(&format!("{}/v1", server.uri())).unwrap();
-            let provider =
-                create_provider("relace", Some(&endpoint), None, None, &HashMap::new(), None)
-                    .expect("Relace provider");
+            let provider = create_provider(
+                "relace",
+                Some(&endpoint),
+                None,
+                None,
+                &HashMap::new(),
+                // Mock servers can reuse addresses from tests whose runtime has ended.
+                Some(ClientSettings {
+                    pool_max_idle_per_host: 0,
+                    ..ClientSettings::default()
+                }),
+            )
+            .expect("Relace provider");
             assert!(provider.matches_provider_alias("relace"));
             assert!(!provider.matches_provider_alias("openai"));
 

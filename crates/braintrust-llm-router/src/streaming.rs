@@ -193,13 +193,8 @@ impl Stream for SessionTransformStream {
                                 && serde_json::from_slice::<ResponsesErrorEvent>(&data).is_ok()
                             {
                                 this.done = true;
-                                return Poll::Ready(Some(Err(Error::Provider {
-                                    provider: "openai".to_string(),
-                                    source: anyhow::anyhow!(
-                                        "upstream Responses stream returned an error event"
-                                    ),
-                                    retry_after: None,
-                                    http: None,
+                                return Poll::Ready(Some(Err(Error::ResponsesStreamError {
+                                    data,
                                 })));
                             }
 
@@ -599,11 +594,11 @@ mod tests {
             br#"{"type":"response.output_text.delta","sequence_number":0,"output_index":0,"content_index":0,"delta":"partial"}"#,
         );
         let error = Bytes::from_static(
-            br#"{"type":"error","sequence_number":1,"error":{"code":"server_error","message":"The stream failed."}}"#,
+            br#"{"type":"error","sequence_number":1,"error":{"code":"flex_unavailable","message":"The stream failed.","headers":{"retry-after":"300"}}}"#,
         );
         let raw = Box::pin(futures::stream::iter([
             Ok(StreamChunk::data(delta.clone())),
-            Ok(StreamChunk::with_event(error, "error".to_string())),
+            Ok(StreamChunk::with_event(error.clone(), "error".to_string())),
             Ok(StreamChunk::data(delta)),
         ]));
         let mut stream =
@@ -615,7 +610,7 @@ mod tests {
             assert_eq!(chunk["choices"][0]["delta"]["content"], "partial");
             assert!(matches!(
                 stream.next().await,
-                Some(Err(Error::Provider { provider, http: None, .. })) if provider == "openai"
+                Some(Err(Error::ResponsesStreamError { data })) if data == error
             ));
             assert!(stream.next().await.is_none());
         });

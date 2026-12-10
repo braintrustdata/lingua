@@ -12,7 +12,7 @@ help: ## Show this help message
 generate-provider-types: ## Regenerate provider types from OpenAPI specs (usage: make generate-provider-types PROVIDER=openai)
 	@if [ -z "$(PROVIDER)" ]; then \
 		echo "Usage: make generate-provider-types PROVIDER=<provider>"; \
-		echo "Available providers: openai, openai-decisions, anthropic, google, typesafe, all"; \
+		echo "Available providers: openai, openai-decisions, anthropic, google, google-decisions, typesafe, all"; \
 		echo "Example: make generate-provider-types PROVIDER=openai"; \
 		exit 1; \
 	fi
@@ -25,6 +25,7 @@ generate-all-providers: ## Regenerate types for all providers (anthropic, openai
 	./pipelines/generate-provider-types.sh openai
 	./pipelines/generate-provider-types.sh openai-decisions
 	./pipelines/generate-provider-types.sh google
+	./pipelines/generate-provider-types.sh google-decisions
 	./pipelines/generate-provider-types.sh typesafe
 
 generate-types: ## Generate TypeScript types from Rust (via ts-rs)

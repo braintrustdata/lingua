@@ -3,9 +3,10 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::error::ConvertError;
 use crate::import_parse::{
-    MessageParser, try_convert_non_empty, try_parse, try_parse_vec_or_single, try_parsers_in_order,
+    ListOr, MessageParser, StringOrEither, has_string_content, try_convert_non_empty, try_parse,
+    try_parse_vec_or_single, try_parsers_in_order,
 };
-use crate::import_value::ImportValue;
+use crate::import_value::{Field, ImportValue, InputKind};
 use crate::providers::anthropic::generated;
 use crate::providers::anthropic::generated::{
     CreateMessageParams, CustomTool, JsonOutputFormat, JsonOutputFormatType, Tool, ToolChoice,
@@ -28,6 +29,27 @@ use crate::universal::{
     convert::TryFromLLM, message::ProviderOptions,
 };
 use crate::util::media::parse_base64_data_url;
+
+impl From<ListOr<generated::InputContentBlock, String>> for generated::MessageContent {
+    fn from(content: ListOr<generated::InputContentBlock, String>) -> Self {
+        match content {
+            ListOr::List(blocks) => Self::InputContentBlockArray(blocks),
+            ListOr::Other(text) => Self::PurpleString(text),
+        }
+    }
+}
+
+impl From<StringOrEither<Vec<generated::Block>, generated::Request>>
+    for generated::InputContentBlockContent
+{
+    fn from(content: StringOrEither<Vec<generated::Block>, generated::Request>) -> Self {
+        match content {
+            StringOrEither::String(text) => Self::PurpleString(text),
+            StringOrEither::First(blocks) => Self::BlockArray(blocks),
+            StringOrEither::Second(request) => Self::Request(request),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
@@ -1465,22 +1487,9 @@ fn input_content_block_is_tool_result(block: &generated::InputContentBlock) -> b
     )
 }
 
-fn mixed_user_tool_result_groups(
-    input_msg: generated::InputMessage,
-) -> Option<Vec<generated::InputMessage>> {
-    if !matches!(input_msg.role, generated::MessageRole::User) {
-        return None;
-    }
-
-    let generated::MessageContent::InputContentBlockArray(blocks) = input_msg.content else {
-        return None;
-    };
-
-    let has_tool_results = blocks.iter().any(input_content_block_is_tool_result);
-    if !has_tool_results || blocks.iter().all(input_content_block_is_tool_result) {
-        return None;
-    }
-
+fn split_user_tool_result_groups(
+    blocks: Vec<generated::InputContentBlock>,
+) -> Vec<generated::InputMessage> {
     let mut groups = Vec::new();
     let mut current_blocks = Vec::new();
     let mut current_is_tool_result = None;
@@ -1506,7 +1515,7 @@ fn mixed_user_tool_result_groups(
         });
     }
 
-    Some(groups)
+    groups
 }
 
 fn text_input_content_block(text: String) -> generated::InputContentBlock {
@@ -1695,23 +1704,9 @@ fn try_merge_adjacent_assistant_tool_discovery_message(
 }
 
 fn split_assistant_tool_discovery_result_message(
-    input_message: generated::InputMessage,
-) -> Result<Option<Vec<Message>>, ConvertError> {
-    if input_message.role != generated::MessageRole::Assistant {
-        return Ok(None);
-    }
-
-    let generated::MessageContent::InputContentBlockArray(blocks) = input_message.content else {
-        return Ok(None);
-    };
-
-    if !blocks.iter().any(|block| {
-        block.input_content_block_type == generated::InputContentBlockType::ToolSearchToolResult
-    }) {
-        return Ok(None);
-    }
-
-    let mut messages = Vec::new();
+    blocks: Vec<generated::InputContentBlock>,
+    messages: &mut Vec<Message>,
+) -> Result<(), ConvertError> {
     let mut assistant_blocks = Vec::new();
 
     for block in blocks {
@@ -1752,7 +1747,7 @@ fn split_assistant_tool_discovery_result_message(
         )?);
     }
 
-    Ok(Some(messages))
+    Ok(())
 }
 
 pub(crate) fn anthropic_input_messages_to_universal_messages(
@@ -1762,22 +1757,39 @@ pub(crate) fn anthropic_input_messages_to_universal_messages(
     // message. Anthropic user messages can mix text and tool_result blocks in a
     // single content array, which needs to become ordered user/tool messages so
     // OpenAI targets receive the required tool output after each tool call.
-    let mut messages = Vec::new();
+    use generated::{InputContentBlockType, MessageContent, MessageRole};
+
+    let mut messages = Vec::with_capacity(input_messages.len());
 
     for input_message in input_messages {
-        if let Some(groups) = split_assistant_tool_discovery_result_message(input_message.clone())?
-        {
-            messages.extend(groups);
-        } else if let Some(groups) = mixed_user_tool_result_groups(input_message.clone()) {
-            for group in groups {
-                messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
-                    group,
-                )?);
+        match input_message {
+            generated::InputMessage {
+                role: MessageRole::Assistant,
+                content: MessageContent::InputContentBlockArray(blocks),
+            } if blocks.iter().any(|block| {
+                block.input_content_block_type == InputContentBlockType::ToolSearchToolResult
+            }) =>
+            {
+                split_assistant_tool_discovery_result_message(blocks, &mut messages)?
             }
-        } else {
-            messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
-                input_message,
-            )?);
+            generated::InputMessage {
+                role: MessageRole::User,
+                content: MessageContent::InputContentBlockArray(blocks),
+            } if blocks.split_first().is_some_and(|(first, rest)| {
+                let first_is_tool_result = input_content_block_is_tool_result(first);
+                rest.iter()
+                    .any(|block| input_content_block_is_tool_result(block) != first_is_tool_result)
+            }) =>
+            {
+                for group in split_user_tool_result_groups(blocks) {
+                    messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
+                        group,
+                    )?);
+                }
+            }
+            input => messages.push(<Message as TryFromLLM<generated::InputMessage>>::try_from(
+                input,
+            )?),
         }
     }
 
@@ -1853,6 +1865,9 @@ fn split_mixed_tool_discovery_message(message: Message) -> Vec<Message> {
 pub(crate) fn try_parse_content_blocks_for_import<V: ImportValue>(
     data: &V,
 ) -> Option<Vec<Message>> {
+    if has_string_content(data) {
+        return None;
+    }
     let blocks = try_parse_vec_or_single::<generated::ContentBlock>(data)?;
     try_convert_non_empty(blocks)
 }
@@ -1894,6 +1909,65 @@ fn try_parse_anthropic_request_for_import<V: ImportValue>(data: &V) -> Option<Ve
 fn try_parse_anthropic_response_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
     let response = try_parse::<generated::Message>(data)?;
     try_messages_from_anthropic_response(response)
+}
+
+pub(crate) fn might_contain_anthropic_thinking(item: &impl ImportValue) -> bool {
+    use serde::Deserialize;
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Candidate {
+        #[serde(default, rename = "type")]
+        block_or_response: Field<IgnoredAny>,
+        #[serde(default)]
+        messages: Field<IgnoredAny>,
+        role: Option<generated::MessageRole>,
+        #[serde(default, deserialize_with = "has_thinking_block")]
+        content: bool,
+    }
+
+    fn has_thinking_block<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<bool, D::Error> {
+        struct Content;
+
+        impl<'de> Visitor<'de> for Content {
+            type Value = bool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("Anthropic message content")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut parts: A) -> Result<bool, A::Error> {
+                #[derive(Deserialize)]
+                struct Part {
+                    #[serde(rename = "type")]
+                    kind: generated::InputContentBlockType,
+                }
+
+                while let Some(part) = parts.next_element::<Part>()? {
+                    if part.kind == generated::InputContentBlockType::Thinking {
+                        while parts.next_element::<IgnoredAny>()?.is_some() {}
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Content)
+    }
+
+    item.kind() != InputKind::Object
+        || item.parse::<Candidate>().is_none_or(|candidate| {
+            candidate.block_or_response.is_present()
+                || candidate.messages.is_present()
+                || (candidate.role == Some(generated::MessageRole::Assistant) && candidate.content)
+        })
 }
 
 pub(crate) fn try_parse_anthropic_for_import<V: ImportValue>(data: &V) -> Option<Vec<Message>> {
@@ -2587,6 +2661,66 @@ mod tests {
     use crate::serde_json::json;
     use crate::universal::convert::TryFromLLM;
     use std::collections::HashMap;
+
+    // The precheck must not skip inputs that the full parser converts to reasoning.
+    #[test]
+    fn thinking_precheck_accepts_inputs_that_parse_to_reasoning() {
+        let thinking = json!({"type": "thinking", "thinking": "internal", "signature": "sig"});
+        let assistant = json!({"role": "assistant", "content": [&thinking]});
+        let cases = [
+            ("content block", thinking.clone()),
+            ("assistant message", assistant.clone()),
+            (
+                "request wrapper",
+                json!({
+                    "model": "claude-haiku-4-5",
+                    "max_tokens": 100,
+                    "messages": [assistant]
+                }),
+            ),
+            (
+                "response wrapper",
+                json!({
+                    "type": "message",
+                    "id": "msg_test",
+                    "model": "claude-haiku-4-5",
+                    "role": "assistant",
+                    "content": [thinking, {
+                        "type": "text",
+                        "text": "answer",
+                        "citations": [{
+                            "type": "char_location",
+                            "cited_text": "source",
+                            "document_index": 0,
+                            "start_char_index": 0,
+                            "end_char_index": 6
+                        }]
+                    }],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 2}
+                }),
+            ),
+        ];
+
+        for (name, input) in cases {
+            let messages = try_parse_anthropic_for_import(&input)
+                .unwrap_or_else(|| panic!("{name}: full parser rejected input"));
+            assert!(
+                messages.iter().any(|message| matches!(
+                    message,
+                    Message::Assistant {
+                        content: AssistantContent::Array(parts),
+                        ..
+                    } if parts.iter().any(|part| matches!(part, AssistantContentPart::Reasoning { .. }))
+                )),
+                "{name}: full parser did not produce reasoning"
+            );
+            assert!(
+                might_contain_anthropic_thinking(&input),
+                "{name}: precheck rejected input with reasoning"
+            );
+        }
+    }
 
     #[derive(serde::Deserialize)]
     struct ToolSchemaPropertyView {

@@ -151,6 +151,28 @@ pub trait ProviderAdapter: Send + Sync {
     }
 }
 
+/// Questions that can be used to standardize a native decision response.
+///
+/// This is a question projection, not validation or conversion of the full request.
+/// Supported questions retain their relative order; skipped indices refer to the
+/// original request. Check `skipped` before treating this as a complete question set.
+/// Pass this projection to [`DecisionAdapter::response_to_universal_projected`]
+/// so positional formats can omit answers at the original skipped indices.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionRequestQuestions {
+    pub questions: Vec<DecisionQuestion>,
+    pub skipped: Vec<SkippedDecisionQuestion>,
+}
+
+/// A native question that could not be represented as a universal question.
+#[derive(Debug, Clone)]
+pub struct SkippedDecisionQuestion {
+    pub index: usize,
+    pub name: Option<String>,
+    pub question_type: String,
+    pub reason: String,
+}
+
 /// Trait for provider-specific decision request and response handling.
 ///
 /// Decision payloads convert through [`UniversalDecisionRequest`] and
@@ -166,6 +188,24 @@ pub trait DecisionAdapter: Send + Sync {
 
     /// Checks that a response in this format is valid to pass through unchanged.
     fn validate_response(&self, payload: Value) -> Result<(), TransformError>;
+
+    /// Read questions without requiring conversion of the request input.
+    ///
+    /// Unsupported question types or content are reported in `skipped` instead of
+    /// failing the other questions. Malformed request/question envelopes return an
+    /// error. Provider overrides may ignore unknown top-level fields and image
+    /// placements; TypeSafe instruction placeholders are left as native text.
+    /// The default implementation uses the full request conversion.
+    fn request_questions(
+        &self,
+        payload: Value,
+    ) -> Result<DecisionRequestQuestions, TransformError> {
+        self.request_to_universal(payload)
+            .map(|request| DecisionRequestQuestions {
+                questions: request.questions,
+                skipped: Vec::new(),
+            })
+    }
 
     /// Convert a provider-specific decision request to universal format.
     fn request_to_universal(
@@ -188,6 +228,19 @@ pub trait DecisionAdapter: Send + Sync {
         payload: Value,
         questions: &[DecisionQuestion],
     ) -> Result<UniversalDecisionResponse, TransformError>;
+
+    /// Standardize only the answers selected by `request_questions`.
+    ///
+    /// Unlike full response conversion, unsupported answers for skipped questions
+    /// remain opaque. Positional formats must apply the original skipped indices
+    /// before parsing selected answers. Named formats can use the default.
+    fn response_to_universal_projected(
+        &self,
+        payload: Value,
+        projection: &DecisionRequestQuestions,
+    ) -> Result<UniversalDecisionResponse, TransformError> {
+        self.response_to_universal(payload, &projection.questions)
+    }
 
     /// Convert a universal decision response to a provider response body.
     fn response_from_universal(
@@ -335,7 +388,23 @@ pub fn decision_adapter_for_format(format: ProviderFormat) -> Option<&'static dy
         ProviderFormat::Decisions => Some(&crate::providers::openai::DecisionsAdapter),
         #[cfg(feature = "typesafe")]
         ProviderFormat::TypeSafe => Some(&crate::providers::typesafe::TypeSafeAdapter),
-        _ => None,
+        #[cfg(feature = "google")]
+        ProviderFormat::GoogleDecisions => Some(&crate::providers::google::GoogleDecisionsAdapter),
+        #[cfg(not(feature = "openai"))]
+        ProviderFormat::Decisions => None,
+        #[cfg(not(feature = "typesafe"))]
+        ProviderFormat::TypeSafe => None,
+        #[cfg(not(feature = "google"))]
+        ProviderFormat::GoogleDecisions => None,
+        ProviderFormat::ChatCompletions
+        | ProviderFormat::Anthropic
+        | ProviderFormat::Google
+        | ProviderFormat::Mistral
+        | ProviderFormat::Converse
+        | ProviderFormat::Responses
+        | ProviderFormat::BedrockAnthropic
+        | ProviderFormat::VertexAnthropic
+        | ProviderFormat::Unknown => None,
     }
 }
 
