@@ -190,14 +190,24 @@ fn recording(
             .attachment
             .and_then(|attachment| input?.pointer(attachment.reference.strip_prefix("/input")?))
             .and_then(|target| AttachmentReference::deserialize(target).ok());
+        let sample_rate_hz = entry.sample_rate_hz.and_then(|value| {
+            let rate = value
+                .as_u64()
+                .and_then(|rate| u32::try_from(rate).ok())
+                .and_then(NonZeroU32::new);
+            if rate.is_none() {
+                errors.push(format!(
+                    "Audio segment {id} has an invalid sample_rate_hz: {value}"
+                ));
+            }
+            rate
+        });
         segments.push(RecordingSegment {
             id,
             state,
             start_offset_ms: entry.start_offset_ms,
             duration_ms: entry.duration_ms,
-            sample_rate_hz: entry
-                .sample_rate_hz
-                .and_then(|v| NonZeroU32::new(u32::try_from(v.as_u64()?).ok()?)),
+            sample_rate_hz,
             attachment,
             mime_type: entry.mime_type,
             channels,
@@ -228,7 +238,7 @@ mod tests {
     use super::*;
     use crate::serde_json::json;
 
-    fn segments(rates: &[(&str, Option<json::Value>)]) -> Vec<RecordingSegment> {
+    fn segments(rates: &[(&str, Option<json::Value>)]) -> (Vec<RecordingSegment>, Vec<String>) {
         let entries: json::Map<String, json::Value> = rates
             .iter()
             .enumerate()
@@ -253,13 +263,13 @@ mod tests {
             "audio.segments": entries,
         });
         let (_, payload) = parse(Some("session"), None, Some(&metadata));
-        assert_eq!(payload.errors, Vec::<String>::new());
-        payload.recording.unwrap().segments
+        (payload.recording.unwrap().segments, payload.errors)
     }
 
     #[test]
     fn segment_without_sample_rate_serializes_as_before() {
-        let segments = segments(&[("part-0", None)]);
+        let (segments, errors) = segments(&[("part-0", None)]);
+        assert_eq!(errors, Vec::<String>::new());
         assert_eq!(segments[0].sample_rate_hz, None);
         assert_eq!(
             json::to_value(&segments[0]).unwrap(),
@@ -275,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_integer_sample_rates_and_drops_malformed_ones() {
+    fn keeps_integer_sample_rates_and_reports_malformed_ones() {
         let cases = [
             ("a", Some(json!(48000)), Some(48000)),
             ("b", Some(json!(24000)), Some(24000)),
@@ -289,7 +299,18 @@ mod tests {
             ("j", Some(json!(0)), None),
         ];
         let input: Vec<_> = cases.iter().map(|(id, v, _)| (*id, v.clone())).collect();
-        let segments = segments(&input);
+        let (segments, errors) = segments(&input);
+        assert_eq!(
+            errors,
+            [
+                r#"Audio segment e has an invalid sample_rate_hz: "48000""#,
+                "Audio segment f has an invalid sample_rate_hz: 48000.5",
+                "Audio segment g has an invalid sample_rate_hz: -1",
+                "Audio segment h has an invalid sample_rate_hz: 4294967296",
+                r#"Audio segment i has an invalid sample_rate_hz: {"hz":48000}"#,
+                "Audio segment j has an invalid sample_rate_hz: 0",
+            ]
+        );
         assert_eq!(segments.len(), cases.len());
         for ((id, _, expected), segment) in cases.iter().zip(&segments) {
             assert_eq!(segment.id, *id);
