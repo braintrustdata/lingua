@@ -18,6 +18,34 @@ impl ProviderUsage {
 }
 
 #[derive(serde::Deserialize)]
+struct ProviderMetadata {
+    gateway: Option<ProviderValue<GatewayMetadata>>,
+}
+
+#[derive(serde::Deserialize)]
+struct GatewayMetadata {
+    cost: Option<ProviderValue<String>>,
+    #[serde(rename = "marketCost")]
+    market_cost: Option<ProviderValue<String>>,
+}
+
+impl ProviderMetadata {
+    fn cost(&self) -> Option<f64> {
+        let gateway = self.gateway.as_ref()?.typed()?;
+        let amount = |value: Option<&ProviderValue<String>>| {
+            value?
+                .typed()?
+                .parse::<f64>()
+                .ok()
+                .filter(|cost| cost.is_finite())
+        };
+        amount(gateway.cost.as_ref())
+            .or_else(|| amount(gateway.market_cost.as_ref()))
+            .filter(|cost| *cost > 0.0)
+    }
+}
+
+#[derive(serde::Deserialize)]
 struct UsageField<T> {
     usage: Option<T>,
 }
@@ -27,6 +55,7 @@ struct ProviderResponse {
     usage: Option<ProviderUsage>,
     error: Option<ProviderValue<ProviderError>>,
     output: Option<Vec<IgnoredAny>>,
+    provider_metadata: Option<ProviderValue<ProviderMetadata>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -71,6 +100,7 @@ pub struct ProviderFrame<'a> {
     usage: Option<ProviderUsage>,
     response: Option<ProviderResponse>,
     message: Option<ProviderValue<UsageField<ProviderUsage>>>,
+    provider_metadata: Option<ProviderValue<ProviderMetadata>>,
     metadata: Option<UsageField<IgnoredAny>>,
     #[serde(rename = "usageMetadata")]
     usage_metadata: Option<IgnoredAny>,
@@ -95,7 +125,17 @@ impl ProviderFrame<'_> {
     }
 
     pub fn cost(&self) -> Option<f64> {
-        self.usage()?.cost()
+        self.usage().and_then(ProviderUsage::cost).or_else(|| {
+            [
+                self.provider_metadata.as_ref(),
+                self.response
+                    .as_ref()
+                    .and_then(|response| response.provider_metadata.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|metadata| metadata.typed()?.cost())
+        })
     }
 
     pub fn has_usage(&self) -> bool {
@@ -173,6 +213,7 @@ fn provider_cost(body: &[u8]) -> Option<f64> {
         usage: Option<ProviderUsage>,
         response: Option<UsageField<ProviderUsage>>,
         message: Option<ProviderValue<UsageField<ProviderUsage>>>,
+        provider_metadata: Option<ProviderValue<ProviderMetadata>>,
     }
 
     let envelope: CostEnvelope = serde_json::from_slice(body).ok()?;
@@ -180,8 +221,9 @@ fn provider_cost(body: &[u8]) -> Option<f64> {
         .usage
         .as_ref()
         .or_else(|| envelope.response.as_ref()?.usage.as_ref())
-        .or_else(|| envelope.message.as_ref()?.typed()?.usage.as_ref())?
-        .cost()
+        .or_else(|| envelope.message.as_ref()?.typed()?.usage.as_ref())
+        .and_then(ProviderUsage::cost)
+        .or_else(|| envelope.provider_metadata.as_ref()?.typed()?.cost())
 }
 
 pub struct UpstreamUsage {
@@ -258,6 +300,46 @@ mod tests {
             let usage = inspect_upstream_usage(body.as_bytes());
             assert_eq!(usage.seen, seen, "{body}");
             assert_eq!(usage.cost, cost, "{body}");
+        }
+    }
+
+    // Vercel AI Gateway reports Responses and Messages cost only in `provider_metadata.gateway`,
+    // as decimal strings, and spans need it because catalog rates can't tell upstreams apart.
+    #[test]
+    fn reads_vercel_ai_gateway_cost() {
+        for (body, cost) in [
+            (
+                r#"{"object":"response","usage":{"input_tokens":12},"provider_metadata":{"gateway":{"cost":"0.0000082","marketCost":"0.0000082"}}}"#,
+                Some(0.0000082),
+            ),
+            (
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":14},"provider_metadata":{"gateway":{"cost":"0.0000082"}}}"#,
+                Some(0.0000082),
+            ),
+            (
+                r#"{"type":"response.completed","response":{"output":[],"usage":{"input_tokens":12},"provider_metadata":{"gateway":{"cost":"0.0000082"}}}}"#,
+                Some(0.0000082),
+            ),
+            (
+                r#"{"usage":{"cost":0.25},"provider_metadata":{"gateway":{"cost":"0.5"}}}"#,
+                Some(0.25),
+            ),
+            (
+                r#"{"provider_metadata":{"gateway":{"marketCost":"0.5"}}}"#,
+                Some(0.5),
+            ),
+            (
+                r#"{"provider_metadata":{"gateway":{"cost":"0","marketCost":"0.5"}}}"#,
+                None,
+            ),
+            (r#"{"provider_metadata":{"gateway":{"cost":"free"}}}"#, None),
+            (r#"{"provider_metadata":{"gateway":"extension"}}"#, None),
+            (
+                r#"{"type":1,"provider_metadata":{"gateway":{"cost":"0.5"}}}"#,
+                Some(0.5),
+            ),
+        ] {
+            assert_eq!(inspect_upstream_usage(body.as_bytes()).cost, cost, "{body}");
         }
     }
 
