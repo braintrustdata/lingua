@@ -48,7 +48,9 @@ dashmap = { workspace = true }
 # Provider-specific dependencies
 aws-sigv4 = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
+aws-smithy-runtime = { workspace = true, optional = true }
 aws-smithy-runtime-api = { workspace = true, optional = true }
+aws-smithy-types = { workspace = true, optional = true }
 aws-smithy-eventstream = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
 
@@ -87,7 +89,14 @@ all-providers = ["provider-openai", "provider-anthropic", "provider-google", "pr
 provider-openai = []
 provider-anthropic = []
 provider-google = ["jsonwebtoken"]
-provider-bedrock = ["aws-sigv4", "aws-credential-types", "aws-smithy-runtime-api", "aws-smithy-eventstream"]
+provider-bedrock = [
+    "aws-sigv4",
+    "aws-credential-types",
+    "aws-smithy-runtime",
+    "aws-smithy-runtime-api",
+    "aws-smithy-types",
+    "aws-smithy-eventstream",
+]
 tracing = ["dep:tracing"]
 
 # TLS backends

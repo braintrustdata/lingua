@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 
+use aws_credential_types::provider::SharedCredentialsProvider;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+pub mod aws;
 pub mod azure;
 pub mod databricks;
 pub mod google;
@@ -42,6 +44,16 @@ pub enum AuthConfig {
         region: String,
         service: String,
     },
+    /// SigV4 auth that loads credentials from `credentials_provider` each time a request is
+    /// signed. Wrap SDK providers in [`aws::CachedCredentialsProvider`] so that credentials are
+    /// reused until they near expiry. This variant holds a live provider, so it cannot be
+    /// serialized or deserialized.
+    #[serde(skip)]
+    AwsSignatureV4Provider {
+        credentials_provider: SharedCredentialsProvider,
+        region: String,
+        service: String,
+    },
     AzureEntra {
         bearer_token: String,
     },
@@ -65,6 +77,7 @@ impl AuthConfig {
             AuthConfig::ApiKey { .. } => AuthType::ApiKey,
             AuthConfig::OAuth { .. } => AuthType::OAuth,
             AuthConfig::AwsSignatureV4 { .. } => AuthType::AwsSignatureV4,
+            AuthConfig::AwsSignatureV4Provider { .. } => AuthType::AwsSignatureV4,
             AuthConfig::AzureEntra { .. } => AuthType::AzureEntra,
             AuthConfig::Custom { .. } => AuthType::Custom,
         }
@@ -130,7 +143,7 @@ impl AuthConfig {
                 }
                 Ok(())
             }
-            AuthConfig::AwsSignatureV4 { .. } => {
+            AuthConfig::AwsSignatureV4 { .. } | AuthConfig::AwsSignatureV4Provider { .. } => {
                 // Handled directly by the AWS provider
                 Ok(())
             }
@@ -173,7 +186,11 @@ impl AuthConfig {
                 region,
                 service,
             )),
-            _ => None,
+            AuthConfig::AwsSignatureV4Provider { .. }
+            | AuthConfig::ApiKey { .. }
+            | AuthConfig::OAuth { .. }
+            | AuthConfig::AzureEntra { .. }
+            | AuthConfig::Custom { .. } => None,
         }
     }
 }

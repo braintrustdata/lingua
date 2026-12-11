@@ -18,6 +18,7 @@ pub use lingua::serde_json;
 
 pub use auth::{
     AuthConfig, AuthType, api_key_auth,
+    aws::CachedCredentialsProvider,
     azure::{AzureEntraCredentials, AzureEntraTokenManager},
     databricks::{DatabricksCredentials, DatabricksTokenManager},
     google::{GoogleServiceAccountConfig, GoogleTokenManager, ServiceAccountKey},

@@ -2,11 +2,13 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
+use aws_credential_types::provider::ProvideCredentials;
 use aws_sigv4::http_request::{
     SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
 };
 use aws_sigv4::sign::v4;
 use aws_smithy_runtime_api::client::identity::Identity;
+use aws_smithy_types::error::display::DisplayErrorContext;
 use bytes::Bytes;
 use http::Request as HttpRequest;
 use lingua::serde_json::Value;
@@ -226,24 +228,63 @@ impl BedrockProvider {
         Ok(url)
     }
 
-    fn sign_request(
+    async fn sign_request(
         &self,
         url: &Url,
         body: &[u8],
         auth: &AuthConfig,
         client_headers: &ClientHeaders,
     ) -> Result<HeaderMap> {
-        if let AuthConfig::ApiKey { .. } = auth {
-            let mut headers =
-                <Self as crate::providers::Provider>::build_headers(self, client_headers);
-            auth.apply_headers(&mut headers)?;
-            return Ok(headers);
-        }
-
-        let (access_key, secret_key, session_token, region, service) =
-            auth.aws_credentials().ok_or_else(|| {
-                Error::Auth("AwsSignatureV4 or ApiKey credentials required for Bedrock".into())
-            })?;
+        let (credentials, region, service) = match auth {
+            AuthConfig::ApiKey { .. } => {
+                let mut headers =
+                    <Self as crate::providers::Provider>::build_headers(self, client_headers);
+                auth.apply_headers(&mut headers)?;
+                return Ok(headers);
+            }
+            AuthConfig::AwsSignatureV4 {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => (
+                Credentials::new(
+                    access_key,
+                    secret_key,
+                    session_token.clone(),
+                    None,
+                    "braintrust-llm-router",
+                ),
+                region,
+                service,
+            ),
+            AuthConfig::AwsSignatureV4Provider {
+                credentials_provider,
+                region,
+                service,
+            } => (
+                credentials_provider
+                    .provide_credentials()
+                    .await
+                    .map_err(|e| {
+                        Error::Auth(format!(
+                            "failed to load AWS credentials: {}",
+                            DisplayErrorContext(&e)
+                        ))
+                    })?,
+                region,
+                service,
+            ),
+            AuthConfig::OAuth { .. }
+            | AuthConfig::AzureEntra { .. }
+            | AuthConfig::Custom { .. } => {
+                return Err(Error::Auth(
+                    "AwsSignatureV4 or ApiKey credentials required for Bedrock".into(),
+                ));
+            }
+        };
+        let session_token = credentials.session_token();
         let service = if service.is_empty() {
             &self.config.service
         } else {
@@ -285,13 +326,6 @@ impl BedrockProvider {
             .map_err(|e| Error::InvalidRequest(format!("failed to build http request: {e}")))?;
 
         let signing_settings = SigningSettings::default();
-        let credentials = Credentials::new(
-            access_key,
-            secret_key,
-            session_token.map(|token| token.to_string()),
-            None,
-            "braintrust-llm-router",
-        );
         let identity: Identity = credentials.into();
         let signing_params: SigningParams = v4::SigningParams::builder()
             .identity(&identity)
@@ -336,14 +370,16 @@ impl BedrockProvider {
         Ok(headers)
     }
 
-    fn build_headers(
+    async fn build_headers(
         &self,
         url: &Url,
         payload: &[u8],
         auth: &AuthConfig,
         client_headers: &ClientHeaders,
     ) -> Result<HeaderMap> {
-        let mut headers = self.sign_request(url, payload, auth, client_headers)?;
+        let mut headers = self
+            .sign_request(url, payload, auth, client_headers)
+            .await?;
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         Ok(headers)
     }
@@ -355,7 +391,9 @@ impl BedrockProvider {
         auth: &AuthConfig,
         client_headers: &ClientHeaders,
     ) -> Result<reqwest::Response> {
-        let headers = self.build_headers(&url, payload.as_ref(), auth, client_headers)?;
+        let headers = self
+            .build_headers(&url, payload.as_ref(), auth, client_headers)
+            .await?;
         let response = self
             .client
             .post(url.clone())
@@ -458,7 +496,9 @@ impl crate::providers::Provider for BedrockProvider {
             .join("list-foundation-models")
             .expect("join models path");
         let body = b"{}";
-        let mut headers = self.sign_request(&url, body, auth, &ClientHeaders::default())?;
+        let mut headers = self
+            .sign_request(&url, body, auth, &ClientHeaders::default())
+            .await?;
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
         let response = self
@@ -485,11 +525,14 @@ impl crate::providers::Provider for BedrockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::aws::CachedCredentialsProvider;
+    use crate::auth::aws::tests::CountingProvider;
     use crate::catalog::{ModelFlavor, ModelSpec};
     use crate::providers::remote_media::{
         RemoteMediaPolicy, inline_remote_media_with_fetch,
         prepare_request_with_remote_media_and_fetch,
     };
+    use aws_credential_types::provider::SharedCredentialsProvider;
     use lingua::universal::message::Message;
     use lingua::util::media::MediaBlock;
     use std::sync::Arc;
@@ -531,8 +574,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_headers_supports_api_key_auth() {
+    #[tokio::test]
+    async fn build_headers_supports_api_key_auth() {
         let provider = provider();
         let url = provider
             .converse_url("anthropic.claude-3-haiku-20240307-v1:0", false)
@@ -545,6 +588,7 @@ mod tests {
 
         let headers = provider
             .build_headers(&url, b"{}", &auth, &ClientHeaders::default())
+            .await
             .expect("headers");
         assert_eq!(
             headers.get("content-type"),
@@ -556,8 +600,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_headers_signs_configured_bedrock_request_metadata() {
+    #[tokio::test]
+    async fn build_headers_signs_configured_bedrock_request_metadata() {
         let provider = provider();
         let url = provider
             .invoke_model_url("anthropic.claude-3-haiku-20240307-v1:0", false)
@@ -577,6 +621,7 @@ mod tests {
 
         let headers = provider
             .build_headers(&url, b"{}", &auth, &client_headers)
+            .await
             .expect("signed headers");
         assert_eq!(
             headers.get("x-amzn-bedrock-request-metadata").unwrap(),
@@ -598,8 +643,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_headers_rejects_unsupported_auth_modes() {
+    #[tokio::test]
+    async fn build_headers_rejects_unsupported_auth_modes() {
         let provider = provider();
         let url = provider
             .converse_url("anthropic.claude-3-haiku-20240307-v1:0", false)
@@ -611,6 +656,7 @@ mod tests {
 
         let err = provider
             .build_headers(&url, b"{}", &auth, &ClientHeaders::default())
+            .await
             .unwrap_err();
         match err {
             Error::Auth(message) => {
@@ -618,6 +664,65 @@ mod tests {
             }
             other => panic!("expected Error::Auth, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn build_headers_signs_with_static_and_provider_credentials() {
+        let provider = provider();
+        let url = provider
+            .converse_url("anthropic.claude-3-haiku-20240307-v1:0", false)
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cases = [
+            (
+                AuthConfig::AwsSignatureV4 {
+                    access_key: "AKIDSTATIC".into(),
+                    secret_key: "static-secret".into(),
+                    session_token: Some("static-token".into()),
+                    region: "us-east-1".into(),
+                    service: "bedrock".into(),
+                },
+                "AKIDSTATIC",
+                "static-token",
+            ),
+            (
+                AuthConfig::AwsSignatureV4Provider {
+                    credentials_provider: SharedCredentialsProvider::new(
+                        CachedCredentialsProvider::new(CountingProvider {
+                            calls: calls.clone(),
+                            expires_in: Duration::from_secs(3600),
+                        }),
+                    ),
+                    region: "us-east-1".into(),
+                    service: "bedrock".into(),
+                },
+                "AKIDPROVIDER0",
+                "provider-token-0",
+            ),
+        ];
+
+        for (auth, access_key, session_token) in cases {
+            for _ in 0..2 {
+                let headers = provider
+                    .build_headers(&url, b"{}", &auth, &ClientHeaders::default())
+                    .await
+                    .expect("headers");
+                let authorization = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .expect("authorization header");
+                assert!(
+                    authorization.contains(&format!("Credential={access_key}/")),
+                    "{authorization}"
+                );
+                assert!(authorization.contains("x-amz-security-token"));
+                assert_eq!(
+                    headers.get("x-amz-security-token"),
+                    Some(&HeaderValue::from_static(session_token))
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
