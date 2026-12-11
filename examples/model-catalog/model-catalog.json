@@ -1,27 +1,251 @@
 {
+  "modelSwitching": {
+    "preserveSource": true,
+    "onUnsupportedMapping": "error",
+    "onLossyMapping": "error"
+  },
+  "profiles": {
+    "typesafe-decisions": {
+      "contracts": {
+        "canonicalRequestType": "lingua::universal::UniversalDecisionRequest",
+        "canonicalResponseType": "lingua::universal::UniversalDecisionResponse"
+      },
+      "usage": {
+        "nativeType": "lingua::providers::typesafe::generated::Usage",
+        "normalizedType": "lingua::universal::UniversalUsage"
+      },
+      "capabilities": ["attachment-input", "boolean-output", "choice-output", "score-output", "box-output"],
+      "ui": {
+        "input": [
+          {
+            "path": ["state"],
+            "component": {
+              "type": "json"
+            }
+          },
+          {
+            "path": ["questions"],
+            "component": {
+              "type": "questions",
+              "maxQuestions": 1
+            }
+          },
+          {
+            "path": ["assets"],
+            "component": {
+              "type": "attachments",
+              "attachmentKinds": ["image"]
+            }
+          }
+        ],
+        "params": []
+      }
+    },
+    "opus-5-5": {
+      "contracts": {
+        "canonicalRequestType": "lingua::universal::UniversalRequest",
+        "canonicalResponseType": "lingua::universal::UniversalResponse"
+      },
+      "usage": {
+        "nativeType": "lingua::providers::anthropic::generated::Usage",
+        "normalizedType": "lingua::universal::UniversalUsage"
+      },
+      "capabilities": ["attachment-input", "text-output", "tool-output"],
+      "reasoning": {
+        "thinking": {
+          "path": ["thinking", "type"],
+          "values": ["adaptive", "disabled"]
+        },
+        "effort": {
+          "path": ["output_config", "effort"],
+          "values": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "constraints": [
+          {
+            "when": {
+              "setting": "thinking",
+              "equals": "disabled"
+            },
+            "setting": "effort",
+            "allowedValues": ["low", "medium", "high"]
+          }
+        ]
+      },
+      "ui": {
+        "input": [
+          {
+            "path": ["system"],
+            "component": {
+              "type": "json"
+            }
+          },
+          {
+            "path": ["messages"],
+            "component": {
+              "type": "messages",
+              "roles": ["user", "assistant"],
+              "toolCalls": true,
+              "attachmentKinds": ["image"]
+            }
+          }
+        ],
+        "params": [
+          {
+            "path": ["max_tokens"],
+            "component": {
+              "type": "number",
+              "integer": true,
+              "min": 1,
+              "maxFrom": ["limits", "max_output_tokens"]
+            }
+          },
+          {
+            "path": ["tools"],
+            "component": {
+              "type": "json"
+            }
+          },
+          {
+            "setting": "thinking",
+            "component": {
+              "type": "select"
+            }
+          },
+          {
+            "setting": "effort",
+            "component": {
+              "type": "select"
+            }
+          }
+        ]
+      }
+    }
+  },
   "models": {
-    "example-decision-1": {
-      "lab": "example-lab",
-      "displayName": "Example Decision 1",
-      "description": "Illustrative entry only, not a real model. Null and empty sections are unspecified, not declarations of support or pricing.",
+    "jev-1.14.0": {
+      "lab": "typesafe",
+      "displayName": "Jev 1.14",
       "flavor": "decisions",
-      "canonicalRequestSchema": null,
-      "canonicalResponseSchema": null,
+      "profile": "typesafe-decisions",
       "providers": {
-        "example-provider": {
-          "modelId": "example-decision-1",
-          "inputSchema": null,
-          "outputSchema": null,
-          "capabilities": {},
-          "limits": {},
-          "pricing": null,
-          "availability": {},
-          "ui": {
-            "input": [],
-            "params": []
+        "typesafe": {
+          "modelId": "jev-1.14.0",
+          "format": "typesafe",
+          "adapter": "lingua::providers::typesafe::TypeSafeAdapter",
+          "availability": {
+            "status": "listed"
+          },
+          "pricing": {
+            "currency": "USD",
+            "standard": {
+              "input_cost_per_mil_tokens": 0.042,
+              "output_cost_per_mil_tokens": 0
+            }
           }
         }
       }
+    },
+    "jev-1.13.0": {
+      "lab": "typesafe",
+      "displayName": "Jev 1.13",
+      "flavor": "decisions",
+      "profile": "typesafe-decisions",
+      "providers": {
+        "typesafe": {
+          "modelId": "jev-1.13.0",
+          "format": "typesafe",
+          "adapter": "lingua::providers::typesafe::TypeSafeAdapter",
+          "availability": {
+            "status": "listed"
+          },
+          "pricing": {
+            "currency": "USD",
+            "standard": {
+              "input_cost_per_mil_tokens": 0.042,
+              "output_cost_per_mil_tokens": 0
+            }
+          }
+        }
+      }
+    },
+    "claude-opus-5-5": {
+      "lab": "anthropic",
+      "displayName": "Claude Opus 5.5",
+      "flavor": "chat",
+      "profile": "opus-5-5",
+      "providers": {
+        "anthropic": {
+          "modelId": "claude-opus-5-5",
+          "format": "anthropic",
+          "adapter": "lingua::providers::anthropic::AnthropicAdapter",
+          "availability": {
+            "status": "listed",
+            "deprecation_date": "2027-09-22"
+          },
+          "limits": {
+            "max_input_tokens": 1000000,
+            "max_output_tokens": 128000
+          },
+          "pricing": {
+            "currency": "USD",
+            "standard": {
+              "input_cost_per_mil_tokens": 4,
+              "output_cost_per_mil_tokens": 20,
+              "input_cache_read_cost_per_mil_tokens": 0.2,
+              "input_cache_write_cost_per_mil_tokens": 5,
+              "input_cache_write_5m_cost_per_mil_tokens": 5,
+              "input_cache_write_1h_cost_per_mil_tokens": 8
+            },
+            "batch": [
+              {
+                "input_cost_per_mil_tokens": 2,
+                "output_cost_per_mil_tokens": 10,
+                "input_cache_read_cost_per_mil_tokens": 0.1,
+                "input_cache_write_cost_per_mil_tokens": 2.5,
+                "input_cache_write_5m_cost_per_mil_tokens": 2.5,
+                "input_cache_write_1h_cost_per_mil_tokens": 4,
+                "inference_geo": "global"
+              },
+              {
+                "input_cost_per_mil_tokens": 2.2,
+                "output_cost_per_mil_tokens": 11,
+                "input_cache_read_cost_per_mil_tokens": 0.11,
+                "input_cache_write_cost_per_mil_tokens": 2.75,
+                "input_cache_write_5m_cost_per_mil_tokens": 2.75,
+                "input_cache_write_1h_cost_per_mil_tokens": 4.4,
+                "inference_geo": "us"
+              }
+            ]
+          }
+        },
+        "bedrock": {
+          "modelId": "global.anthropic.claude-opus-5-5",
+          "format": "anthropic",
+          "adapter": "lingua::providers::bedrock_anthropic::adapter::BedrockAnthropicAdapter",
+          "availability": {
+            "status": "listed"
+          },
+          "limits": {
+            "max_input_tokens": 1000000,
+            "max_output_tokens": 128000
+          },
+          "pricing": {
+            "currency": "USD",
+            "standard": {
+              "input_cost_per_mil_tokens": 4,
+              "output_cost_per_mil_tokens": 20,
+              "input_cache_read_cost_per_mil_tokens": 0.2,
+              "input_cache_write_cost_per_mil_tokens": 5
+            }
+          }
+        }
+      }
+    }
+  },
+  "aliases": {
+    "global.anthropic.claude-opus-5-5": {
+      "model": "claude-opus-5-5",
+      "provider": "bedrock"
     }
   }
 }
