@@ -6,6 +6,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
+use std::num::NonZeroU32;
 use std::vec::Vec;
 use ts_rs::TS;
 
@@ -59,7 +60,7 @@ pub struct RecordingSegment {
     #[ts(optional, type = "number")]
     pub duration_ms: Option<u64>,
     #[ts(optional)]
-    pub sample_rate_hz: Option<u32>,
+    pub sample_rate_hz: Option<NonZeroU32>,
     /// Set when ready.
     #[ts(optional)]
     pub attachment: Option<AttachmentReference>,

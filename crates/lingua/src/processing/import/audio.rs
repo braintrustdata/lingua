@@ -10,6 +10,7 @@ use crate::universal::trajectory::{
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VoiceContext {
@@ -196,7 +197,7 @@ fn recording(
             duration_ms: entry.duration_ms,
             sample_rate_hz: entry
                 .sample_rate_hz
-                .and_then(|v| u32::try_from(v.as_u64()?).ok()),
+                .and_then(|v| NonZeroU32::new(u32::try_from(v.as_u64()?).ok()?)),
             attachment,
             mime_type: entry.mime_type,
             channels,
@@ -285,13 +286,18 @@ mod tests {
             ("g", Some(json!(-1)), None),
             ("h", Some(json!(u64::from(u32::MAX) + 1)), None),
             ("i", Some(json!({"hz": 48000})), None),
+            ("j", Some(json!(0)), None),
         ];
         let input: Vec<_> = cases.iter().map(|(id, v, _)| (*id, v.clone())).collect();
         let segments = segments(&input);
         assert_eq!(segments.len(), cases.len());
         for ((id, _, expected), segment) in cases.iter().zip(&segments) {
             assert_eq!(segment.id, *id);
-            assert_eq!(segment.sample_rate_hz, *expected, "segment {id}");
+            assert_eq!(
+                segment.sample_rate_hz.map(NonZeroU32::get),
+                *expected,
+                "segment {id}"
+            );
             assert_eq!(segment.duration_ms, Some(1000), "segment {id}");
         }
     }
