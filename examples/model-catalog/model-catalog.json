@@ -1,0 +1,27 @@
+{
+  "models": {
+    "example-decision-1": {
+      "lab": "example-lab",
+      "displayName": "Example Decision 1",
+      "description": "Illustrative entry only, not a real model. Null and empty sections are unspecified, not declarations of support or pricing.",
+      "flavor": "decisions",
+      "canonicalRequestSchema": null,
+      "canonicalResponseSchema": null,
+      "providers": {
+        "example-provider": {
+          "modelId": "example-decision-1",
+          "inputSchema": null,
+          "outputSchema": null,
+          "capabilities": {},
+          "limits": {},
+          "pricing": null,
+          "availability": {},
+          "ui": {
+            "input": [],
+            "params": []
+          }
+        }
+      }
+    }
+  }
+}
