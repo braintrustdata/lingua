@@ -429,6 +429,7 @@ pub fn is_openai_compatible(kind: &str) -> bool {
             | "relace"
             | "meta"
             | "vercel_ai_gateway"
+            | "saladcloud"
     )
 }
 
@@ -492,6 +493,10 @@ pub fn openai_compatible_endpoint(kind: &str) -> Option<OpenAICompatibleEndpoint
         }),
         "meta" => Some(OpenAICompatibleEndpoint {
             url: "https://api.meta.ai/v1",
+            is_template: false,
+        }),
+        "saladcloud" => Some(OpenAICompatibleEndpoint {
+            url: "https://ai.salad.cloud/v1",
             is_template: false,
         }),
         "vercel_ai_gateway" => Some(OpenAICompatibleEndpoint {
