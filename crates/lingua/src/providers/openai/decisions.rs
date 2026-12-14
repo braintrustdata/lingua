@@ -114,6 +114,7 @@ impl TryFromLLM<decisions::DecisionRequest> for UniversalDecisionRequest {
         };
         Ok(Self {
             model: Some(request.model),
+            priority: None,
             input,
             questions,
             params,
@@ -1377,6 +1378,7 @@ mod tests {
 
         let assistant_with_id = UniversalDecisionRequest {
             model: Some("gpt-6-luna".into()),
+            priority: None,
             input: DecisionInput::Messages(vec![Message::Assistant {
                 content: AssistantContent::String("x".into()),
                 id: Some("msg_1".into()),

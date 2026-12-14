@@ -293,6 +293,8 @@ pub struct SystemOneRequest {
     pub assets: ::indexmap::IndexMap<::std::string::String, Asset>,
     ///Name or alias of the model to use. Available names are returned by GET /v1/models.
     pub model: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub priority: ::std::option::Option<crate::universal::DecisionPriority>,
     ///Questions to ask about the content, each with a name you choose. The response uses those names to identify the answers.
     pub questions: ::indexmap::IndexMap<::std::string::String, Question>,
     ///The content all questions in this request refer to.
