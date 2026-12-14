@@ -363,7 +363,10 @@ pub(crate) fn normalize_response_schema_for_strict_target(
             })?;
 
         if let Value::Object(map) = value {
-            if target_provider == ProviderFormat::Anthropic {
+            if matches!(
+                target_provider,
+                ProviderFormat::Anthropic | ProviderFormat::Converse
+            ) {
                 strip_anthropic_unsupported_schema_keywords(map, &node);
             }
 
@@ -682,7 +685,13 @@ fn to_converse(config: &ResponseFormatConfig) -> Result<Option<Value>, Transform
             "Bedrock Converse: json_schema response_format requires a schema".to_string(),
         )
     })?;
-    let schema = serde_json::to_string(&json_schema.schema)
+    let normalized = normalize_response_schema_for_strict_target(
+        &json_schema.schema,
+        ProviderFormat::Converse,
+        false,
+    )
+    .map_err(|e| TransformError::FromUniversalFailed(e.to_string()))?;
+    let schema = serde_json::to_string(&normalized)
         .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
 
     let format = BedrockOutputFormat {

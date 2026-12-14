@@ -25,7 +25,7 @@ use crate::providers::bedrock::try_parse_bedrock;
 use crate::serde_json::{self, Map, Value};
 use crate::universal::convert::TryFromLLM;
 use crate::universal::message::Message;
-use crate::universal::request::{ReasoningConfig, ToolChoiceConfig};
+use crate::universal::request::{ReasoningConfig, ToolChoiceConfig, ToolChoiceMode};
 use crate::universal::tools::{BuiltinToolProvider, UniversalTool, UniversalToolType};
 use crate::universal::{
     ServedServiceTier, TokenBudget, UniversalParams, UniversalReasoningDelta, UniversalRequest,
@@ -302,6 +302,26 @@ impl ProviderAdapter for BedrockAdapter {
             .and_then(|v| v.get("type"))
             .and_then(|t| t.as_str())
             .is_some_and(|t| t == "enabled");
+        // Forced toolChoice is incompatible with active thinking (same rule as the
+        // Anthropic adapter), so drop the enabled thinking config instead of sending
+        // a request Bedrock rejects.
+        let forced_tool_choice = req
+            .params
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.iter().any(|tool| tool.is_function()))
+            && matches!(
+                req.params
+                    .tool_choice
+                    .as_ref()
+                    .and_then(|choice| choice.mode),
+                Some(ToolChoiceMode::Required | ToolChoiceMode::Tool)
+            );
+        let (thinking_config, reasoning_enabled) = if forced_tool_choice && reasoning_enabled {
+            (None, false)
+        } else {
+            (thinking_config, reasoning_enabled)
+        };
         let strip_sampling_params = capabilities::model_needs_transforms(model_id);
         let temperature = if reasoning_enabled || strip_sampling_params {
             None
@@ -828,6 +848,7 @@ mod tests {
     struct ConverseRequestView {
         tool_config: Option<BedrockToolConfiguration>,
         output_config: Option<BedrockOutputConfig>,
+        additional_model_request_fields: Option<Map<String, Value>>,
     }
 
     fn chat_to_converse(payload: Value) -> ConverseRequestView {
@@ -935,6 +956,92 @@ mod tests {
             schema
         );
         assert!(converse.tool_config.is_none());
+    }
+
+    #[test]
+    fn test_chat_forced_tool_choice_drops_converse_thinking() {
+        let request = |tool_choice: Value| {
+            chat_to_converse(json!({
+                "model": PROFILE_ARN,
+                "messages": [{"role": "user", "content": "Weather in Paris?"}],
+                "reasoning_effort": "medium",
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "parameters": {"type": "object", "properties": {}}
+                    }
+                }],
+                "tool_choice": tool_choice
+            }))
+        };
+        let has_thinking = |converse: &ConverseRequestView| {
+            converse
+                .additional_model_request_fields
+                .as_ref()
+                .is_some_and(|fields| fields.contains_key("thinking"))
+        };
+
+        for forced in [
+            json!("required"),
+            json!({"type": "function", "function": {"name": "get_weather"}}),
+        ] {
+            let converse = request(forced.clone());
+            assert!(!has_thinking(&converse), "tool_choice {forced}");
+            assert!(
+                converse
+                    .tool_config
+                    .expect("toolConfig")
+                    .tool_choice
+                    .is_some(),
+                "tool_choice {forced}"
+            );
+        }
+
+        assert!(has_thinking(&request(json!("auto"))));
+    }
+
+    #[test]
+    fn test_chat_json_schema_is_normalized_for_converse() {
+        let converse = chat_to_converse(json!({
+            "model": PROFILE_ARN,
+            "messages": [{"role": "user", "content": "List scores."}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "scores",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "scores": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 3,
+                                "items": {"type": "integer", "minimum": 0, "maximum": 10}
+                            }
+                        },
+                        "required": ["scores"]
+                    }
+                }
+            }
+        }));
+
+        let text_format = converse
+            .output_config
+            .and_then(|config| config.text_format)
+            .expect("outputConfig.textFormat");
+        let BedrockOutputFormatStructure::JsonSchema(definition) = text_format.structure;
+        assert_eq!(
+            serde_json::from_str::<Value>(&definition.schema).unwrap(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "scores": {"type": "array", "items": {"type": "integer"}}
+                },
+                "required": ["scores"],
+                "additionalProperties": false
+            })
+        );
     }
 
     #[test]
