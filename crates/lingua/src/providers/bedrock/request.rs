@@ -339,18 +339,19 @@ pub struct BedrockToolInputSchema {
     pub json: serde_json::Value,
 }
 
-/// Tool choice strategy
+/// Tool choice strategy.
+///
+/// Converse models this as a union with exactly one member:
+/// `{"auto": {}}`, `{"any": {}}`, or `{"tool": {"name": "..."}}`.
+/// See <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolChoice.html>.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 // #[ts(export, export_to = "bindings/typescript/")]
-#[serde(tag = "type")]
+#[serde(rename_all = "lowercase")]
 pub enum BedrockToolChoice {
-    #[serde(rename = "auto")]
-    Auto,
+    Auto {},
 
-    #[serde(rename = "any")]
-    Any,
+    Any {},
 
-    #[serde(rename = "tool")]
     Tool { name: String },
 }
 

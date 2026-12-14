@@ -25,7 +25,7 @@ use crate::providers::bedrock::try_parse_bedrock;
 use crate::serde_json::{self, Map, Value};
 use crate::universal::convert::TryFromLLM;
 use crate::universal::message::Message;
-use crate::universal::request::ReasoningConfig;
+use crate::universal::request::{ReasoningConfig, ToolChoiceConfig};
 use crate::universal::tools::{BuiltinToolProvider, UniversalTool, UniversalToolType};
 use crate::universal::{
     ServedServiceTier, TokenBudget, UniversalParams, UniversalReasoningDelta, UniversalRequest,
@@ -180,6 +180,17 @@ impl ProviderAdapter for BedrockAdapter {
             .and_then(|v| serde_json::from_value::<Thinking>(v.clone()).ok())
             .map(|t| ReasoningConfig::from(&t));
 
+        let tool_choice = typed_params
+            .tool_config
+            .as_ref()
+            .and_then(|t| t.tool_choice.as_ref())
+            .map(|choice| {
+                let value = serde_json::to_value(choice)
+                    .map_err(|e| TransformError::ToUniversalFailed(e.to_string()))?;
+                ToolChoiceConfig::try_from((ProviderFormat::Converse, &value))
+            })
+            .transpose()?;
+
         let mut params = UniversalParams {
             temperature,
             top_p,
@@ -224,7 +235,7 @@ impl ProviderAdapter for BedrockAdapter {
                     Some(universal_tools)
                 }
             }),
-            tool_choice: None, // Tool choice is inside tool_config
+            tool_choice, // Parsed from tool_config.toolChoice above
             response_format: None,
             seed: None, // Bedrock doesn't support seed
             presence_penalty: None,
@@ -363,10 +374,20 @@ impl ProviderAdapter for BedrockAdapter {
                     .collect();
 
                 if !tool_specs.is_empty() {
-                    obj.insert(
-                        "toolConfig".into(),
-                        serde_json::json!({"tools": tool_specs}),
-                    );
+                    let mut tool_config = Map::new();
+                    tool_config.insert("tools".into(), Value::Array(tool_specs));
+                    // Converse puts toolChoice inside toolConfig. Propagate conversion
+                    // errors so a forced choice is never silently dropped.
+                    if let Some(tool_choice) = req
+                        .params
+                        .tool_choice
+                        .clone()
+                        .unwrap_or_default()
+                        .to_provider(ProviderFormat::Converse, None)?
+                    {
+                        tool_config.insert("toolChoice".into(), tool_choice);
+                    }
+                    obj.insert("toolConfig".into(), Value::Object(tool_config));
                 }
             }
         }
@@ -389,6 +410,28 @@ impl ProviderAdapter for BedrockAdapter {
                 // Don't overwrite canonical fields we already handled
                 if !obj.contains_key(k) {
                     obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+
+        // Structured output: Converse uses outputConfig.textFormat. Merge into any
+        // outputConfig carried in extras (e.g. effort) instead of replacing it.
+        if let Some(text_format) = req
+            .params
+            .try_response_format_for(ProviderFormat::Converse)?
+        {
+            let output_config = obj
+                .entry("outputConfig")
+                .or_insert_with(|| Value::Object(Map::new()));
+            match output_config {
+                Value::Object(fields) => {
+                    fields.insert("textFormat".into(), text_format);
+                }
+                _ => {
+                    return Err(TransformError::ValidationFailed {
+                        target: ProviderFormat::Converse,
+                        reason: "outputConfig must be an object".to_string(),
+                    });
                 }
             }
         }
@@ -775,6 +818,146 @@ mod tests {
     use super::*;
     use crate::serde_json::json;
     use crate::universal::UniversalReasoningSignature;
+
+    fn chat_to_converse(payload: Value) -> Value {
+        let bytes = crate::processing::transform::transform_request(
+            serde_json::to_vec(&payload).unwrap().into(),
+            ProviderFormat::Converse,
+            None,
+        )
+        .unwrap()
+        .into_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    const PROFILE_ARN: &str =
+        "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+
+    /// The forced `select_choice` request built by choice-based scorers must reach
+    /// Converse as toolConfig.toolChoice instead of being dropped.
+    #[test]
+    fn test_chat_forced_tool_choice_maps_to_converse_tool_choice() {
+        let converse = chat_to_converse(json!({
+            "model": PROFILE_ARN,
+            "messages": [{"role": "user", "content": "Choose A or E."}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "select_choice",
+                    "description": "Call this function to select a choice.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"choice": {"type": "string", "enum": ["A", "E"]}},
+                        "required": ["choice"]
+                    }
+                }
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "select_choice"}}
+        }));
+
+        assert_eq!(
+            converse["toolConfig"]["toolChoice"],
+            json!({"tool": {"name": "select_choice"}})
+        );
+        assert_eq!(
+            converse["toolConfig"]["tools"][0]["toolSpec"]["name"],
+            "select_choice"
+        );
+    }
+
+    #[test]
+    fn test_chat_tool_choice_modes_map_to_converse_union() {
+        let tools = json!([{
+            "type": "function",
+            "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}
+        }]);
+        for (chat, expected) in [
+            (json!("auto"), Some(json!({"auto": {}}))),
+            (json!("required"), Some(json!({"any": {}}))),
+            (json!("none"), None),
+        ] {
+            let converse = chat_to_converse(json!({
+                "model": "anthropic.claude-sonnet-5",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": tools,
+                "tool_choice": chat
+            }));
+            assert_eq!(
+                converse["toolConfig"].get("toolChoice").cloned(),
+                expected,
+                "tool_choice {chat}"
+            );
+        }
+    }
+
+    /// The JSON-schema request built for models that reject forced tools must reach
+    /// Converse as outputConfig.textFormat, with the schema encoded as a string.
+    #[test]
+    fn test_chat_json_schema_maps_to_converse_output_config() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "reasons": {"type": "string"},
+                "choice": {"type": "string", "enum": ["A", "E"]}
+            },
+            "required": ["reasons", "choice"],
+            "additionalProperties": false
+        });
+        let converse = chat_to_converse(json!({
+            "model": PROFILE_ARN,
+            "messages": [{"role": "user", "content": "Choose A or E."}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "select_choice", "strict": true, "schema": schema}
+            }
+        }));
+
+        let text_format = &converse["outputConfig"]["textFormat"];
+        assert_eq!(text_format["type"], "json_schema");
+        let definition = &text_format["structure"]["jsonSchema"];
+        assert_eq!(definition["name"], "select_choice");
+        let encoded = definition["schema"]
+            .as_str()
+            .expect("schema must be a string");
+        assert_eq!(serde_json::from_str::<Value>(encoded).unwrap(), schema);
+        assert!(converse.get("toolConfig").is_none());
+    }
+
+    #[test]
+    fn test_chat_json_object_leaves_converse_output_config_unset() {
+        let converse = chat_to_converse(json!({
+            "model": "anthropic.claude-sonnet-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "response_format": {"type": "json_object"}
+        }));
+        assert!(converse.get("outputConfig").is_none());
+    }
+
+    #[test]
+    fn test_bedrock_tool_choice_union_roundtrip() {
+        let adapter = BedrockAdapter;
+        for choice in [
+            json!({"auto": {}}),
+            json!({"any": {}}),
+            json!({"tool": {"name": "get_weather"}}),
+        ] {
+            let payload = json!({
+                "modelId": "anthropic.claude-sonnet-5",
+                "messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                "toolConfig": {
+                    "tools": [{"toolSpec": {
+                        "name": "get_weather",
+                        "inputSchema": {"json": {"type": "object", "properties": {}}}
+                    }}],
+                    "toolChoice": choice
+                }
+            });
+            let universal = adapter.request_to_universal(payload).unwrap();
+            assert!(universal.params.tool_choice.is_some(), "parsed {choice}");
+            let rebuilt = adapter.request_from_universal(&universal).unwrap();
+            assert_eq!(rebuilt["toolConfig"]["toolChoice"], choice);
+        }
+    }
 
     #[test]
     fn test_bedrock_detect_request() {

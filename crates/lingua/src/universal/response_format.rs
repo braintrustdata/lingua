@@ -91,6 +91,7 @@ impl ResponseFormatConfig {
                 })?))
             }
             ProviderFormat::Google => to_google(self),
+            ProviderFormat::Converse => to_converse(self),
             _ => Ok(None),
         }
     }
@@ -654,6 +655,40 @@ fn to_google(config: &ResponseFormatConfig) -> Result<Option<Value>, TransformEr
     let value = serde_json::to_value(generation_config)
         .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
     Ok(Some(value))
+}
+
+/// Convert ResponseFormatConfig to a Bedrock Converse `outputConfig.textFormat` value.
+///
+/// Output format (schema is a JSON-encoded string, per the Converse API):
+/// `{ type: "json_schema", structure: { jsonSchema: { name, description?, schema } } }`
+///
+/// Converse has no unstructured JSON mode, so `text` and `json_object` return
+/// `Ok(None)` and leave `outputConfig` unset.
+/// See <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_OutputFormat.html>.
+fn to_converse(config: &ResponseFormatConfig) -> Result<Option<Value>, TransformError> {
+    if config.format_type != Some(ResponseFormatType::JsonSchema) {
+        return Ok(None);
+    }
+
+    let json_schema = config.json_schema.as_ref().ok_or_else(|| {
+        TransformError::FromUniversalFailed(
+            "Bedrock Converse: json_schema response_format requires a schema".to_string(),
+        )
+    })?;
+    let schema = serde_json::to_string(&json_schema.schema)
+        .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
+
+    let mut definition = Map::new();
+    definition.insert("name".into(), Value::String(json_schema.name.clone()));
+    if let Some(description) = &json_schema.description {
+        definition.insert("description".into(), Value::String(description.clone()));
+    }
+    definition.insert("schema".into(), Value::String(schema));
+
+    Ok(Some(json!({
+        "type": "json_schema",
+        "structure": { "jsonSchema": Value::Object(definition) }
+    })))
 }
 
 #[cfg(test)]

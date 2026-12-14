@@ -6,6 +6,7 @@ tool choice configurations:
 - OpenAI Chat: `"auto"` | `"none"` | `"required"` | `{ type: "function", function: { name } }`
 - OpenAI Responses: `"auto"` | `{ type: "function", name }`
 - Anthropic: `{ type: "auto" | "any" | "none" | "tool", name?, disable_parallel_tool_use? }`
+- Bedrock Converse: `{ auto: {} }` | `{ any: {} }` | `{ tool: { name } }` (no "none" member)
 
 ## Design
 
@@ -31,6 +32,8 @@ use std::convert::TryFrom;
 use crate::capabilities::ProviderFormat;
 use crate::processing::transform::TransformError;
 use crate::providers::anthropic::generated::ToolChoice;
+#[cfg(feature = "bedrock")]
+use crate::providers::bedrock::request::BedrockToolChoice;
 use crate::serde_json::{self, Value, json};
 use crate::universal::request::{ToolChoiceConfig, ToolChoiceMode};
 
@@ -47,6 +50,10 @@ impl<'a> TryFrom<(ProviderFormat, &'a Value)> for ToolChoiceConfig {
             ProviderFormat::Responses => from_openai_responses(value),
             ProviderFormat::Anthropic => serde_json::from_value::<ToolChoice>(value.clone())
                 .map(|tc| ToolChoiceConfig::from(&tc))
+                .map_err(|e| TransformError::ToUniversalFailed(e.to_string())),
+            #[cfg(feature = "bedrock")]
+            ProviderFormat::Converse => serde_json::from_value::<BedrockToolChoice>(value.clone())
+                .map(|tc| from_converse(&tc))
                 .map_err(|e| TransformError::ToUniversalFailed(e.to_string())),
             _ => Ok(Self::default()),
         }
@@ -77,6 +84,8 @@ impl ToolChoiceConfig {
             ProviderFormat::ChatCompletions => Ok(to_openai_chat(self)),
             ProviderFormat::Responses => Ok(to_openai_responses(self)),
             ProviderFormat::Anthropic => Ok(to_anthropic(self, parallel_tool_calls)),
+            #[cfg(feature = "bedrock")]
+            ProviderFormat::Converse => to_converse(self),
             _ => Ok(None),
         }
     }
@@ -248,6 +257,57 @@ fn to_anthropic(config: &ToolChoiceConfig, parallel_tool_calls: Option<bool>) ->
     };
 
     serde_json::to_value(&tool_choice).ok()
+}
+
+/// Parse a Bedrock Converse `toolConfig.toolChoice` union into ToolChoiceConfig.
+#[cfg(feature = "bedrock")]
+fn from_converse(value: &BedrockToolChoice) -> ToolChoiceConfig {
+    match value {
+        BedrockToolChoice::Auto {} => ToolChoiceConfig {
+            mode: Some(ToolChoiceMode::Auto),
+            tool_name: None,
+        },
+        BedrockToolChoice::Any {} => ToolChoiceConfig {
+            mode: Some(ToolChoiceMode::Required),
+            tool_name: None,
+        },
+        BedrockToolChoice::Tool { name } => ToolChoiceConfig {
+            mode: Some(ToolChoiceMode::Tool),
+            tool_name: Some(name.clone()),
+        },
+    }
+}
+
+/// Convert ToolChoiceConfig to a Bedrock Converse `toolConfig.toolChoice` value.
+///
+/// Output format:
+/// - `{ "auto": {} }`, `{ "any": {} }`, `{ "tool": { "name": "..." } }`
+///
+/// Converse has no "none" member. `None` mode returns `Ok(None)`, which leaves
+/// `toolChoice` unset; callers that need to forbid tool use must omit tools.
+#[cfg(feature = "bedrock")]
+fn to_converse(config: &ToolChoiceConfig) -> Result<Option<Value>, TransformError> {
+    let Some(mode) = config.mode else {
+        return Ok(None);
+    };
+
+    let choice = match mode {
+        ToolChoiceMode::None => return Ok(None),
+        ToolChoiceMode::Auto => BedrockToolChoice::Auto {},
+        ToolChoiceMode::Required => BedrockToolChoice::Any {},
+        ToolChoiceMode::Tool => {
+            let name = config.tool_name.clone().ok_or_else(|| {
+                TransformError::FromUniversalFailed(
+                    "Bedrock Converse: tool_choice of type tool requires a tool name".to_string(),
+                )
+            })?;
+            BedrockToolChoice::Tool { name }
+        }
+    };
+
+    serde_json::to_value(&choice)
+        .map(Some)
+        .map_err(|e| TransformError::SerializationFailed(e.to_string()))
 }
 
 #[cfg(test)]
