@@ -816,10 +816,21 @@ impl ProviderAdapter for BedrockAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::bedrock::request::{
+        BedrockOutputConfig, BedrockOutputFormatStructure, BedrockOutputFormatType,
+        BedrockToolChoice, BedrockToolConfiguration,
+    };
     use crate::serde_json::json;
     use crate::universal::UniversalReasoningSignature;
 
-    fn chat_to_converse(payload: Value) -> Value {
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ConverseRequestView {
+        tool_config: Option<BedrockToolConfiguration>,
+        output_config: Option<BedrockOutputConfig>,
+    }
+
+    fn chat_to_converse(payload: Value) -> ConverseRequestView {
         let bytes = crate::processing::transform::transform_request(
             serde_json::to_vec(&payload).unwrap().into(),
             ProviderFormat::Converse,
@@ -855,14 +866,14 @@ mod tests {
             "tool_choice": {"type": "function", "function": {"name": "select_choice"}}
         }));
 
+        let tool_config = converse.tool_config.expect("toolConfig");
         assert_eq!(
-            converse["toolConfig"]["toolChoice"],
-            json!({"tool": {"name": "select_choice"}})
+            tool_config.tool_choice,
+            Some(BedrockToolChoice::Tool {
+                name: "select_choice".to_string()
+            })
         );
-        assert_eq!(
-            converse["toolConfig"]["tools"][0]["toolSpec"]["name"],
-            "select_choice"
-        );
+        assert_eq!(tool_config.tools[0].tool_spec.name, "select_choice");
     }
 
     #[test]
@@ -872,8 +883,8 @@ mod tests {
             "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}
         }]);
         for (chat, expected) in [
-            (json!("auto"), Some(json!({"auto": {}}))),
-            (json!("required"), Some(json!({"any": {}}))),
+            (json!("auto"), Some(BedrockToolChoice::Auto {})),
+            (json!("required"), Some(BedrockToolChoice::Any {})),
             (json!("none"), None),
         ] {
             let converse = chat_to_converse(json!({
@@ -883,7 +894,7 @@ mod tests {
                 "tool_choice": chat
             }));
             assert_eq!(
-                converse["toolConfig"].get("toolChoice").cloned(),
+                converse.tool_config.expect("toolConfig").tool_choice,
                 expected,
                 "tool_choice {chat}"
             );
@@ -912,15 +923,18 @@ mod tests {
             }
         }));
 
-        let text_format = &converse["outputConfig"]["textFormat"];
-        assert_eq!(text_format["type"], "json_schema");
-        let definition = &text_format["structure"]["jsonSchema"];
-        assert_eq!(definition["name"], "select_choice");
-        let encoded = definition["schema"]
-            .as_str()
-            .expect("schema must be a string");
-        assert_eq!(serde_json::from_str::<Value>(encoded).unwrap(), schema);
-        assert!(converse.get("toolConfig").is_none());
+        let text_format = converse
+            .output_config
+            .and_then(|config| config.text_format)
+            .expect("outputConfig.textFormat");
+        assert_eq!(text_format.format_type, BedrockOutputFormatType::JsonSchema);
+        let BedrockOutputFormatStructure::JsonSchema(definition) = text_format.structure;
+        assert_eq!(definition.name.as_deref(), Some("select_choice"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&definition.schema).unwrap(),
+            schema
+        );
+        assert!(converse.tool_config.is_none());
     }
 
     #[test]
@@ -930,7 +944,7 @@ mod tests {
             "messages": [{"role": "user", "content": "hi"}],
             "response_format": {"type": "json_object"}
         }));
-        assert!(converse.get("outputConfig").is_none());
+        assert!(converse.output_config.is_none());
     }
 
     #[test]

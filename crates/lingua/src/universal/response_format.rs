@@ -91,6 +91,7 @@ impl ResponseFormatConfig {
                 })?))
             }
             ProviderFormat::Google => to_google(self),
+            #[cfg(feature = "bedrock")]
             ProviderFormat::Converse => to_converse(self),
             _ => Ok(None),
         }
@@ -665,7 +666,13 @@ fn to_google(config: &ResponseFormatConfig) -> Result<Option<Value>, TransformEr
 /// Converse has no unstructured JSON mode, so `text` and `json_object` return
 /// `Ok(None)` and leave `outputConfig` unset.
 /// See <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_OutputFormat.html>.
+#[cfg(feature = "bedrock")]
 fn to_converse(config: &ResponseFormatConfig) -> Result<Option<Value>, TransformError> {
+    use crate::providers::bedrock::request::{
+        BedrockJsonSchemaDefinition, BedrockOutputFormat, BedrockOutputFormatStructure,
+        BedrockOutputFormatType,
+    };
+
     if config.format_type != Some(ResponseFormatType::JsonSchema) {
         return Ok(None);
     }
@@ -678,17 +685,18 @@ fn to_converse(config: &ResponseFormatConfig) -> Result<Option<Value>, Transform
     let schema = serde_json::to_string(&json_schema.schema)
         .map_err(|e| TransformError::SerializationFailed(e.to_string()))?;
 
-    let mut definition = Map::new();
-    definition.insert("name".into(), Value::String(json_schema.name.clone()));
-    if let Some(description) = &json_schema.description {
-        definition.insert("description".into(), Value::String(description.clone()));
-    }
-    definition.insert("schema".into(), Value::String(schema));
+    let format = BedrockOutputFormat {
+        format_type: BedrockOutputFormatType::JsonSchema,
+        structure: BedrockOutputFormatStructure::JsonSchema(BedrockJsonSchemaDefinition {
+            name: Some(json_schema.name.clone()),
+            description: json_schema.description.clone(),
+            schema,
+        }),
+    };
 
-    Ok(Some(json!({
-        "type": "json_schema",
-        "structure": { "jsonSchema": Value::Object(definition) }
-    })))
+    serde_json::to_value(&format)
+        .map(Some)
+        .map_err(|e| TransformError::SerializationFailed(e.to_string()))
 }
 
 #[cfg(test)]

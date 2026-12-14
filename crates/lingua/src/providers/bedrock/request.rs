@@ -355,6 +355,62 @@ pub enum BedrockToolChoice {
     Tool { name: String },
 }
 
+/// Output configuration (`outputConfig`).
+///
+/// See <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_OutputConfig.html>.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+// #[ts(export, export_to = "bindings/typescript/")]
+pub struct BedrockOutputConfig {
+    /// Structured output parameters for the model's text response
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_format: Option<BedrockOutputFormat>,
+}
+
+/// Structured output format (`outputConfig.textFormat`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+// #[ts(export, export_to = "bindings/typescript/")]
+pub struct BedrockOutputFormat {
+    /// Format type
+    #[serde(rename = "type")]
+    pub format_type: BedrockOutputFormatType,
+
+    /// The structure the model's output must adhere to
+    pub structure: BedrockOutputFormatStructure,
+}
+
+/// Structured output format type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+// #[ts(export, export_to = "bindings/typescript/")]
+pub enum BedrockOutputFormatType {
+    #[serde(rename = "json_schema")]
+    JsonSchema,
+}
+
+/// Structured output structure. Converse models this as a union.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+// #[ts(export, export_to = "bindings/typescript/")]
+pub enum BedrockOutputFormatStructure {
+    JsonSchema(BedrockJsonSchemaDefinition),
+}
+
+/// JSON schema definition for structured output
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+// #[ts(export, export_to = "bindings/typescript/")]
+pub struct BedrockJsonSchemaDefinition {
+    /// Schema name
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    /// Schema description
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    /// The JSON schema, encoded as a JSON string
+    pub schema: String,
+}
+
 /// Guardrail configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
