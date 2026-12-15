@@ -1401,6 +1401,31 @@ fn try_from_responses_items_candidate<V: ImportValue>(candidate: &V) -> Option<V
 pub(crate) fn try_parse_responses_items_for_import<V: ImportValue>(
     data: &V,
 ) -> Option<Vec<Message>> {
+    #[derive(Deserialize)]
+    struct OutputHeader {
+        #[serde(rename = "type")]
+        kind: openai::InputItemType,
+        namespace: Option<String>,
+    }
+
+    if data.array().is_some_and(|mut items| {
+        items.any(|item| {
+            if item.kind() != InputKind::Object {
+                return false;
+            }
+            let Some(header) = item.parse::<OutputHeader>() else {
+                return false;
+            };
+            matches!(
+                header.kind,
+                openai::InputItemType::FunctionCallOutput
+                    | openai::InputItemType::CustomToolCallOutput
+            ) && reject_function_call_output_namespace(header.namespace.as_deref()).is_err()
+        })
+    }) {
+        return None;
+    }
+
     if let Some(messages) = try_from_responses_items_candidate(data) {
         return Some(messages);
     }

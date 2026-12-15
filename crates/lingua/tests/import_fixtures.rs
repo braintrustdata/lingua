@@ -144,6 +144,38 @@ fn borrowed_message_only_import_discards_opaque_values_without_copying() {
 }
 
 #[test]
+fn namespaced_tool_output_keeps_adjacent_messages_and_opaque_position() {
+    for kind in ["function_call_output", "custom_tool_call_output"] {
+        let result = serde_json::json!({
+            "type": kind, "call_id": "c", "namespace": "archive", "output": "done"
+        });
+        let span = Span {
+            input: Some(serde_json::json!([
+                {"role": "user", "content": "List files"},
+                result,
+                {"role": "assistant", "content": "Done"}
+            ])),
+            output: None,
+            other: Default::default(),
+        };
+        let parsed = import_span_with_options(
+            span,
+            ImportOptions {
+                preserve_unsupported: true,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            parsed.input.as_slice(),
+            [Message::User { .. }, Message::Assistant { .. }]
+        ));
+        assert!(
+            matches!(parsed.opaque_input.as_slice(), [OpaqueItem { index: Some(1), value, .. }] if value == &result)
+        );
+    }
+}
+
+#[test]
 fn unreadable_string_input_preserves_output() {
     let output = serde_json::json!("answer");
     let messages = import_messages_from_values(&UnreadableString, &output, None);

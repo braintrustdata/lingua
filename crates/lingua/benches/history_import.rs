@@ -57,6 +57,28 @@ fn history_import(c: &mut Criterion) {
     group.finish();
 }
 
+fn responses_history(c: &mut Criterion) {
+    let mut group = c.benchmark_group("responses_history");
+    for (name, namespace) in [("supported", None), ("mixed", Some("archive"))] {
+        let mut items = vec![json!({"role": "user", "content": "List the files"})];
+        for i in 0..32 {
+            items.push(json!({
+                "type": "function_call_output",
+                "call_id": format!("call_{i}"),
+                "output": [{"type": "input_text", "text": "x".repeat(8192)}],
+                "namespace": if i == 8 { namespace } else { None },
+            }));
+        }
+        let input = Value::Array(items);
+        let messages = import_messages_from_values(&input, &Value::Null, None);
+        assert_eq!(messages.len(), 33 - usize::from(namespace.is_some()));
+        group.bench_function(name, |b| {
+            b.iter(|| import_messages_from_values(black_box(&input), &Value::Null, None));
+        });
+    }
+    group.finish();
+}
+
 fn provider_content<T: DeserializeOwned>(c: &mut Criterion, name: &str, structured: Value) {
     let mut group = c.benchmark_group(name);
     for (shape, value) in [
@@ -92,5 +114,10 @@ fn provider_content_shapes(c: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, history_import, provider_content_shapes);
+criterion_group!(
+    benches,
+    history_import,
+    responses_history,
+    provider_content_shapes
+);
 criterion_main!(benches);
