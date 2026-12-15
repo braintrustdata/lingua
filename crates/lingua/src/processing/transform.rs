@@ -3506,4 +3506,167 @@ mod tests {
         );
         assert!(output.get("guardrailConfig").is_some());
     }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_openai_chat_request_with_max_tokens_and_tool_choice_is_not_misdetected_as_anthropic() {
+        for tool_choice in [
+            json!("auto"),
+            json!("none"),
+            json!("required"),
+            json!({"type": "function", "function": {"name": "get_weather"}}),
+        ] {
+            let payload = json!({
+                "model": "gpt-4o",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "tool_choice": tool_choice
+            });
+
+            let passthrough =
+                transform_request(to_bytes(&payload), ProviderFormat::ChatCompletions, None)
+                    .expect("OpenAI Chat Completions request should pass through");
+            assert!(
+                passthrough.is_passthrough(),
+                "expected passthrough for tool_choice={tool_choice}"
+            );
+
+            let to_anthropic =
+                transform_request(to_bytes(&payload), ProviderFormat::Anthropic, None)
+                    .expect("OpenAI Chat Completions request should translate to Anthropic");
+            assert_eq!(
+                to_anthropic.source_format(),
+                Some(ProviderFormat::ChatCompletions),
+                "expected ChatCompletions source format for tool_choice={tool_choice}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_openai_chat_request_with_max_tokens_and_openai_service_tier_is_not_misdetected() {
+        for tier in ["default", "flex", "priority", "scale"] {
+            let payload = json!({
+                "model": "gpt-4o",
+                "max_tokens": 1024,
+                "service_tier": tier,
+                "messages": [{"role": "user", "content": "Hello"}]
+            });
+
+            let passthrough =
+                transform_request(to_bytes(&payload), ProviderFormat::ChatCompletions, None)
+                    .expect(
+                        "OpenAI Chat Completions request with service_tier should pass through",
+                    );
+            assert!(
+                passthrough.is_passthrough(),
+                "expected passthrough for service_tier={tier}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_openai_chat_request_with_max_tokens_and_reasoning_budget_translates_to_anthropic() {
+        let payload = json!({
+            "model": "claude-sonnet-4-5-20250929",
+            "max_tokens": 4096,
+            "reasoning_budget": 2048,
+            "messages": [{"role": "user", "content": "Think carefully"}]
+        });
+
+        let transformed = transform_request(to_bytes(&payload), ProviderFormat::Anthropic, None)
+            .expect("OpenAI Chat Completions request with reasoning_budget should translate");
+        assert!(
+            !transformed.is_passthrough(),
+            "reasoning_budget must be translated to Anthropic thinking, not passed through raw"
+        );
+        assert_eq!(
+            transformed.source_format(),
+            Some(ProviderFormat::ChatCompletions)
+        );
+
+        let output: Value = crate::serde_json::from_slice(transformed.as_bytes()).unwrap();
+        assert!(output.get("reasoning_budget").is_none());
+        assert_eq!(
+            output.get("thinking"),
+            Some(&json!({"type": "enabled", "budget_tokens": 2048}))
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "openai", feature = "anthropic"))]
+    fn test_openai_chat_request_with_max_tokens_and_openai_only_fields_translates_to_anthropic() {
+        let with_safety_id = json!({
+            "model": "claude-sonnet-4-5-20250929",
+            "max_tokens": 1024,
+            "safety_identifier": "user_42",
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        let transformed =
+            transform_request(to_bytes(&with_safety_id), ProviderFormat::Anthropic, None).unwrap();
+        assert!(!transformed.is_passthrough());
+        assert_eq!(
+            transformed.source_format(),
+            Some(ProviderFormat::ChatCompletions)
+        );
+        let output: Value = crate::serde_json::from_slice(transformed.as_bytes()).unwrap();
+        assert!(output.get("safety_identifier").is_none());
+        assert_eq!(output.get("metadata"), Some(&json!({"user_id": "user_42"})));
+
+        let with_null_content = json!({
+            "model": "gpt-4o",
+            "max_tokens": 1024,
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": null}
+            ]
+        });
+        let passthrough = transform_request(
+            to_bytes(&with_null_content),
+            ProviderFormat::ChatCompletions,
+            None,
+        )
+        .expect("OpenAI assistant message with null content should pass through");
+        assert!(passthrough.is_passthrough());
+
+        let with_custom_tool = json!({
+            "model": "gpt-4o",
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "Run script"}],
+            "tools": [{
+                "type": "custom",
+                "custom": {
+                    "name": "code_exec",
+                    "description": "Execute code"
+                }
+            }]
+        });
+        let custom_passthrough = transform_request(
+            to_bytes(&with_custom_tool),
+            ProviderFormat::ChatCompletions,
+            None,
+        )
+        .expect("OpenAI request with custom tool should pass through");
+        assert!(custom_passthrough.is_passthrough());
+
+        let non_assistant_null_content = json!({
+            "model": "claude-sonnet-4-5-20250929",
+            "max_tokens": 1024,
+            "messages": [
+                {"role": "user", "content": null}
+            ]
+        });
+        assert!(
+            matches!(
+                transform_request(
+                    to_bytes(&non_assistant_null_content),
+                    ProviderFormat::Anthropic,
+                    None,
+                ),
+                Err(TransformError::ToUniversalFailed(_))
+            ),
+            "non-assistant message with null content should stay routed to Anthropic"
+        );
+    }
 }
