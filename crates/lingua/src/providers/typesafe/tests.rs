@@ -948,3 +948,46 @@ fn rejects_native_json_transcripts_without_promoting_roles() {
         .unwrap();
     assert_eq!(serde_json::to_value(request.input).unwrap(), json!(text));
 }
+
+// An older backend or a corrupt source interval must not look like a valid abstention.
+#[test]
+fn extended_predicates_require_exact_passages() {
+    use super::evidence::{DecisionEvidence, DecisionMode, QuestionOptions};
+
+    let request = convert_text(json!({
+        "model": "test-model",
+        "input": "🧪 fail",
+        "questions": [{"type":"predicate", "instructions":"Did the test fail?"}]
+    }))
+    .unwrap();
+    let options = [QuestionOptions {
+        mode: DecisionMode::Extended,
+    }];
+    let reply =
+        br#"{"model":"test-model","answers":[{"name":null,"type":"predicate","probability":0.9}]}"#;
+    for answer in [
+        json!({}),
+        json!({"evidence": null}),
+        json!({"evidence": [{"start": 2, "end": 6, "quote": "pass"}]}),
+        json!({"evidence": [{"start": 3, "end": 7, "quote": "fail"}]}),
+        json!({"evidence": [{"start": 2, "end": 7, "quote": "fail"}]}),
+        json!({"evidence": [{"start": 2, "end": 2, "quote": ""}]}),
+    ] {
+        let (_, evidence) = DecisionEvidence::prepare(request.as_bytes(), &options, None).unwrap();
+        let raw = serde_json::to_vec(&json!({"answers":{"0":answer}})).unwrap();
+        assert!(evidence.attach(&raw, reply).is_err(), "{answer}");
+    }
+    let (payload, evidence) =
+        DecisionEvidence::prepare(request.as_bytes(), &options, Some(0.6)).unwrap();
+    let payload: Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(payload["questions"]["0"]["mode"], "extended");
+    assert_eq!(payload["evidence_threshold"], 0.6);
+    let passages = json!([
+        {"start": 2, "end": 6, "quote": "fail"},
+        {"start": 0, "end": 1, "quote": "🧪"}
+    ]);
+    let raw = serde_json::to_vec(&json!({"answers":{"0":{"evidence":passages}}})).unwrap();
+    let response = evidence.attach(&raw, reply).unwrap();
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["answers"][0]["evidence"], passages);
+}

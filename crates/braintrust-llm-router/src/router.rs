@@ -28,6 +28,7 @@ use crate::streaming::{
     RawStreamChunkCapture, ResponseStream, ServedInfoCapture, transform_provider_stream,
 };
 use lingua::ProviderFormat;
+use lingua::providers::typesafe::evidence::{DecisionEvidence, QuestionOptions};
 use lingua::serde_json::Value;
 use lingua::universal::ServedInfo;
 use lingua::universal::decision::{DecisionParams, TypeSafeDecisionOptions};
@@ -319,6 +320,21 @@ pub struct PreparedDecisionRequest {
 }
 
 impl PreparedDecisionRequest {
+    pub fn with_evidence(
+        mut self,
+        questions: &[QuestionOptions],
+        threshold: Option<f64>,
+    ) -> Result<(Self, DecisionEvidence)> {
+        if self.format != ProviderFormat::TypeSafe {
+            return Err(Error::InvalidRequest(
+                "extended mode requires System One".into(),
+            ));
+        }
+        let (payload, evidence) = DecisionEvidence::prepare(&self.payload, questions, threshold)?;
+        self.payload = payload;
+        Ok((self, evidence))
+    }
+
     pub fn with_params(mut self, params: DecisionParams) -> Self {
         if self.format == ProviderFormat::TypeSafe {
             self.typesafe_params = params.extras.typesafe;
