@@ -9,6 +9,22 @@ pub mod azure;
 pub mod databricks;
 pub mod google;
 
+#[derive(Debug, thiserror::Error)]
+#[error("invalid provider credentials")]
+pub struct InvalidCredentials;
+
+fn token_error(provider: &str, status: reqwest::StatusCode, code: Option<&str>) -> anyhow::Error {
+    let Some(reason @ ("invalid_client" | "invalid_grant")) = code else {
+        return anyhow::anyhow!("{provider} token request failed ({status})");
+    };
+    let error = anyhow::anyhow!("{provider} token request failed ({status}, {reason})");
+    if matches!(status.as_u16(), 400 | 401) {
+        error.context(InvalidCredentials)
+    } else {
+        error
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthType {

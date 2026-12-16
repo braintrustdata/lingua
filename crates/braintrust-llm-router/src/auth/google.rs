@@ -156,7 +156,6 @@ struct GoogleTokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,
     error: Option<String>,
-    error_description: Option<String>,
 }
 
 async fn request_token(
@@ -183,7 +182,8 @@ async fn request_token(
     install_aws_lc_provider()?;
     let header = Header::new(Algorithm::RS256);
     let encoding_key = EncodingKey::from_rsa_pem(config.key.private_key.as_bytes())
-        .context("failed to parse Google service account private key")?;
+        .context("failed to parse Google service account private key")
+        .context(super::InvalidCredentials)?;
     let assertion = encode(&header, &claims, &encoding_key)
         .context("failed to encode Google service account JWT")?;
 
@@ -204,6 +204,7 @@ async fn request_token(
         auth.host = _token_host.as_deref().unwrap_or(""),
     ))
     .await
+    .map_err(reqwest::Error::without_url)
     .context("failed to send Google OAuth token request")?;
     #[cfg(not(feature = "tracing"))]
     let response = client
@@ -214,13 +215,14 @@ async fn request_token(
         ])
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("failed to send Google OAuth token request")?;
 
     let status = response.status();
     let body = response
         .json::<GoogleTokenResponse>()
         .await
-        .context("failed to parse Google OAuth token response")?;
+        .map_err(|_| anyhow::anyhow!("failed to parse Google OAuth token response ({status})"))?;
 
     if let (Some(token), Some(expires_in)) = (body.access_token, body.expires_in) {
         let expires_at = Instant::now() + Duration::from_secs(expires_in);
@@ -229,11 +231,11 @@ async fn request_token(
             expires_at,
         })
     } else {
-        let message = body
-            .error_description
-            .or(body.error)
-            .unwrap_or_else(|| status.to_string());
-        Err(anyhow!("Google OAuth error: {message}"))
+        Err(super::token_error(
+            "Google OAuth",
+            status,
+            body.error.as_deref(),
+        ))
     }
 }
 
@@ -291,6 +293,46 @@ IJYJTyxcilgqdOZbKEiKC6B+qqzZPdqor7Na/b1qzusI0VL1F1CpSMj6CTkvc4zy
 bo67BGpN9vVe3fxmL9nYBiJwBJvL1pkRTePYjbvj4eksgWW+KRIu6HF/RaXQazbH
 nQIDAQAB
 -----END PUBLIC KEY-----"#;
+
+    #[tokio::test]
+    async fn classifies_token_rejections_by_status_and_code() {
+        for (status, code, rejected) in [
+            (400, "invalid_grant", true),
+            (401, "invalid_client", true),
+            (400, "private-code", false),
+            (429, "invalid_client", false),
+            (503, "invalid_grant", false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "error": code,
+                    "error_description": "Invalid JWT Signature.",
+                })))
+                .mount(&server)
+                .await;
+            let config = GoogleServiceAccountConfig {
+                key: ServiceAccountKey {
+                    client_email: "test@example.com".into(),
+                    private_key: TEST_RSA_PRIVATE_KEY_PEM.into(),
+                    token_uri: server.uri(),
+                },
+                scopes: vec![DEFAULT_SCOPE.to_string()],
+            };
+            let error = GoogleTokenManager::new()
+                .get_token(&Client::new(), &config)
+                .await
+                .unwrap_err();
+            assert_eq!(error.is::<crate::InvalidCredentials>(), rejected);
+            let diagnostic = format!("{error:?}");
+            assert!(diagnostic.contains(&status.to_string()));
+            assert!(!diagnostic.contains("Invalid JWT Signature."));
+            assert!(!diagnostic.contains("private-code"));
+            if rejected {
+                assert!(diagnostic.contains(code));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn refreshes_stale_token() {

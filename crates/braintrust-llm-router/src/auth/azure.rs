@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use dashmap::DashMap;
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -127,7 +127,6 @@ struct AzureTokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,
     error: Option<String>,
-    error_description: Option<String>,
 }
 
 async fn request_token(
@@ -155,6 +154,7 @@ async fn request_token(
         auth.host = _token_host.as_deref().unwrap_or(""),
     ))
     .await
+    .map_err(reqwest::Error::without_url)
     .context("failed to send Azure Entra token request")?;
     #[cfg(not(feature = "tracing"))]
     let response = client
@@ -167,13 +167,14 @@ async fn request_token(
         ])
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("failed to send Azure Entra token request")?;
 
     let status = response.status();
     let body = response
         .json::<AzureTokenResponse>()
         .await
-        .context("failed to parse Azure Entra token response")?;
+        .map_err(|_| anyhow::anyhow!("failed to parse Azure Entra token response ({status})"))?;
 
     if let (Some(token), Some(expires_in)) = (body.access_token, body.expires_in) {
         let expires_at = Instant::now() + Duration::from_secs(expires_in);
@@ -182,11 +183,11 @@ async fn request_token(
             expires_at,
         })
     } else {
-        let message = body
-            .error_description
-            .or(body.error)
-            .unwrap_or_else(|| status.to_string());
-        Err(anyhow!("Azure Entra error: {message}"))
+        Err(super::token_error(
+            "Azure Entra",
+            status,
+            body.error.as_deref(),
+        ))
     }
 }
 
