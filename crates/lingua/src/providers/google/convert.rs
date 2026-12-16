@@ -16,9 +16,10 @@ use crate::providers::google::generated::{
     Content as GoogleContent, ExecutableCode, FileData as GoogleFileData,
     FinishReason as GoogleFinishReason, FunctionCall as GoogleFunctionCall, FunctionCallingConfig,
     FunctionCallingConfigMode, FunctionDeclaration, FunctionResponse as GoogleFunctionResponse,
-    GenerateContentRequest, GenerateContentResponse, GenerationConfig,
-    Modality as GoogleTokenModality, ModalityTokenCount as GoogleModalityTokenCount,
-    Part as GooglePart, Tool as GoogleTool, ToolConfig, UsageMetadata,
+    FunctionResponsePart as GoogleFunctionResponsePart, GenerateContentRequest,
+    GenerateContentResponse, GenerationConfig, Modality as GoogleTokenModality,
+    ModalityTokenCount as GoogleModalityTokenCount, Part as GooglePart, Tool as GoogleTool,
+    ToolConfig, UsageMetadata,
 };
 use crate::serde_json::{self, Map, Value};
 use crate::universal::convert::TryFromLLM;
@@ -58,21 +59,81 @@ struct GoogleAssistantPartProviderOptions {
 /// Rejects Google part fields whose semantics depend on provider-owned
 /// execution or resources and therefore have no universal representation.
 pub(super) fn reject_google_provider_only_part(part: &GooglePart) -> Result<(), ConvertError> {
-    let field = if part.audio_transcription.is_some() {
-        "audioTranscription"
-    } else if part.media_processing.is_some() {
-        "mediaProcessing"
-    } else if part.speech_metadata.is_some() {
-        "speechMetadata"
-    } else if part.tool_call.is_some() {
-        "toolCall"
-    } else {
-        return Ok(());
-    };
-    Err(ConvertError::UnsupportedMapping {
-        from: format!("Google part {field}"),
+    if let Some(field) = provider_only_part_field(part) {
+        return Err(unsupported_google_part(&format!("part {field}")));
+    }
+    for nested in part
+        .function_response
+        .iter()
+        .flat_map(|response| response.parts.iter().flatten())
+    {
+        if let Some(field) = provider_only_function_response_part_field(nested) {
+            return Err(unsupported_google_part(&format!(
+                "functionResponse part {field}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn unsupported_google_part(location: &str) -> ConvertError {
+    ConvertError::UnsupportedMapping {
+        from: format!("Google {location}"),
         to: "Lingua universal message",
-    })
+    }
+}
+
+/// Names the provider-only field carried by a content part, if any.
+///
+/// The per-modality metadata fields are directives for Google's own media
+/// ingestion pipeline (which document, spreadsheet, video or audio layers to
+/// extract, at what resolution, and what role an input image plays), so they
+/// have no meaning outside it.
+fn provider_only_part_field(part: &GooglePart) -> Option<&'static str> {
+    if part.audio_metadata.is_some() {
+        Some("audioMetadata")
+    } else if part.audio_transcription.is_some() {
+        Some("audioTranscription")
+    } else if part.document_metadata.is_some() {
+        Some("documentMetadata")
+    } else if part.image_metadata.is_some() {
+        Some("imageMetadata")
+    } else if part.media_processing.is_some() {
+        Some("mediaProcessing")
+    } else if part.media_resolution.is_some() {
+        Some("mediaResolution")
+    } else if part.speech_metadata.is_some() {
+        Some("speechMetadata")
+    } else if part.spreadsheet_metadata.is_some() {
+        Some("spreadsheetMetadata")
+    } else if part.tool_call.is_some() {
+        Some("toolCall")
+    } else if part.video_metadata.is_some() {
+        Some("videoMetadata")
+    } else {
+        None
+    }
+}
+
+/// Names the provider-only field carried by a function response part, if any.
+fn provider_only_function_response_part_field(
+    part: &GoogleFunctionResponsePart,
+) -> Option<&'static str> {
+    if part.audio_metadata.is_some() {
+        Some("audioMetadata")
+    } else if part.document_metadata.is_some() {
+        Some("documentMetadata")
+    } else if part.media_processing.is_some() {
+        Some("mediaProcessing")
+    } else if part.media_resolution.is_some() {
+        Some("mediaResolution")
+    } else if part.spreadsheet_metadata.is_some() {
+        Some("spreadsheetMetadata")
+    } else if part.video_metadata.is_some() {
+        Some("videoMetadata")
+    } else {
+        None
+    }
 }
 
 fn text_part(text: String) -> GooglePart {
