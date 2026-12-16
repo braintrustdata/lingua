@@ -17,7 +17,7 @@ mod streaming;
 pub use lingua::serde_json;
 
 pub use auth::{
-    AuthConfig, AuthType, api_key_auth,
+    AuthConfig, AuthType, InvalidCredentials, api_key_auth,
     azure::{AzureEntraCredentials, AzureEntraTokenManager},
     databricks::{DatabricksCredentials, DatabricksTokenManager},
     google::{GoogleServiceAccountConfig, GoogleTokenManager, ServiceAccountKey},

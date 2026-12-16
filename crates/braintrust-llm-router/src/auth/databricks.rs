@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use dashmap::DashMap;
 use reqwest::{Client, Url};
@@ -172,11 +172,12 @@ async fn request_token(
             expires_at,
         })
     } else {
-        let message = body
-            .error_description
-            .or(body.error)
-            .unwrap_or_else(|| status.to_string());
-        Err(anyhow!("Databricks OAuth error: {message}"))
+        Err(super::token_error(
+            "Databricks OAuth",
+            status,
+            body.error,
+            body.error_description,
+        ))
     }
 }
 

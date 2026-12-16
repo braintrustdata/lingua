@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use dashmap::DashMap;
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -182,11 +182,12 @@ async fn request_token(
             expires_at,
         })
     } else {
-        let message = body
-            .error_description
-            .or(body.error)
-            .unwrap_or_else(|| status.to_string());
-        Err(anyhow!("Azure Entra error: {message}"))
+        Err(super::token_error(
+            "Azure Entra",
+            status,
+            body.error,
+            body.error_description,
+        ))
     }
 }
 

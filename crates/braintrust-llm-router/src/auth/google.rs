@@ -183,7 +183,8 @@ async fn request_token(
     install_aws_lc_provider()?;
     let header = Header::new(Algorithm::RS256);
     let encoding_key = EncodingKey::from_rsa_pem(config.key.private_key.as_bytes())
-        .context("failed to parse Google service account private key")?;
+        .context("failed to parse Google service account private key")
+        .context(super::InvalidCredentials)?;
     let assertion = encode(&header, &claims, &encoding_key)
         .context("failed to encode Google service account JWT")?;
 
@@ -229,11 +230,12 @@ async fn request_token(
             expires_at,
         })
     } else {
-        let message = body
-            .error_description
-            .or(body.error)
-            .unwrap_or_else(|| status.to_string());
-        Err(anyhow!("Google OAuth error: {message}"))
+        Err(super::token_error(
+            "Google OAuth",
+            status,
+            body.error,
+            body.error_description,
+        ))
     }
 }
 
@@ -291,6 +293,40 @@ IJYJTyxcilgqdOZbKEiKC6B+qqzZPdqor7Na/b1qzusI0VL1F1CpSMj6CTkvc4zy
 bo67BGpN9vVe3fxmL9nYBiJwBJvL1pkRTePYjbvj4eksgWW+KRIu6HF/RaXQazbH
 nQIDAQAB
 -----END PUBLIC KEY-----"#;
+
+    #[tokio::test]
+    async fn classifies_token_rejections_by_status_and_code() {
+        for (status, code, rejected) in [
+            (400, "invalid_grant", true),
+            (401, "invalid_client", true),
+            (400, "invalid_request", false),
+            (429, "invalid_client", false),
+            (503, "invalid_grant", false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "error": code,
+                    "error_description": "Invalid JWT Signature.",
+                })))
+                .mount(&server)
+                .await;
+            let config = GoogleServiceAccountConfig {
+                key: ServiceAccountKey {
+                    client_email: "test@example.com".into(),
+                    private_key: TEST_RSA_PRIVATE_KEY_PEM.into(),
+                    token_uri: server.uri(),
+                },
+                scopes: vec![DEFAULT_SCOPE.to_string()],
+            };
+            let error = GoogleTokenManager::new()
+                .get_token(&Client::new(), &config)
+                .await
+                .unwrap_err();
+            assert_eq!(error.is::<crate::InvalidCredentials>(), rejected);
+            assert!(format!("{error:#}").contains("Invalid JWT Signature."));
+        }
+    }
 
     #[tokio::test]
     async fn refreshes_stale_token() {
