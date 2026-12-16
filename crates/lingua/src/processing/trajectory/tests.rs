@@ -1540,6 +1540,37 @@ fn reviewer_calls_do_not_split_turns_or_replace_the_final_response() {
 }
 
 #[test]
+fn dialogue_skips_tool_and_worker_payloads_but_keeps_the_reply() {
+    let fixture: ImportFixture =
+        serde_json::from_str(include_str!("fixtures/nested-worker-and-embedding.json")).unwrap();
+    let spans = fixture
+        .spans
+        .into_iter()
+        .map(import_span)
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    let headers = spans.iter().map(ImportedSpan::header_only).collect();
+    let mut stream = TrajectoryStream::for_dialogue(headers, vec![], false).unwrap();
+    assert_eq!(stream.pending_ids(10), ["call", "final"]);
+    let mut collector = TrajectoryCollector::default();
+    for span in &spans {
+        if stream.needs_payload(span.header.id.as_deref().unwrap()) {
+            collect(&mut collector, stream.push(span.clone()).unwrap());
+        }
+    }
+    collect(&mut collector, stream.finish().unwrap());
+    let mut expected = assemble(&spans, &[], false).unwrap();
+    for turn in &mut expected[0].turns {
+        turn.work
+            .retain(|step| !matches!(step.work, Work::ToolResult(_)));
+    }
+    assert_eq!(
+        serde_json::to_value(collector.snapshot().unwrap()).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+}
+
+#[test]
 fn streaming_accepts_tool_bodies_after_headers() {
     let fixture: ImportFixture =
         serde_json::from_str(include_str!("fixtures/responses-tool-cycle.json")).unwrap();

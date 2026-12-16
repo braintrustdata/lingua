@@ -231,6 +231,7 @@ pub(super) enum Role {
     Conversation,
     Analysis,
     Tool,
+    ToolBoundary,
     Task { fallback: bool },
     Voice,
 }
@@ -449,6 +450,12 @@ fn decide_response(
     ResponseRule::ContinuedConversation
 }
 
+enum Projection {
+    Full,
+    Grouped,
+    Dialogue,
+}
+
 pub struct TrajectoryStream {
     spans: Vec<PreparedSpan>,
     grouped_trace_ids: Vec<String>,
@@ -485,7 +492,7 @@ impl TrajectoryStream {
         failures: Vec<ImportFailure>,
         exclude_system: bool,
     ) -> Result<Self> {
-        Self::build(headers, failures, exclude_system, false)
+        Self::build(headers, failures, exclude_system, Projection::Full)
     }
 
     pub fn with_grouped_traces(
@@ -493,14 +500,22 @@ impl TrajectoryStream {
         failures: Vec<ImportFailure>,
         exclude_system: bool,
     ) -> Result<Self> {
-        Self::build(headers, failures, exclude_system, true)
+        Self::build(headers, failures, exclude_system, Projection::Grouped)
+    }
+
+    pub fn for_dialogue(
+        headers: Vec<ImportedSpan>,
+        failures: Vec<ImportFailure>,
+        exclude_system: bool,
+    ) -> Result<Self> {
+        Self::build(headers, failures, exclude_system, Projection::Dialogue)
     }
 
     fn build(
         headers: Vec<ImportedSpan>,
         failures: Vec<ImportFailure>,
         exclude_system: bool,
-        group_traces: bool,
+        projection: Projection,
     ) -> Result<Self> {
         let mut failures = failures;
         let mut spans = Vec::with_capacity(headers.len());
@@ -532,7 +547,7 @@ impl TrajectoryStream {
                 })
             })
             .collect();
-        let grouped_trace_ids: Vec<String> = if group_traces {
+        let grouped_trace_ids: Vec<String> = if matches!(projection, Projection::Grouped) {
             spans
                 .iter()
                 .map(|span| span.root_span_id.as_str())
@@ -571,6 +586,14 @@ impl TrajectoryStream {
                 *role = Role::Voice;
             } else if voice.ignored.contains(&index) {
                 *role = Role::Ignored;
+            } else if matches!(projection, Projection::Dialogue)
+                && !voice.roots.contains(&spans[index].root_span_id)
+            {
+                if owners[&index].tool.is_some() {
+                    *role = Role::Ignored;
+                } else if *role == Role::Tool {
+                    *role = Role::ToolBoundary;
+                }
             }
         }
         failures.append(&mut voice.failures);
@@ -580,7 +603,10 @@ impl TrajectoryStream {
                 span.group_root_span_id = Some(Arc::clone(&group_root_span_id));
             }
         }
-        let ready = roles.iter().map(|role| *role == Role::Ignored).collect();
+        let ready = roles
+            .iter()
+            .map(|role| matches!(role, Role::Ignored | Role::ToolBoundary))
+            .collect();
         let mut task_children = vec![Vec::new(); spans.len()];
         let task_resolved = roles
             .iter()
@@ -1074,7 +1100,10 @@ impl TrajectoryStream {
         role: Role,
     ) -> Result<Option<TrajectoryEvent>> {
         let span = &self.spans[index];
-        if matches!(role, Role::Ignored | Role::Task { fallback: false }) {
+        if matches!(
+            role,
+            Role::Ignored | Role::ToolBoundary | Role::Task { fallback: false }
+        ) {
             return Ok(None);
         }
         let work = if role == Role::Tool {
