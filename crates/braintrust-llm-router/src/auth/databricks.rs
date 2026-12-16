@@ -114,7 +114,6 @@ struct DatabricksTokenResponse {
     token_type: Option<String>,
     expires_in: Option<u64>,
     error: Option<String>,
-    error_description: Option<String>,
 }
 
 async fn request_token(
@@ -146,6 +145,7 @@ async fn request_token(
         auth.host = _token_host.as_deref().unwrap_or(""),
     ))
     .await
+    .map_err(reqwest::Error::without_url)
     .context("failed to send Databricks OAuth token request")?;
     #[cfg(not(feature = "tracing"))]
     let response = client
@@ -154,13 +154,16 @@ async fn request_token(
         .form(&[("grant_type", "client_credentials"), ("scope", "all-apis")])
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("failed to send Databricks OAuth token request")?;
 
     let status = response.status();
     let body = response
         .json::<DatabricksTokenResponse>()
         .await
-        .context("failed to parse Databricks OAuth token response")?;
+        .map_err(|_| {
+            anyhow::anyhow!("failed to parse Databricks OAuth token response ({status})")
+        })?;
 
     if let (Some(token), Some(token_type), Some(expires_in)) =
         (body.access_token, body.token_type, body.expires_in)
@@ -175,8 +178,7 @@ async fn request_token(
         Err(super::token_error(
             "Databricks OAuth",
             status,
-            body.error,
-            body.error_description,
+            body.error.as_deref(),
         ))
     }
 }

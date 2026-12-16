@@ -13,17 +13,12 @@ pub mod google;
 #[error("invalid provider credentials")]
 pub struct InvalidCredentials;
 
-fn token_error(
-    provider: &str,
-    status: reqwest::StatusCode,
-    code: Option<String>,
-    description: Option<String>,
-) -> anyhow::Error {
-    let rejected = matches!(status.as_u16(), 400 | 401)
-        && matches!(code.as_deref(), Some("invalid_client" | "invalid_grant"));
-    let message = description.or(code).unwrap_or_else(|| status.to_string());
-    let error = anyhow::anyhow!("{provider} error: {message}");
-    if rejected {
+fn token_error(provider: &str, status: reqwest::StatusCode, code: Option<&str>) -> anyhow::Error {
+    let Some(reason @ ("invalid_client" | "invalid_grant")) = code else {
+        return anyhow::anyhow!("{provider} token request failed ({status})");
+    };
+    let error = anyhow::anyhow!("{provider} token request failed ({status}, {reason})");
+    if matches!(status.as_u16(), 400 | 401) {
         error.context(InvalidCredentials)
     } else {
         error

@@ -156,7 +156,6 @@ struct GoogleTokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,
     error: Option<String>,
-    error_description: Option<String>,
 }
 
 async fn request_token(
@@ -205,6 +204,7 @@ async fn request_token(
         auth.host = _token_host.as_deref().unwrap_or(""),
     ))
     .await
+    .map_err(reqwest::Error::without_url)
     .context("failed to send Google OAuth token request")?;
     #[cfg(not(feature = "tracing"))]
     let response = client
@@ -215,13 +215,14 @@ async fn request_token(
         ])
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("failed to send Google OAuth token request")?;
 
     let status = response.status();
     let body = response
         .json::<GoogleTokenResponse>()
         .await
-        .context("failed to parse Google OAuth token response")?;
+        .map_err(|_| anyhow::anyhow!("failed to parse Google OAuth token response ({status})"))?;
 
     if let (Some(token), Some(expires_in)) = (body.access_token, body.expires_in) {
         let expires_at = Instant::now() + Duration::from_secs(expires_in);
@@ -233,8 +234,7 @@ async fn request_token(
         Err(super::token_error(
             "Google OAuth",
             status,
-            body.error,
-            body.error_description,
+            body.error.as_deref(),
         ))
     }
 }
@@ -299,7 +299,7 @@ nQIDAQAB
         for (status, code, rejected) in [
             (400, "invalid_grant", true),
             (401, "invalid_client", true),
-            (400, "invalid_request", false),
+            (400, "private-code", false),
             (429, "invalid_client", false),
             (503, "invalid_grant", false),
         ] {
@@ -324,7 +324,13 @@ nQIDAQAB
                 .await
                 .unwrap_err();
             assert_eq!(error.is::<crate::InvalidCredentials>(), rejected);
-            assert!(format!("{error:#}").contains("Invalid JWT Signature."));
+            let diagnostic = format!("{error:?}");
+            assert!(diagnostic.contains(&status.to_string()));
+            assert!(!diagnostic.contains("Invalid JWT Signature."));
+            assert!(!diagnostic.contains("private-code"));
+            if rejected {
+                assert!(diagnostic.contains(code));
+            }
         }
     }
 
