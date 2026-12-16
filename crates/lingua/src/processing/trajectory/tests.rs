@@ -1541,8 +1541,12 @@ fn reviewer_calls_do_not_split_turns_or_replace_the_final_response() {
 
 #[test]
 fn dialogue_skips_tool_and_worker_payloads_but_keeps_the_reply() {
-    let fixture: ImportFixture =
+    let mut fixture: ImportFixture =
         serde_json::from_str(include_str!("fixtures/nested-worker-and-embedding.json")).unwrap();
+    fixture.spans[0].other.insert(
+        "metadata".into(),
+        crate::serde_json::json!({"turn_id": "turn"}),
+    );
     let spans = fixture
         .spans
         .into_iter()
@@ -1551,7 +1555,7 @@ fn dialogue_skips_tool_and_worker_payloads_but_keeps_the_reply() {
         .unwrap();
     let headers = spans.iter().map(ImportedSpan::header_only).collect();
     let mut stream = TrajectoryStream::for_dialogue(headers, vec![], false).unwrap();
-    assert_eq!(stream.pending_ids(10), ["call", "final"]);
+    assert_eq!(stream.pending_ids(10), ["root", "call", "final"]);
     let mut collector = TrajectoryCollector::default();
     for span in &spans {
         if stream.needs_payload(span.header.id.as_deref().unwrap()) {

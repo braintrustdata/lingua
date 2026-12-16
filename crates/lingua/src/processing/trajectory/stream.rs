@@ -695,7 +695,7 @@ impl TrajectoryStream {
             let key = ScopeKey::new(&self.spans[index], &self.owners[&index]);
             let boundary_tasks = self.pending_boundary_tasks(&key);
             if blocked {
-                if matches!(self.roles[index], Role::Task { .. }) {
+                if matches!(self.roles[index], Role::Task { .. } | Role::ToolBoundary) {
                     continue;
                 }
                 if self.ready[index] {
