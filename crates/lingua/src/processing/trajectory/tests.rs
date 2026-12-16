@@ -1372,6 +1372,29 @@ import_fixture!(
 );
 
 #[test]
+fn a_pending_child_does_not_block_an_independent_task() {
+    let mut fixture: ImportFixture =
+        serde_json::from_str(include_str!("fixtures/task-with-empty-child.json")).unwrap();
+    fixture.spans.push(
+        Span::deserialize(json!({
+            "id": "other", "span_id": "other", "root_span_id": "other",
+            "span_attributes": {"type": "task"}, "metrics": {"start": 5, "end": 6}
+        }))
+        .unwrap(),
+    );
+    let buffered = Span::deserialize(json!({
+        "id": "buffered", "span_id": "buffered", "root_span_id": "buffered",
+        "span_attributes": {"type": "llm"}, "metrics": {"start": 4, "end": 5}
+    }))
+    .unwrap();
+    fixture.spans.push(buffered.clone());
+    let mut stream = stream_from_sources(fixture.spans).unwrap();
+    stream.push(import_span(buffered).unwrap()).unwrap();
+    assert_eq!(stream.pending_ids(2), ["helper"]);
+    assert_eq!(stream.pending_ids(3), ["helper", "other"]);
+}
+
+#[test]
 fn task_dependencies_allow_non_task_prefetch() {
     let fixture: ImportFixture =
         serde_json::from_str(include_str!("fixtures/task-boundary-after-llm.json")).unwrap();
