@@ -99,20 +99,6 @@ fn openai_arguments_from_string(arguments: String) -> openai::Arguments {
     openai::Arguments::String(arguments)
 }
 
-fn openai_output_to_string(output: openai::Output) -> String {
-    match output {
-        openai::Output::String(value) => value,
-        openai::Output::ComputerScreenshotImage(value) => match serde_json::to_string(&value) {
-            Ok(value) => value,
-            Err(error) => format!("failed to serialize computer screenshot output: {error}"),
-        },
-        openai::Output::PurpleInputContentArray(value) => match serde_json::to_string(&value) {
-            Ok(value) => value,
-            Err(error) => format!("failed to serialize content array output: {error}"),
-        },
-    }
-}
-
 fn openai_output_from_string(output: String) -> openai::Output {
     openai::Output::String(output)
 }
@@ -1933,18 +1919,24 @@ impl TryFromLLM<Vec<openai::InputItem>> for Vec<Message> {
 
                     reject_function_call_output_namespace(input.namespace.as_deref())?;
 
-                    let output = input
-                        .output
-                        .map(openai_output_to_string)
-                        .unwrap_or_else(|| "".to_string());
-
-                    let output_value =
-                        serde_json::from_str(&output).unwrap_or(serde_json::Value::String(output));
+                    let output = match input.output {
+                        None => serde_json::Value::String(String::new()),
+                        Some(openai::Output::String(text)) => match serde_json::from_str(&text) {
+                            Ok(value) => value,
+                            Err(_) => serde_json::Value::String(text),
+                        },
+                        Some(structured) => serde_json::to_value(structured).map_err(|error| {
+                            ConvertError::JsonSerializationFailed {
+                                field: "function call output".to_string(),
+                                error: error.to_string(),
+                            }
+                        })?,
+                    };
 
                     let tool_result = ToolResultContentPart {
                         tool_call_id,
                         tool_name: input.name.clone().unwrap_or_default(),
-                        output: output_value,
+                        output,
                         custom_tool_call: (item_type
                             == Some(openai::InputItemType::CustomToolCallOutput))
                         .then_some(true),
@@ -8804,6 +8796,24 @@ mod tests {
             panic!("expected exactly one tool result, got {content:?}");
         };
         result
+    }
+
+    #[test]
+    fn responses_tool_results_keep_structured_outputs() {
+        for output in [
+            json!([{"type": "input_text", "text": "line 1\nline 2"}]),
+            json!({"type": "computer_screenshot", "file_id": "file_1"}),
+        ] {
+            let item: openai::InputItem = serde_json::from_value(json!({
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": output,
+            }))
+            .unwrap();
+            let messages =
+                <Vec<Message> as TryFromLLM<Vec<openai::InputItem>>>::try_from(vec![item]).unwrap();
+            assert_eq!(single_tool_result(&messages).output, output);
+        }
     }
 
     #[test]
