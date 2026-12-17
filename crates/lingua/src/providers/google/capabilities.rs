@@ -343,8 +343,33 @@ mod tests {
             ReasoningEffort::Minimal
         );
         assert_eq!(
+            thinking_level_to_effort(&ThinkingLevel::Xhigh),
+            ReasoningEffort::Xhigh
+        );
+        assert_eq!(
             thinking_level_to_effort(&ThinkingLevel::ThinkingLevelUnspecified),
             ReasoningEffort::High
+        );
+    }
+
+    #[test]
+    fn test_thinking_level_accepts_lowercase_xhigh_and_serializes_uppercase() {
+        for (wire, expected) in [
+            ("XHIGH", ThinkingLevel::Xhigh),
+            ("xhigh", ThinkingLevel::Xhigh),
+            ("HIGH", ThinkingLevel::High),
+            ("high", ThinkingLevel::High),
+        ] {
+            let level: ThinkingLevel =
+                crate::serde_json::from_value(crate::serde_json::Value::String(wire.to_string()))
+                    .unwrap_or_else(|e| panic!("{wire} must deserialize: {e}"));
+            assert_eq!(level, expected, "{wire}");
+        }
+
+        // Aliases are deserialization-only: Google still receives the wire value.
+        assert_eq!(
+            crate::serde_json::to_value(ThinkingLevel::Xhigh).unwrap(),
+            crate::serde_json::Value::String("XHIGH".to_string())
         );
     }
 
