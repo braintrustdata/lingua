@@ -378,7 +378,7 @@ fn generate_openai_types_with_quicktype(
     let _ = std::fs::remove_file(&temp_schema_path);
 
     // Post-process the quicktype output
-    let mut processed_output = post_process_quicktype_output_for_openai(&quicktype_output);
+    let mut processed_output = post_process_quicktype_output_for_openai(&quicktype_output)?;
 
     // Quicktype generates a flat `pub struct Tool` with all fields optional, but the
     // OpenAPI spec defines Tool as a discriminated union (anyOf with a "type" tag).
@@ -669,7 +669,7 @@ fn generate_anthropic_types_with_quicktype(
     let _ = std::fs::remove_file(&temp_schema_path);
 
     // Post-process the quicktype output
-    let mut processed_output = post_process_quicktype_output_for_anthropic(&quicktype_output);
+    let mut processed_output = post_process_quicktype_output_for_anthropic(&quicktype_output)?;
 
     // Quicktype generates a flat `pub struct Tool` with all fields optional, but the
     // OpenAPI spec defines Tool as a discriminated union (oneOf with a "type" tag).
@@ -1031,8 +1031,160 @@ fn ensure_serde_json_imports(content: &str) -> String {
     new_lines.join("\n")
 }
 
-fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String {
-    let mut processed = quicktype_output.to_string();
+/// Canonical names for the Anthropic types Lingua's hand-written code binds to.
+///
+/// quicktype names a unified type by combining every name proposed for it, so an
+/// unrelated schema addition upstream silently renames types that the adapters,
+/// the `import_parse` hooks below and the committed TypeScript bindings refer to.
+/// For example adding `SystemMessageContentBlock` to the spec renamed
+/// `InputContentBlock` to `Block`, which in turn pushed the old `Block` to
+/// `ContentElement`. Map the unstable names back onto their spec-derived names.
+///
+/// Entries are `(quicktype name, canonical name)` and are applied in one pass, so
+/// chains and swaps are safe. The rename also covers derived identifiers, so
+/// `Block` -> `InputContentBlock` renames `BlockType`, `BlockArray` and the
+/// `block_type` field along with the type itself.
+const ANTHROPIC_CANONICAL_TYPE_NAMES: &[(&str, &str)] = &[
+    ("Block", "InputContentBlock"),
+    ("ContentElement", "Block"),
+    ("TBlock", "RequestTextBlock"),
+    ("InputMessageContent", "MessageContent"),
+    ("InputMessageRole", "MessageRole"),
+];
+
+/// Restores [`ANTHROPIC_CANONICAL_TYPE_NAMES`] in quicktype's output.
+///
+/// Fails instead of skipping a rename: a mapping that no longer applies means
+/// quicktype renamed the type again, and silently leaving the new name in place
+/// drops the `serde(from = ...)` hooks that follow and breaks the adapters.
+fn restore_anthropic_canonical_type_names(
+    source: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    for (quicktype_name, canonical_name) in ANTHROPIC_CANONICAL_TYPE_NAMES {
+        if !contains_rust_type_definition(source, quicktype_name) {
+            return Err(format!(
+                "Anthropic type `{quicktype_name}` is no longer generated, so it cannot be renamed \
+                 to `{canonical_name}`. quicktype renamed it again: find the type the spec now \
+                 generates for `{canonical_name}` and update ANTHROPIC_CANONICAL_TYPE_NAMES"
+            )
+            .into());
+        }
+    }
+
+    let renamed = rename_identifier_prefixes(source, ANTHROPIC_CANONICAL_TYPE_NAMES);
+
+    for (quicktype_name, canonical_name) in ANTHROPIC_CANONICAL_TYPE_NAMES {
+        if !contains_rust_type_definition(&renamed, canonical_name) {
+            return Err(
+                format!("renaming `{quicktype_name}` did not produce `{canonical_name}`").into(),
+            );
+        }
+    }
+
+    Ok(renamed)
+}
+
+/// Rewrites identifiers that start with one of the `renames` keys, in both their
+/// `PascalCase` and `snake_case` spellings. String literals keep their contents so
+/// wire names in `#[serde(rename = "...")]` are never touched.
+fn rename_identifier_prefixes(source: &str, renames: &[(&str, &str)]) -> String {
+    // Longest key first so a key that prefixes another cannot shadow it.
+    let mut ordered: Vec<(String, String)> = renames
+        .iter()
+        .flat_map(|(from, to)| {
+            [
+                ((*from).to_string(), (*to).to_string()),
+                (to_snake_case(from), to_snake_case(to)),
+            ]
+        })
+        .collect();
+    ordered.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+
+    let mut renamed = String::with_capacity(source.len());
+    let mut rest = source;
+
+    while !rest.is_empty() {
+        if let Some(literal_len) = string_literal_length(rest) {
+            renamed.push_str(&rest[..literal_len]);
+            rest = &rest[literal_len..];
+            continue;
+        }
+
+        let is_identifier_start = rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && !renamed.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if !is_identifier_start {
+            let char_len = rest.chars().next().map_or(1, char::len_utf8);
+            renamed.push_str(&rest[..char_len]);
+            rest = &rest[char_len..];
+            continue;
+        }
+
+        let identifier_len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let identifier = &rest[..identifier_len];
+        rest = &rest[identifier_len..];
+
+        renamed.push_str(&rename_identifier(identifier, &ordered));
+    }
+
+    renamed
+}
+
+fn rename_identifier(identifier: &str, renames: &[(String, String)]) -> String {
+    for (from, to) in renames {
+        let Some(suffix) = identifier.strip_prefix(from.as_str()) else {
+            continue;
+        };
+        // `Block` renames `BlockArray` and `block_type`, but not `Blocked`.
+        let suffix_starts_new_word = suffix.is_empty()
+            || suffix.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+            || suffix.starts_with('_');
+        if suffix_starts_new_word {
+            return format!("{to}{suffix}");
+        }
+    }
+    identifier.to_string()
+}
+
+/// Returns the byte length of the Rust string literal starting at `source`, if any.
+fn string_literal_length(source: &str) -> Option<usize> {
+    let mut chars = source.char_indices();
+    if chars.next()?.1 != '"' {
+        return None;
+    }
+    let mut escaped = false;
+    for (index, character) in chars {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            return Some(index + 1);
+        }
+    }
+    None
+}
+
+fn to_snake_case(name: &str) -> String {
+    let mut snake = String::with_capacity(name.len() + 4);
+    for (index, character) in name.char_indices() {
+        if character.is_ascii_uppercase() {
+            if index != 0 {
+                snake.push('_');
+            }
+            snake.push(character.to_ascii_lowercase());
+        } else {
+            snake.push(character);
+        }
+    }
+    snake
+}
+
+fn post_process_quicktype_output_for_anthropic(
+    quicktype_output: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut processed = restore_anthropic_canonical_type_names(quicktype_output)?;
 
     // Add ts-rs import
     let lines: Vec<&str> = processed.lines().collect();
@@ -1130,12 +1282,13 @@ fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String
     // Add serde skip_serializing_if for Optional fields
     processed = add_serde_skip_if_none(&processed);
 
+    let processed = add_serde_from(
+        processed,
+        "MessageContent",
+        "ListOr<InputContentBlock, String>",
+    )?;
     add_serde_from(
-        add_serde_from(
-            processed,
-            "MessageContent",
-            "ListOr<InputContentBlock, String>",
-        ),
+        processed,
         "InputContentBlockContent",
         "StringOrEither<Vec<Block>, Request>",
     )
@@ -1181,7 +1334,9 @@ pub struct ToolSearchTool {
     )
 }
 
-fn post_process_quicktype_output_for_openai(quicktype_output: &str) -> String {
+fn post_process_quicktype_output_for_openai(
+    quicktype_output: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut processed = quicktype_output.to_string();
 
     // Add ts-rs import
@@ -1406,17 +1561,36 @@ fn post_process_quicktype_output_for_openai(quicktype_output: &str) -> String {
             "StringOrEither<ComputerScreenshotImage, Vec<OutputInputItemContentList>>",
         ),
     ] {
-        processed = add_serde_from(processed, name, source_type);
+        processed = add_serde_from(processed, name, source_type)?;
     }
-    processed
+    Ok(processed)
 }
 
-fn add_serde_from(source: String, name: &str, source_type: &str) -> String {
+/// Attaches `#[serde(from = ...)]` to the generated `name` enum so deserialization
+/// goes through the shape-dispatching helper in `crate::import_parse`.
+///
+/// Fails instead of returning the input unchanged: quicktype derives unified type
+/// names from the whole spec, so an unrelated schema addition can rename the enum,
+/// and a silent miss drops the hook along with the dispatch guarantee it encodes.
+fn add_serde_from(
+    source: String,
+    name: &str,
+    source_type: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let definition = format!("pub enum {name} {{");
-    source.replace(
+    if !source.contains(&definition) {
+        return Err(format!(
+            "cannot attach `serde(from = \"crate::import_parse::{source_type}\")`: no `{definition}` \
+             in the generated output. quicktype renamed the enum: find its new name and update the \
+             canonical name mappings"
+        )
+        .into());
+    }
+
+    Ok(source.replace(
         &definition,
         &format!("#[serde(from = \"crate::import_parse::{source_type}\")]\n{definition}"),
-    )
+    ))
 }
 
 fn add_openai_compatibility_aliases(processed: &str) -> String {
@@ -2594,6 +2768,61 @@ pub struct Status {}
         assert!(!processed.contains("pub type InputItemContentListType ="));
         assert!(processed.contains("pub type InputContent = ContentOutputContentList;"));
         assert!(processed.contains("pub type FunctionCallItemStatus = Status;"));
+    }
+
+    #[test]
+    fn restore_anthropic_canonical_type_names_errors_when_a_mapping_no_longer_applies() {
+        let source = ANTHROPIC_CANONICAL_TYPE_NAMES
+            .iter()
+            .skip(1)
+            .map(|(quicktype_name, _)| format!("pub struct {quicktype_name} {{}}\n"))
+            .collect::<String>();
+
+        let error = restore_anthropic_canonical_type_names(&source)
+            .expect_err("a missing quicktype name must fail the generation");
+
+        assert!(
+            error
+                .to_string()
+                .contains(ANTHROPIC_CANONICAL_TYPE_NAMES[0].0),
+            "error should name the type that vanished: {error}"
+        );
+    }
+
+    #[test]
+    fn rename_identifier_prefixes_leaves_serde_rename_literals_untouched() {
+        let source = r#"pub enum BlockType {
+    #[serde(rename = "block_type")]
+    Block,
+}
+pub struct Blocked {
+    pub block_id: String,
+}
+"#;
+
+        let renamed = rename_identifier_prefixes(source, &[("Block", "InputContentBlock")]);
+
+        assert!(renamed.contains("pub enum InputContentBlockType {"));
+        assert!(renamed.contains("    InputContentBlock,"));
+        assert!(renamed.contains(r#"#[serde(rename = "block_type")]"#));
+        // `Blocked` is a different word, but `block_id` is `Block` plus a new word.
+        assert!(renamed.contains("pub struct Blocked {"));
+        assert!(renamed.contains("pub input_content_block_id: String,"));
+    }
+
+    #[test]
+    fn add_serde_from_errors_when_the_enum_is_missing() {
+        let error = add_serde_from(
+            "pub enum BlockContent {}\n".to_string(),
+            "InputContentBlockContent",
+            "StringOrEither<Vec<Block>, Request>",
+        )
+        .expect_err("a renamed enum must fail the generation instead of dropping the hook");
+
+        assert!(
+            error.to_string().contains("InputContentBlockContent"),
+            "error should name the enum the hook targets: {error}"
+        );
     }
 }
 
