@@ -89,7 +89,7 @@ async fn main() -> anyhow::Result<()> {
 | Mistral | API Key | Yes | |
 | Modaic (`modaic`) | API Key (Bearer) | No | System One: `https://modaic.dev/api/v1/systemone` |
 | Nace | API Key (Bearer) | No | Drex decision models; OpenAI Decisions and System One |
-| OpenAI-compatible | API Key | Yes | Together, Groq, Perplexity, etc. |
+| OpenAI-compatible | API Key | Yes | Together, Groq, Perplexity, SaladCloud, etc. |
 | Subquadratic (`subquadratic`) | API Key (Bearer) | No | System One: `https://api.subq.ai/v1/systemone` |
 
 The System One vendor providers serve `ProviderFormat::TypeSafe` and forward native request and response bytes, including vendor extensions.
