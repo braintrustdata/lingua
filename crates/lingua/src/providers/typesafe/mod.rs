@@ -5,6 +5,7 @@ TypeSafe System One API provider types and conversions.
 pub mod adapter;
 pub mod convert;
 mod entry;
+pub mod evidence;
 pub mod generated;
 
 pub use adapter::TypeSafeAdapter;
