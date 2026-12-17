@@ -1194,6 +1194,10 @@ mod tests {
     #[cfg(all(feature = "openai", feature = "anthropic"))]
     #[test]
     fn sonnet_55_between_tools_requests() {
+        use crate::providers::anthropic::generated::{
+            CreateMessageParams, EffortLevel, ThinkingType,
+        };
+
         let model = "claude-sonnet-5-5";
         let native = crate::serde_json::json!({
             "model": model,
@@ -1223,6 +1227,21 @@ mod tests {
             "reasoning_mode": "between_tools",
             "reasoning_effort": "medium"
         });
+        for (effort, expected_effort) in [("xhigh", EffortLevel::Xhigh), ("max", EffortLevel::Max)]
+        {
+            let adaptive = crate::serde_json::json!({
+                "model": model,
+                "max_tokens": 4096,
+                "stream_options": {"include_usage": true},
+                "messages": [{"role": "user", "content": "Hello"}],
+                "reasoning_effort": effort,
+            });
+            let result = transform(&adaptive, ProviderFormat::Anthropic).unwrap();
+            let body: CreateMessageParams =
+                crate::serde_json::from_slice(&result.result.into_bytes()).unwrap();
+            assert_eq!(body.thinking.unwrap().thinking_type, ThinkingType::Adaptive);
+            assert_eq!(body.output_config.unwrap().effort, Some(expected_effort));
+        }
         let result = transform(&chat, ProviderFormat::Anthropic).unwrap();
         let body: Value = crate::serde_json::from_slice(&result.result.into_bytes()).unwrap();
         assert_eq!(body["thinking"], native["thinking"]);
