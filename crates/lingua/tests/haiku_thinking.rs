@@ -1,6 +1,7 @@
 #![cfg(all(feature = "openai", feature = "anthropic"))]
 
 use lingua::ProviderFormat;
+use lingua::processing::adapters::adapter_for_format;
 use lingua::processing::transform::{TransformError, transform_request};
 use lingua::serde_json::{self, Value, json};
 
@@ -37,6 +38,16 @@ fn haiku_5_5_translates_effort_and_saved_thinking_settings() {
             json!({"reasoning_effort": "medium"}),
             Some("adaptive"),
             Some("medium"),
+        ),
+        (
+            json!({"reasoning_effort": "xhigh"}),
+            Some("adaptive"),
+            Some("xhigh"),
+        ),
+        (
+            json!({"reasoning_effort": "max"}),
+            Some("adaptive"),
+            Some("max"),
         ),
         (
             json!({"reasoning_budget": 3000}),
@@ -104,5 +115,38 @@ fn haiku_5_5_rejects_between_tools_thinking() {
             ),
             "{model} should reject between_tools"
         );
+    }
+}
+
+// Disabled thinking supports high effort and rejects the two higher levels on both routes.
+#[test]
+fn haiku_5_5_caps_effort_when_thinking_is_disabled() {
+    let source = adapter_for_format(ProviderFormat::Anthropic).unwrap();
+    for (format, model) in ROUTES {
+        let target = adapter_for_format(format).unwrap();
+        for effort in ["high", "xhigh", "max"] {
+            let input = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "messages": [{"role": "user", "content": "What is 2+2?"}],
+                "thinking": {"type": "disabled"},
+                "output_config": {"effort": effort}
+            });
+            let request = source.request_to_universal(input.clone()).unwrap();
+            let result = target.request_from_universal(&request);
+            if effort == "high" {
+                let mut expected = input;
+                if format == ProviderFormat::BedrockAnthropic {
+                    expected.as_object_mut().unwrap().remove("model");
+                    expected["anthropic_version"] = json!("bedrock-2023-05-31");
+                }
+                assert_eq!(result.unwrap(), expected, "{model}");
+            } else {
+                assert!(
+                    matches!(result, Err(TransformError::FromUniversalFailed(_))),
+                    "{model} should reject disabled thinking at {effort}, got {result:?}"
+                );
+            }
+        }
     }
 }

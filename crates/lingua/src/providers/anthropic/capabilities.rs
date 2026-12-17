@@ -8,9 +8,12 @@ use std::sync::LazyLock;
 const OUTPUT_CONFIG_EFFORT_MODEL_PREFIXES: &[&str] = &["claude-opus-4-5", "claude-opus-4-6"];
 static ADAPTIVE_THINKING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?|haiku-5[-.]5|fable-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
+        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?|fable-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
     )
     .expect("valid adaptive thinking model regex")
+});
+static HAIKU_5_5_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[./:@])claude-haiku-5[-.]5($|[-./:@])").expect("valid Haiku 5.5 model regex")
 });
 static SONNET_5_5_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[./:@])claude-sonnet-5[-.]5($|[-/:@])").expect("valid Sonnet 5.5 model regex")
@@ -42,11 +45,11 @@ pub fn supports_output_config_effort(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     // Bedrock/Vertex model IDs wrap the Anthropic model token with provider-specific
     // separators and suffixes (e.g. `us.anthropic.<model>-v1:0`, `anthropic/<model>@...`).
-    // Split on known separators for Opus 4.5/4.6. The adaptive regex handles the other IDs.
+    // Split on known separators for Opus 4.5/4.6. Check the full ID for adaptive models.
     lower
         .split(['.', '/', ':', '@'])
         .any(part_supports_output_config_effort)
-        || ADAPTIVE_THINKING_RE.is_match(&lower)
+        || is_adaptive_thinking_model(&lower)
 }
 
 fn part_supports_output_config_effort(model_part: &str) -> bool {
@@ -58,7 +61,15 @@ fn part_supports_output_config_effort(model_part: &str) -> bool {
 /// Check if a model uses adaptive thinking instead of legacy enabled thinking.
 pub fn supports_adaptive_thinking(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
-    ADAPTIVE_THINKING_RE.is_match(&lower)
+    is_adaptive_thinking_model(&lower)
+}
+
+fn is_adaptive_thinking_model(model: &str) -> bool {
+    ADAPTIVE_THINKING_RE.is_match(model) || HAIKU_5_5_RE.is_match(model)
+}
+
+pub(crate) fn is_haiku_5_5_model(model: &str) -> bool {
+    HAIKU_5_5_RE.is_match(&model.to_ascii_lowercase())
 }
 
 pub(crate) fn supports_between_tools(model: &str) -> bool {

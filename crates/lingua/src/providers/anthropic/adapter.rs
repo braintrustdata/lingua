@@ -562,8 +562,7 @@ impl ProviderAdapter for AnthropicAdapter {
         // Both branches use output_config.format for structured output (never output_format).
         let reasoning_config = req.params.reasoning.as_ref();
         let reasoning_is_disabled = reasoning_config.is_some_and(reasoning_is_disabled);
-        if capabilities::is_opus_5_model(model)
-            && reasoning_is_disabled
+        if reasoning_is_disabled
             && reasoning_config.is_some_and(|config| {
                 matches!(
                     config.effort,
@@ -571,10 +570,18 @@ impl ProviderAdapter for AnthropicAdapter {
                 )
             })
         {
-            return Err(TransformError::FromUniversalFailed(
-                "Claude Opus 5 does not support disabled thinking with xhigh or max effort; enable thinking or lower effort to high or below"
-                    .to_string(),
-            ));
+            let model_name = if capabilities::is_opus_5_model(model) {
+                Some("Claude Opus 5")
+            } else if capabilities::is_haiku_5_5_model(model) {
+                Some("Claude Haiku 5.5")
+            } else {
+                None
+            };
+            if let Some(model_name) = model_name {
+                return Err(TransformError::FromUniversalFailed(format!(
+                    "{model_name} does not support disabled thinking with xhigh or max effort; enable thinking or lower effort to high or below"
+                )));
+            }
         }
         let explicit_between_tools = reasoning_config
             .is_some_and(|config| config.canonical == Some(ReasoningCanonical::BetweenTools));
