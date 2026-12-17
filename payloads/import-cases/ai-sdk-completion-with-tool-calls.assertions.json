@@ -1,0 +1,15 @@
+{
+  "expectedMessageCount": 2,
+  "expectedRolesInOrder": [
+    "user",
+    "assistant"
+  ],
+  "expectedAssistantContentPartTypes": [["text", "tool_call"]],
+  "mustContainText": [
+    "Track my parcel.",
+    "The parcel is still in Denver.",
+    "getParcelStatus",
+    "call_a3",
+    "123"
+  ]
+}

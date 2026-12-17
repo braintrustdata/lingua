@@ -1,0 +1,16 @@
+[
+  {
+    "input": [{ "role": "user", "content": "Track my parcel." }],
+    "output": {
+      "completion": "The parcel is still in Denver.",
+      "toolCalls": [
+        {
+          "type": "tool-call",
+          "toolCallId": "call_a3",
+          "toolName": "getParcelStatus",
+          "input": { "order": "123" }
+        }
+      ]
+    }
+  }
+]
