@@ -121,6 +121,23 @@ const sonnet55BetweenToolsThinking: NonNullable<
   type: "between_tools",
 };
 
+// A request-only case exercised by the shared transform tests without live captures.
+export const haiku55AdaptiveThinkingParam = {
+  "chat-completions": {
+    model: OPENAI_CHAT_COMPLETIONS_MODEL,
+    messages: [{ role: "user", content: "What is 2+2?" }],
+    reasoning_effort: "medium",
+    max_completion_tokens: 4096,
+  },
+  anthropic: {
+    model: "claude-haiku-5-5",
+    messages: [{ role: "user", content: "What is 2+2?" }],
+    max_tokens: 4096,
+    thinking: { type: "adaptive" },
+    output_config: { effort: "medium" },
+  },
+} satisfies Pick<TestCase, "chat-completions" | "anthropic">;
+
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
