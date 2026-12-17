@@ -6,11 +6,11 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 const OUTPUT_CONFIG_EFFORT_MODEL_PREFIXES: &[&str] = &["claude-opus-4-5", "claude-opus-4-6"];
-static OPUS_4_7_OR_LATER_RE: LazyLock<Regex> = LazyLock::new(|| {
+static ADAPTIVE_THINKING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?|fable-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
+        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?|haiku-5[-.]5|fable-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
     )
-    .expect("valid Opus 4.7+ / Sonnet 5+ / Fable model regex")
+    .expect("valid adaptive thinking model regex")
 });
 static SONNET_5_5_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[./:@])claude-sonnet-5[-.]5($|[-/:@])").expect("valid Sonnet 5.5 model regex")
@@ -37,16 +37,16 @@ static ALWAYS_ON_THINKING_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Check if a model supports `output_config.effort` (vs legacy `thinking`).
 ///
-/// Opus 4.5+ and Sonnet 5+ models support this. All models support `thinking` as fallback.
+/// Adaptive models and Opus 4.5/4.6 support this.
 pub fn supports_output_config_effort(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     // Bedrock/Vertex model IDs wrap the Anthropic model token with provider-specific
     // separators and suffixes (e.g. `us.anthropic.<model>-v1:0`, `anthropic/<model>@...`).
-    // Split on known separators for 4.5/4.6, and use a regex for 4.7+.
+    // Split on known separators for Opus 4.5/4.6. The adaptive regex handles the other IDs.
     lower
         .split(['.', '/', ':', '@'])
         .any(part_supports_output_config_effort)
-        || is_opus_4_7_or_later(&lower)
+        || ADAPTIVE_THINKING_RE.is_match(&lower)
 }
 
 fn part_supports_output_config_effort(model_part: &str) -> bool {
@@ -58,7 +58,7 @@ fn part_supports_output_config_effort(model_part: &str) -> bool {
 /// Check if a model uses adaptive thinking instead of legacy enabled thinking.
 pub fn supports_adaptive_thinking(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
-    is_opus_4_7_or_later(&lower)
+    ADAPTIVE_THINKING_RE.is_match(&lower)
 }
 
 pub(crate) fn supports_between_tools(model: &str) -> bool {
@@ -137,10 +137,6 @@ fn strips_sampling_params(model: &str) -> bool {
     )
 }
 
-fn is_opus_4_7_or_later(model: &str) -> bool {
-    OPUS_4_7_OR_LATER_RE.is_match(model)
-}
-
 fn is_always_on_thinking(model: &str) -> bool {
     ALWAYS_ON_THINKING_RE.is_match(model)
 }
@@ -201,9 +197,9 @@ mod tests {
             assert_eq!(obj.len(), 1, "sampling parameters survived for {model}");
             assert_eq!(obj["max_tokens"], Value::from(1024));
         }
-        // Sampling policy must not imply a thinking capability.
-        assert!(!supports_adaptive_thinking("claude-haiku-5-5"));
-        assert!(!supports_output_config_effort("claude-haiku-5-5"));
+        // Fixed sampling alone does not imply adaptive thinking or effort support.
+        assert!(!supports_adaptive_thinking("claude-future-6"));
+        assert!(!supports_output_config_effort("claude-future-6"));
     }
 
     #[test]
@@ -344,6 +340,32 @@ mod tests {
         }
         for model in legacy_models {
             assert!(!supports_adaptive_thinking(model), "model: {}", model);
+        }
+    }
+
+    // Route prefixes and version suffixes should resolve to the same Haiku 5.5 capabilities.
+    #[test]
+    fn test_haiku_5_5_thinking_capabilities() {
+        for model in [
+            "claude-haiku-5-5",
+            "CLAUDE-HAIKU-5.5",
+            "claude-haiku-5-5-20261001",
+            "anthropic.claude-haiku-5-5",
+            "global.anthropic.claude-haiku-5-5",
+            "us.anthropic.claude-haiku-5-5-v1:0",
+        ] {
+            assert!(supports_adaptive_thinking(model), "{model}");
+            assert!(supports_output_config_effort(model), "{model}");
+            assert!(!supports_between_tools(model), "{model}");
+        }
+
+        for model in [
+            "claude-haiku-4-5",
+            "claude-haiku-5-50",
+            "not-claude-haiku-5-5",
+        ] {
+            assert!(!supports_adaptive_thinking(model), "{model}");
+            assert!(!supports_output_config_effort(model), "{model}");
         }
     }
 

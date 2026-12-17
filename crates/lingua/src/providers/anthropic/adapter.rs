@@ -556,9 +556,9 @@ impl ProviderAdapter for AnthropicAdapter {
         obj.insert("max_tokens".into(), Value::Number(max_tokens.into()));
 
         // Determine reasoning style based on model capability and source:
-        // - Opus 4.7+ → thinking.type=adaptive + output_config.effort
-        // - Opus 4.5/4.6 with effort canonical → output_config.effort
-        // - All other cases → thinking object (legacy, broad model support)
+        // Adaptive models use thinking.type=adaptive and translate saved budgets to effort.
+        // Opus 4.5/4.6 can use output_config.effort when effort is canonical.
+        // Legacy budget-based models use thinking.type=enabled with budget_tokens.
         // Both branches use output_config.format for structured output (never output_format).
         let reasoning_config = req.params.reasoning.as_ref();
         let reasoning_is_disabled = reasoning_config.is_some_and(reasoning_is_disabled);
