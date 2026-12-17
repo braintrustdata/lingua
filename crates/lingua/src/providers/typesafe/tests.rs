@@ -473,6 +473,25 @@ fn rejects_system_one_answers_that_do_not_match_the_request() {
 }
 
 #[test]
+fn decision_priority_round_trips_except_for_jev() {
+    for (model, expected) in [("custom-model", Some("realtime")), ("jev-latest", None)] {
+        let request = serde_json::from_value(json!({
+            "model": model, "input": "hello", "priority": "realtime",
+            "questions": [{"type": "predicate", "name": "q", "instructions": "Greeting?"}]
+        }))
+        .unwrap();
+        let body = TypeSafeAdapter.request_from_universal(request).unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["priority"], json!(expected));
+        let restored = TypeSafeAdapter.request_to_universal(payload).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap()["priority"],
+            json!(expected)
+        );
+    }
+}
+
+#[test]
 fn body_conversion_rejects_header_only_typesafe_options() {
     let request: UniversalDecisionRequest = serde_json::from_value(json!({
         "model":"jev-latest","input":"x","questions":[],
