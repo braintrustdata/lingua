@@ -432,7 +432,13 @@ pub fn try_import_ai_sdk_prompt_message(value: &impl ImportValue) -> Option<Mess
             AISDKContentPartCompat::deserialize(part).ok()?;
         }
     }
-    parse_message(message)
+    let parsed = parse_message(message);
+    #[cfg(feature = "openai")]
+    let parsed = parsed.map(|mut msg| {
+        super::restore_assistant_tool_calls(value, &mut msg);
+        msg
+    });
+    parsed
 }
 
 fn parse_message_sequence(value: &Value) -> Option<Vec<Message>> {
@@ -700,6 +706,64 @@ pub(crate) fn try_parse_ai_sdk_for_import(data: &impl ImportValue) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn keeps_calls_alongside_prompt_text_and_links_the_result() {
+        for spelling in ["toolCalls", "tool_calls"] {
+            let input = crate::serde_json::json!({
+                "system": "Check the calendar.",
+                "messages": [{
+                    "role": "assistant",
+                    "content": "Checking availability.",
+                    (spelling): [{
+                        "id": "slot-1", "type": "function",
+                        "function": {"name": "lookup", "arguments": "{\"day\":5}"}
+                    }]
+                }, {
+                    "role": "tool", "content": [{
+                        "type": "tool-result", "toolCallId": "slot-1", "toolName": "lookup", "output": "Booked"
+                    }]
+                }]
+            });
+            let messages = try_parse_ai_sdk_for_import(&input).unwrap();
+            let [
+                Message::System { .. },
+                Message::Assistant {
+                    content: AssistantContent::Array(parts),
+                    ..
+                },
+                Message::Tool { content },
+            ] = messages.as_slice()
+            else {
+                panic!("expected a complete tool exchange: {messages:?}");
+            };
+            assert!(matches!(
+                parts.as_slice(),
+                [AssistantContentPart::Text(text), AssistantContentPart::ToolCall { tool_call_id, tool_name, .. }]
+                    if text.text == "Checking availability." && tool_call_id == "slot-1" && tool_name == "lookup"
+            ));
+            assert!(matches!(
+                content.as_slice(),
+                [ToolContentPart::ToolResult(result)] if result.tool_call_id == "slot-1" && result.output == "Booked"
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn prompt_call_also_listed_in_content_is_imported_once() {
+        let value = crate::serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "tool-call", "toolCallId": "slot-1", "toolName": "lookup", "input": {}}],
+            "toolCalls": [{"id": "slot-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
+        });
+        assert!(matches!(
+            try_import_ai_sdk_prompt_message(&value),
+            Some(Message::Assistant {content: AssistantContent::Array(parts), ..})
+                if matches!(parts.as_slice(), [AssistantContentPart::ToolCall { .. }])
+        ));
+    }
 
     #[test]
     fn rejects_native_content_even_with_system() {

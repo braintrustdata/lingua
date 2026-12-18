@@ -423,6 +423,10 @@ fn import_mixed_message_item<V: ImportValue>(
         }
     }
 
+    #[cfg(feature = "openai")]
+    if let Some([message]) = parsed_messages.as_deref_mut() {
+        restore_assistant_tool_calls(item, message);
+    }
     let Some(parsed_messages) = parsed_messages else {
         import
             .errors
@@ -645,7 +649,7 @@ enum LenientAssistantContentPartCompat {
 #[derive(Debug, Clone, Deserialize)]
 struct ReasoningAssistantMessageCompat {
     #[serde(rename = "role")]
-    _role: ReasoningAssistantRole,
+    _role: AssistantRole,
     #[serde(deserialize_with = "crate::import_parse::deserialize_content_list")]
     content: Vec<LenientAssistantContentPartCompat>,
     #[serde(default)]
@@ -656,9 +660,61 @@ struct ReasoningAssistantMessageCompat {
 
 #[cfg(feature = "openai")]
 #[derive(Debug, Clone, Deserialize)]
-enum ReasoningAssistantRole {
+enum AssistantRole {
     #[serde(rename = "assistant")]
     Assistant,
+}
+
+#[cfg(feature = "openai")]
+fn restore_assistant_tool_calls(item: &impl ImportValue, message: &mut Message) {
+    #[derive(Deserialize)]
+    struct AssistantCalls {
+        #[serde(rename = "role")]
+        _role: AssistantRole,
+        tool_calls: Option<Vec<openai::ToolCall>>,
+        #[serde(rename = "toolCalls")]
+        camel_calls: Option<Vec<openai::ToolCall>>,
+        reasoning_signature: Option<String>,
+    }
+    let Message::Assistant { content, .. } = message else {
+        return;
+    };
+    let Some(fields) = item.parse::<AssistantCalls>() else {
+        return;
+    };
+    let Some(mut calls) = fields
+        .tool_calls
+        .or(fields.camel_calls)
+        .filter(|v| !v.is_empty())
+    else {
+        return;
+    };
+    if let AssistantContent::Array(parts) = content {
+        let existing: std::collections::HashSet<_> = parts
+            .iter()
+            .filter_map(|p| {
+                if let AssistantContentPart::ToolCall { tool_call_id, .. } = p {
+                    Some(tool_call_id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        calls.retain(|call| !existing.contains(call.id.as_str()));
+    }
+    if calls.is_empty() {
+        return;
+    }
+    let original = std::mem::replace(content, AssistantContent::Array(Vec::new()));
+    let mut parts = match original {
+        AssistantContent::String(text) if text.is_empty() => Vec::new(),
+        other => crate::universal::transform::assistant_content_to_parts(other),
+    };
+    parts.extend(assistant_content_parts_from_openai_tool_calls(
+        calls,
+        fields.reasoning_signature,
+    ));
+    *content = AssistantContent::Array(parts);
 }
 
 #[cfg(feature = "openai")]
@@ -1537,6 +1593,30 @@ mod tests {
                 encrypted_content: Some(encrypted_content),
             }] if text == "internal reasoning" && encrypted_content == "reasoning-signature"
         ));
+    }
+
+    #[test]
+    fn imports_camel_case_function_calls_with_or_without_reasoning() {
+        for content in [
+            Value::Null,
+            crate::serde_json::json!([{ "type": "reasoning", "text": "Check availability" }]),
+        ] {
+            let parts = import_assistant_parts(crate::serde_json::json!([{
+                "role": "assistant",
+                "content": content,
+                "toolCalls": [{
+                    "id": "call_71",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{\"ticket\":71}"}
+                }]
+            }]));
+            assert!(matches!(
+                parts.last(),
+                Some(AssistantContentPart::ToolCall { tool_call_id, tool_name, arguments, .. })
+                    if tool_call_id == "call_71" && tool_name == "lookup"
+                        && arguments.to_string() == "{\"ticket\":71}"
+            ));
+        }
     }
 
     #[test]

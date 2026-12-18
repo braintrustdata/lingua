@@ -191,7 +191,7 @@ fn user_content_to_parts(content: UserContent) -> Vec<UserContentPart> {
 }
 
 /// Convert AssistantContent to Vec<AssistantContentPart>.
-fn assistant_content_to_parts(content: AssistantContent) -> Vec<AssistantContentPart> {
+pub(crate) fn assistant_content_to_parts(content: AssistantContent) -> Vec<AssistantContentPart> {
     match content {
         AssistantContent::String(text) => vec![AssistantContentPart::Text(TextContentPart {
             text,
