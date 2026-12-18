@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { assert, describe, expect, test } from "vitest";
 import { paramsCases } from "../../cases/params";
 import {
   STREAMING_PAIRS,
@@ -78,6 +78,19 @@ test("Haiku 5.5 requests omit deprecated sampling parameters", () => {
   for (const parameter of ["temperature", "top_p", "top_k"]) {
     expect(request).not.toHaveProperty(parameter);
   }
+});
+
+test("Haiku 5.5 translates explicit effort to an adaptive thinking payload", () => {
+  const { "chat-completions": input, anthropic: expected } =
+    paramsCases.haiku55AdaptiveThinkingParam;
+  assert(input && expected);
+  const request = transformAndValidateRequest(
+    input,
+    "Anthropic",
+    "anthropic",
+    expected.model
+  );
+  expect(request).toEqual(expected);
 });
 
 function findPair(

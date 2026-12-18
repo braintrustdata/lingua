@@ -9939,6 +9939,53 @@ exports[`chat-completions → anthropic > googleToolCallThoughtSignatureReplayPa
 }
 `;
 
+exports[`chat-completions → anthropic > haiku55AdaptiveThinkingParam > request 1`] = `
+{
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "content": "What is 2+2?",
+      "role": "user",
+    },
+  ],
+  "model": "claude-haiku-5-5",
+  "output_config": {
+    "effort": "medium",
+  },
+  "thinking": {
+    "type": "adaptive",
+  },
+}
+`;
+
+exports[`chat-completions → anthropic > haiku55AdaptiveThinkingParam > response 1`] = `
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "annotations": [],
+        "content": "2 + 2 = **4**",
+        "role": "assistant",
+      },
+    },
+  ],
+  "created": 0,
+  "id": "chatcmpl-011Ci8L9gNbbqvBGH1BPUw1s",
+  "model": "claude-haiku-5-5",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 12,
+    "prompt_tokens": 15,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+    },
+    "total_tokens": 27,
+  },
+}
+`;
+
 exports[`chat-completions → anthropic > haiku55SamplingParams > request 1`] = `
 {
   "max_tokens": 4096,

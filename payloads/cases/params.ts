@@ -121,10 +121,36 @@ const sonnet55BetweenToolsThinking: NonNullable<
   type: "between_tools",
 };
 
+const haiku55AdaptiveThinkingRequest = {
+  model: "claude-haiku-5-5",
+  messages: [{ role: "user", content: "What is 2+2?" }],
+  max_tokens: 4096,
+  thinking: { type: "adaptive" },
+  output_config: { effort: "medium" },
+} satisfies AnthropicMessageCreateParams;
+
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
 export const paramsCases: TestCaseCollection = {
+  haiku55AdaptiveThinkingParam: {
+    "chat-completions": {
+      model: OPENAI_MINI_REASONING_MODEL,
+      messages: [{ role: "user", content: "What is 2+2?" }],
+      reasoning_effort: "medium",
+      max_completion_tokens: 4096,
+    },
+    anthropic: haiku55AdaptiveThinkingRequest,
+    responses: null,
+    google: null,
+    bedrock: null,
+    "bedrock-anthropic": {
+      ...haiku55AdaptiveThinkingRequest,
+      model: "global.anthropic.claude-haiku-5-5",
+    },
+    transformTargets: ["anthropic"],
+  },
+
   chatCompletionsVertexLabelsParam: {
     "chat-completions": chatCompletionsVertexLabelsRequest,
     responses: null,

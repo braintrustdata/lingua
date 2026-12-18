@@ -556,14 +556,13 @@ impl ProviderAdapter for AnthropicAdapter {
         obj.insert("max_tokens".into(), Value::Number(max_tokens.into()));
 
         // Determine reasoning style based on model capability and source:
-        // - Opus 4.7+ → thinking.type=adaptive + output_config.effort
-        // - Opus 4.5/4.6 with effort canonical → output_config.effort
-        // - All other cases → thinking object (legacy, broad model support)
+        // Adaptive models use thinking.type=adaptive and translate saved budgets to effort.
+        // Opus 4.5/4.6 can use output_config.effort when effort is canonical.
+        // Legacy budget-based models use thinking.type=enabled with budget_tokens.
         // Both branches use output_config.format for structured output (never output_format).
         let reasoning_config = req.params.reasoning.as_ref();
         let reasoning_is_disabled = reasoning_config.is_some_and(reasoning_is_disabled);
-        if capabilities::is_opus_5_model(model)
-            && reasoning_is_disabled
+        if reasoning_is_disabled
             && reasoning_config.is_some_and(|config| {
                 matches!(
                     config.effort,
@@ -571,10 +570,18 @@ impl ProviderAdapter for AnthropicAdapter {
                 )
             })
         {
-            return Err(TransformError::FromUniversalFailed(
-                "Claude Opus 5 does not support disabled thinking with xhigh or max effort; enable thinking or lower effort to high or below"
-                    .to_string(),
-            ));
+            let model_name = if capabilities::is_opus_5_model(model) {
+                Some("Claude Opus 5")
+            } else if capabilities::is_haiku_5_5_model(model) {
+                Some("Claude Haiku 5.5")
+            } else {
+                None
+            };
+            if let Some(model_name) = model_name {
+                return Err(TransformError::FromUniversalFailed(format!(
+                    "{model_name} does not support disabled thinking with xhigh or max effort; enable thinking or lower effort to high or below"
+                )));
+            }
         }
         let explicit_between_tools = reasoning_config
             .is_some_and(|config| config.canonical == Some(ReasoningCanonical::BetweenTools));
