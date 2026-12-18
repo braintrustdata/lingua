@@ -244,28 +244,20 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
         return None;
     }
 
-    let mut content_type = None;
+    // Try to extract content type
+    let content_type = parsed
+        .query_pairs()
+        .find(|(key, _)| matches!(key.as_ref(), "response-content-type" | "rsct"))
+        .map(|(_, value)| value.into_owned());
 
-    // Handle case where this is an S3 pre-signed URL
-    if parsed.query_pairs().any(|(k, _)| k == "X-Amz-Expires") {
-        // Try to extract filename from response-content-disposition
-        if let Some((_, disposition)) = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "response-content-disposition")
-        {
-            // Simple parsing: look for filename="..." or filename*=...
-            if let Some(fname) = parse_content_disposition(&disposition) {
-                filename = fname;
-            }
-        }
-
-        // Try to extract content type
-        if let Some((_, ct)) = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "response-content-type")
-        {
-            content_type = Some(ct.to_string());
-        }
+    // Try to extract filename from response-content-disposition
+    if let Some(name) = parsed
+        .query_pairs()
+        .find(|(key, _)| matches!(key.as_ref(), "response-content-disposition" | "rscd"))
+        // Simple parsing: look for filename="..." or filename*=...
+        .and_then(|(_, value)| parse_content_disposition(&value))
+    {
+        filename = name;
     }
 
     // URL decode the filename
@@ -1112,10 +1104,33 @@ mod tests {
     }
 
     #[test]
+    fn infer_media_type_from_query_without_signing_parameters() {
+        for (query, filename, mime_type) in [
+            ("response-content-type=audio%2Fogg", "key", "audio/ogg"),
+            ("rsct=image%2Fpng", "key", "image/png"),
+            (
+                "response-content-disposition=filename=%22report.pdf%22",
+                "report.pdf",
+                "application/pdf",
+            ),
+            ("rscd=filename=%22call.ogg%22", "call.ogg", "audio/ogg"),
+        ] {
+            let url = format!("https://example.com/key?{query}");
+            let metadata = parse_file_metadata_from_url(&url).unwrap();
+            assert_eq!(metadata.filename, filename, "{query}");
+            assert_eq!(
+                infer_mime_type_from_reference(None, Some(&url)).as_deref(),
+                Some(mime_type),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn test_infer_mime_type_from_reference_uses_signed_url_content_type() {
         assert_eq!(
             infer_mime_type_from_reference(
-                Some("sample.mp3"),
+                Some("sample.png"),
                 Some(
                     "https://example.com/file?X-Amz-Expires=60&response-content-type=audio%2Fmpeg"
                 )
