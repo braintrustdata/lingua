@@ -1031,7 +1031,15 @@ impl TrajectoryStream {
             }
             match self.roles[index] {
                 Role::Ignored => {}
-                Role::Voice => self.advance_voice(index, &mut events)?,
+                Role::Voice => {
+                    if let Some(&second) = self.voice.speech_pairs.get(&index) {
+                        if !self.ready[second] {
+                            break;
+                        }
+                        self.voice.resolve_speech_pair(&self.spans, index, second);
+                    }
+                    self.advance_voice(index, &mut events)?;
+                }
                 _ => self.advance(index, &mut events)?,
             }
             let remaining = self
