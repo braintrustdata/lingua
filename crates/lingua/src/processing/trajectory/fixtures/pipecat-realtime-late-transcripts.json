@@ -1,0 +1,250 @@
+[
+  {
+    "created": "2026-12-18T14:56:05.418Z",
+    "id": "e0f7d379-0423-4935-a829-bbe5a8264d35",
+    "metadata": {"caller": "scripted simulated caller, synthetic macOS say speech", "demo": "pipecat-openai-realtime-native-speech", "model": "gpt-realtime", "ticket": "SDK-846"},
+    "metrics": {"duration": 34.48414993286133, "end": 1797605799.902835, "start": 1797605765.418685},
+    "output": {"agent_audio_bytes_received_by_caller": 493440},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 1, "name": "SDK-846 Pipecat Realtime demo", "type": "task"},
+    "span_id": "6d9e04c6a53c092d"
+  },
+  {
+    "created": "2026-12-18T14:56:05.421Z",
+    "id": "f388ec13-5167-40e0-bd5b-19c8e069a620",
+    "input": {"audio": {"part-0": {"content_type": "audio/ogg", "filename": "part-0.ogg", "key": "ebd6ed77-d81b-4b02-a8db-22e35ec6e357", "type": "braintrust_attachment"}}},
+    "metadata": {"audio.participants": {"participant-0": {"label": "Agent connection", "type": "agent"}}, "audio.schema.version": "3.2.0", "audio.segments": {"part-0": {"attachment": {"ref": "/input/audio/part-0"}, "attributes": {"opus.application": "audio", "opus.bitrate_bps": 64000, "opus.complexity": 10}, "channels": {"0": {"sources": ["session-input"]}, "1": {"sources": ["agent-output"]}}, "duration_ms": 31004, "encoding": "opus", "mime_type": "audio/ogg", "sample_rate_hz": 48000, "start_offset_ms": 0, "state": "ready"}}, "audio.sources": {"agent-output": {}, "session-input": {}}, "audio.timeline": {"origin_unix_ms": 1797605765421}, "contrib.pipecat.terminal_frame": "EndFrame", "framework": "pipecat"},
+    "metrics": {"duration": 33.040090799331665, "end": 1797605798.4611337, "start": 1797605765.421043},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 2, "name": "session", "type": "task"},
+    "span_id": "693647b60d9d6830",
+    "span_parents": ["6d9e04c6a53c092d"]
+  },
+  {
+    "created": "2026-12-18T14:56:14.675Z",
+    "id": "9c104a7d-8899-424c-966d-875a6c7af639",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}, {"content": "Greet me in one short sentence and ask how you can help.", "role": "user"}],
+    "metadata": {"contrib.pipecat.response_id": "resp_EwTfS7eccoZlI0hlNQd0x", "contrib.pipecat.session_id": "sess_EwTfRBJjJ2PjvIMWPkr3q", "contrib.pipecat.usage": {"input_token_details": {"audio_tokens": 0, "cached_tokens": 0, "cached_tokens_details": {"audio_tokens": 0, "image_tokens": 0, "text_tokens": 0}, "image_tokens": 0, "text_tokens": 40}, "input_tokens": 40, "output_token_details": {"audio_tokens": 41, "text_tokens": 20}, "output_tokens": 61, "total_tokens": 101}, "model": "gpt-realtime", "provider": "openai", "tool_choice": "auto"},
+    "metrics": {"completion_audio_tokens": 41, "completion_tokens": 61, "duration": 0.9087300300598145, "end": 1797605775.2387056, "estimated_cost": 0.003104, "prompt_audio_tokens": 0, "prompt_cached_audio_tokens": 0, "prompt_cached_tokens": 0, "prompt_tokens": 40, "start": 1797605774.3299756, "time_to_first_token": 0.3537985417060554, "tokens": 101},
+    "output": [{"finish_reason": "stop", "index": 0, "message": {"content": [{"text": "Hi there, how can I help you today?", "type": "text"}, {"file": {"byte_size": 98444, "file_data": {"content_type": "audio/wav", "filename": "response-0.wav", "key": "876e65b3-2cb8-4332-ac35-99c55e89d3e2", "type": "braintrust_attachment"}, "filename": "response-0.wav"}, "type": "file"}], "role": "assistant"}}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 5, "name": "pipecat.llm_response", "type": "llm"},
+    "span_id": "62d299a9880f92fd",
+    "span_parents": ["4b941d8fb9b77798"]
+  },
+  {
+    "created": "2026-12-18T14:56:14.675Z",
+    "id": "8b68b28b-d446-4825-8db9-6780f8ed83af",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}, {"content": "Greet me in one short sentence and ask how you can help.", "role": "user"}],
+    "metadata": {"model": "gpt-realtime", "provider": "openai", "turn.id": "bd871f1ea8111a46"},
+    "metrics": {"duration": 0.9087300300598145, "end": 1797605775.2387056, "start": 1797605774.3299756},
+    "output": [{"content": "Hi there, how can I help you today?", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 4, "name": "llm_response", "type": "task"},
+    "span_id": "4b941d8fb9b77798",
+    "span_parents": ["bd871f1ea8111a46"]
+  },
+  {
+    "created": "2026-12-18T14:56:14.674Z",
+    "id": "b1d89b03-a117-46f6-9ed4-561d73bb4def",
+    "metadata": {"turn.id": "bd871f1ea8111a46", "turn.incomplete": false},
+    "metrics": {"duration": 2.5026144981384277, "end": 1797605776.83259, "start": 1797605774.3299756},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 3, "name": "agent_turn", "type": "task"},
+    "span_id": "bd871f1ea8111a46",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:15.235Z",
+    "id": "54a76cf6-dbdc-4ada-844a-5d8c401e7efd",
+    "metadata": {"contrib.pipecat.item_id": "item_EwTfSBXmGiLhe7isdYpWW", "turn.id": "bd871f1ea8111a46"},
+    "metrics": {"duration": 0.5517315864562988, "end": 1797605775.2361465, "start": 1797605774.6844149},
+    "output": [{"content": "Hi there, how can I help you today?", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 7, "name": "transcript_received", "type": "task"},
+    "span_id": "283d8c7da4188d53",
+    "span_parents": ["bd871f1ea8111a46"]
+  },
+  {
+    "created": "2026-12-18T14:56:14.823Z",
+    "id": "b6148f61-f06a-4142-b866-fb8c89189fa5",
+    "metadata": {"audio.participant_ids": ["participant-0"], "audio.selections": {"selection-0": {"end_offset_ms": 11449, "start_offset_ms": 9367}}, "audio.source_id": "agent-output", "contrib.pipecat.interrupted": false},
+    "metrics": {"duration": 2.041111707687378, "end": 1797605776.8289993, "start": 1797605774.7878876},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 6, "name": "agent_speech", "type": "task"},
+    "span_id": "f76d4f35c40e2c0c",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:17.745Z",
+    "id": "f66c7b3f-b039-43b7-aa37-e6f73b9f321c",
+    "metadata": {"audio.source_id": "session-input", "turn.id": "c7483ddb9c0da4dd"},
+    "metrics": {"duration": 4.907013416290283, "end": 1797605782.650559, "start": 1797605777.7435455},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 9, "name": "user_speech", "type": "task"},
+    "span_id": "ad6d23c538f4c5ea",
+    "span_parents": ["c7483ddb9c0da4dd"]
+  },
+  {
+    "created": "2026-12-18T14:56:17.744Z",
+    "id": "b5d16a68-6844-4961-953f-9468041713ab",
+    "metadata": {"turn.id": "c7483ddb9c0da4dd", "turn.incomplete": false},
+    "metrics": {"duration": 4.906721115112305, "end": 1797605782.6508842, "start": 1797605777.744163},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 8, "name": "user_turn", "type": "task"},
+    "span_id": "c7483ddb9c0da4dd",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:22.979Z",
+    "id": "99d3506d-a61f-4cb8-bcbd-c5b31028e7c6",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}],
+    "metadata": {"contrib.pipecat.response_id": "resp_EwTfaWpQB9xMmlQfNfRre", "contrib.pipecat.session_id": "sess_EwTfRBJjJ2PjvIMWPkr3q", "contrib.pipecat.usage": {"input_token_details": {"audio_tokens": 92, "cached_tokens": 0, "cached_tokens_details": {"audio_tokens": 0, "image_tokens": 0, "text_tokens": 0}, "image_tokens": 0, "text_tokens": 70}, "input_tokens": 162, "output_token_details": {"audio_tokens": 62, "text_tokens": 26}, "output_tokens": 88, "total_tokens": 250}, "model": "gpt-realtime", "provider": "openai", "tool_choice": "auto"},
+    "metrics": {"completion_audio_tokens": 62, "completion_tokens": 88, "duration": 1.1402108669281006, "end": 1797605783.7990496, "estimated_cost": 0.007608, "prompt_audio_tokens": 92, "prompt_cached_audio_tokens": 0, "prompt_cached_tokens": 0, "prompt_tokens": 162, "start": 1797605782.6588387, "time_to_first_token": 0.3329659169539809, "tokens": 250},
+    "output": [{"finish_reason": "stop", "index": 0, "message": {"content": [{"text": "Sure! How about \"Bubbles\" or \"Finley\"?", "type": "text"}, {"file": {"byte_size": 148844, "file_data": {"content_type": "audio/wav", "filename": "response-0.wav", "key": "9036e515-eafb-4a16-9da0-47a5f309f8ac", "type": "braintrust_attachment"}, "filename": "response-0.wav"}, "type": "file"}], "role": "assistant"}}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 12, "name": "pipecat.llm_response", "type": "llm"},
+    "span_id": "744b4e8015eda34f",
+    "span_parents": ["0db02c6ce1c8a3e8"]
+  },
+  {
+    "created": "2026-12-18T14:56:22.979Z",
+    "id": "6497c109-8705-48cd-905c-3ad783a17e8c",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}],
+    "metadata": {"links": [{"attributes": {"braintrust.relationship.type": "uses_context"}, "context": {"spanId": "ad6d23c538f4c5ea", "traceFlags": 1, "traceId": "01a289a7312b7b7d9d175dc5757d0e91"}}], "model": "gpt-realtime", "provider": "openai", "turn.id": "b6bdfe40be82bf79"},
+    "metrics": {"duration": 1.1402108669281006, "end": 1797605783.7990496, "start": 1797605782.6588387},
+    "output": [{"content": "Sure! How about \"Bubbles\" or \"Finley\"?", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 11, "name": "llm_response", "type": "task"},
+    "span_id": "0db02c6ce1c8a3e8",
+    "span_parents": ["b6bdfe40be82bf79"]
+  },
+  {
+    "created": "2026-12-18T14:56:22.978Z",
+    "id": "ab54dcb0-9eb6-419e-b014-83109eafe3ee",
+    "metadata": {"turn.id": "b6bdfe40be82bf79", "turn.incomplete": false},
+    "metrics": {"duration": 3.4928839206695557, "end": 1797605786.151723, "start": 1797605782.6588387},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 10, "name": "agent_turn", "type": "task"},
+    "span_id": "b6bdfe40be82bf79",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:23.798Z",
+    "id": "484bbd08-b12b-4f73-9c4f-2e59926a88ea",
+    "metadata": {"contrib.pipecat.item_id": "item_EwTfaSoUto289xDMHoxDj", "turn.id": "b6bdfe40be82bf79"},
+    "metrics": {"duration": 0.8070755004882812, "end": 1797605783.7989109, "start": 1797605782.9918354},
+    "output": [{"content": "Sure! How about \"Bubbles\" or \"Finley\"?", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 14, "name": "transcript_received", "type": "task"},
+    "span_id": "57fb6f7e61e21019",
+    "span_parents": ["b6bdfe40be82bf79"]
+  },
+  {
+    "created": "2026-12-18T14:56:23.069Z",
+    "id": "d464d9de-0159-4af6-8892-beb075be3cf1",
+    "metadata": {"audio.participant_ids": ["participant-0"], "audio.selections": {"selection-0": {"end_offset_ms": 20769, "start_offset_ms": 17648}}, "audio.source_id": "agent-output", "contrib.pipecat.interrupted": false},
+    "metrics": {"duration": 3.080965995788574, "end": 1797605786.1501307, "start": 1797605783.0691648},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 13, "name": "agent_speech", "type": "task"},
+    "span_id": "160ae7f01127012c",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:25.171Z",
+    "id": "4aace471-7200-425d-9461-1399f20594c4",
+    "metadata": {"audio.source_id": "session-input", "contrib.pipecat.item_id": "item_EwTfVS9AW7whHTQqBq80E", "links": [{"attributes": {"braintrust.relationship.type": "transcribes"}, "context": {"spanId": "ad6d23c538f4c5ea", "traceFlags": 1, "traceId": "01a289a7312b7b7d9d175dc5757d0e91"}}]},
+    "metrics": {"duration": 0.0026488304138183594, "end": 1797605785.172001, "start": 1797605785.169352},
+    "output": [{"content": "Hi, I just got a pet goldfish. Can you suggest a fun name for it?", "role": "user"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 15, "name": "transcript_received", "type": "task"},
+    "span_id": "44aad925c316bdc2",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:27.058Z",
+    "id": "4065f870-26de-40b5-bc9d-4904fcfa7302",
+    "metadata": {"audio.source_id": "session-input", "turn.id": "ee12a3879c3f9a1e"},
+    "metrics": {"duration": 2.854461908340454, "end": 1797605789.912242, "start": 1797605787.05778},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 17, "name": "user_speech", "type": "task"},
+    "span_id": "497048fdd0641d77",
+    "span_parents": ["ee12a3879c3f9a1e"]
+  },
+  {
+    "created": "2026-12-18T14:56:27.058Z",
+    "id": "ac829555-cc50-4e73-a45f-2eb6698917a0",
+    "metadata": {"turn.id": "ee12a3879c3f9a1e", "turn.incomplete": false},
+    "metrics": {"duration": 2.854841947555542, "end": 1797605789.91281, "start": 1797605787.057968},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 16, "name": "user_turn", "type": "task"},
+    "span_id": "ee12a3879c3f9a1e",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:30.232Z",
+    "id": "ed65fe68-f652-49be-a795-999e0a062a41",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}],
+    "metadata": {"contrib.pipecat.response_id": "resp_EwTfhkAquu3hsgPpjR89T", "contrib.pipecat.session_id": "sess_EwTfRBJjJ2PjvIMWPkr3q", "contrib.pipecat.usage": {"input_token_details": {"audio_tokens": 144, "cached_tokens": 0, "cached_tokens_details": {"audio_tokens": 0, "image_tokens": 0, "text_tokens": 0}, "image_tokens": 0, "text_tokens": 98}, "input_tokens": 242, "output_token_details": {"audio_tokens": 101, "text_tokens": 32}, "output_tokens": 133, "total_tokens": 375}, "model": "gpt-realtime", "provider": "openai", "tool_choice": "auto"},
+    "metrics": {"completion_audio_tokens": 101, "completion_tokens": 133, "duration": 1.4980981349945068, "end": 1797605791.4163244, "estimated_cost": 0.011976, "prompt_audio_tokens": 144, "prompt_cached_audio_tokens": 0, "prompt_cached_tokens": 0, "prompt_tokens": 242, "start": 1797605789.9182262, "time_to_first_token": 0.3312119171023369, "tokens": 375},
+    "output": [{"finish_reason": "stop", "index": 0, "message": {"content": [{"text": "Feed your goldfish small amounts twice a day, and be careful not to overfeed.", "type": "text"}, {"file": {"byte_size": 242444, "file_data": {"content_type": "audio/wav", "filename": "response-0.wav", "key": "1dcdcc19-0847-4f16-9682-9b78ba33803b", "type": "braintrust_attachment"}, "filename": "response-0.wav"}, "type": "file"}], "role": "assistant"}}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 20, "name": "pipecat.llm_response", "type": "llm"},
+    "span_id": "784cb49d71a9e557",
+    "span_parents": ["10ae48269b37533b"]
+  },
+  {
+    "created": "2026-12-18T14:56:30.232Z",
+    "id": "921d8238-c2ff-4573-86a6-190079d5c9eb",
+    "input": [{"content": "You are a friendly pet-store voice assistant. Speak English. Keep each answer to one or two short sentences.", "role": "system"}],
+    "metadata": {"links": [{"attributes": {"braintrust.relationship.type": "uses_context"}, "context": {"spanId": "497048fdd0641d77", "traceFlags": 1, "traceId": "01a289a7312b7b7d9d175dc5757d0e91"}}], "model": "gpt-realtime", "provider": "openai", "turn.id": "4a99b0d5b267b30a"},
+    "metrics": {"duration": 1.4980981349945068, "end": 1797605791.4163244, "start": 1797605789.9182262},
+    "output": [{"content": "Feed your goldfish small amounts twice a day, and be careful not to overfeed.", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 19, "name": "llm_response", "type": "task"},
+    "span_id": "10ae48269b37533b",
+    "span_parents": ["4a99b0d5b267b30a"]
+  },
+  {
+    "created": "2026-12-18T14:56:30.232Z",
+    "id": "db7cbe7f-5a60-460d-9d0b-b4b88e337f72",
+    "metadata": {"turn.id": "4a99b0d5b267b30a", "turn.incomplete": false},
+    "metrics": {"duration": 5.468155384063721, "end": 1797605795.3863816, "start": 1797605789.9182262},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 18, "name": "agent_turn", "type": "task"},
+    "span_id": "4a99b0d5b267b30a",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:31.410Z",
+    "id": "479a138b-b20b-4cae-af9e-3e2d766eb66d",
+    "metadata": {"contrib.pipecat.item_id": "item_EwTfhAWrBwJk51atrQcQs", "turn.id": "4a99b0d5b267b30a"},
+    "metrics": {"duration": 1.1608238220214844, "end": 1797605791.410292, "start": 1797605790.249468},
+    "output": [{"content": "Feed your goldfish small amounts twice a day, and be careful not to overfeed.", "role": "assistant"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 22, "name": "transcript_received", "type": "task"},
+    "span_id": "ec91a881d795222f",
+    "span_parents": ["4a99b0d5b267b30a"]
+  },
+  {
+    "created": "2026-12-18T14:56:30.339Z",
+    "id": "e95c527b-e882-42ec-a69a-8e40260de452",
+    "metadata": {"audio.participant_ids": ["participant-0"], "audio.selections": {"selection-0": {"end_offset_ms": 29999, "start_offset_ms": 24917}}, "audio.source_id": "agent-output", "contrib.pipecat.interrupted": false},
+    "metrics": {"duration": 5.0413055419921875, "end": 1797605795.3798423, "start": 1797605790.338537},
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 21, "name": "agent_speech", "type": "task"},
+    "span_id": "f858aa63f41b826f",
+    "span_parents": ["693647b60d9d6830"]
+  },
+  {
+    "created": "2026-12-18T14:56:31.801Z",
+    "id": "7090a3e5-a9e2-4710-9f48-9deeb10e2ab5",
+    "metadata": {"audio.source_id": "session-input", "contrib.pipecat.item_id": "item_EwTffbiQeyPzccNXlDSOR", "links": [{"attributes": {"braintrust.relationship.type": "transcribes"}, "context": {"spanId": "497048fdd0641d77", "traceFlags": 1, "traceId": "01a289a7312b7b7d9d175dc5757d0e91"}}]},
+    "metrics": {"duration": 0.003179788589477539, "end": 1797605791.8019104, "start": 1797605791.7987306},
+    "output": [{"content": "I love that. How often should I feed it?", "role": "user"}],
+    "root_span_id": "01a289a7312b7b7d9d175dc5757d0e91",
+    "span_attributes": {"exec_counter": 23, "name": "transcript_received", "type": "task"},
+    "span_id": "1bbcbea548d164ca",
+    "span_parents": ["693647b60d9d6830"]
+  }
+]
