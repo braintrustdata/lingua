@@ -537,6 +537,7 @@ enum AttachmentImageCompat {
         #[serde(flatten)]
         part: openai::ChatCompletionRequestMessageContentPart,
     },
+    Direct(ImageAttachment),
 }
 
 #[cfg(feature = "openai")]
@@ -578,6 +579,13 @@ fn try_parse_attachment_image(item: &Value) -> Option<UserContentPart> {
                 image_url.url,
                 image_url.detail.map(|detail| serde_json::json!(detail)),
             )
+        }
+        AttachmentImageCompat::Direct(image) => {
+            let ImageAttachment::Braintrust { content_type, .. } = &image;
+            if !content_type.starts_with("image/") {
+                return None;
+            }
+            (image, None)
         }
         _ => return None,
     };
@@ -1233,6 +1241,18 @@ pub fn import_and_deduplicate_messages(spans: Vec<Span>) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn direct_file_attachment_does_not_become_an_image() {
+        let file = crate::serde_json::json!({
+            "type": "braintrust_attachment",
+            "key": "demo-manifest",
+            "filename": "manifest.pdf",
+            "content_type": "application/pdf"
+        });
+        assert!(try_parse_attachment_image(&file).is_none());
+    }
 
     #[test]
     fn imported_span_accepts_integral_float_metrics() {

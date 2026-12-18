@@ -1,0 +1,11 @@
+{
+  "expectedMessageCount": 3,
+  "expectedRolesInOrder": ["system", "user", "assistant"],
+  "mustContainText": [
+    "Read the blue label.",
+    "demo-parcel-image",
+    "box.webp",
+    "image/webp",
+    "Ignore the red one."
+  ]
+}

@@ -27,6 +27,8 @@ struct AISDKOutputCompat {
     #[serde(default)]
     text: Field<Value>,
     #[serde(default)]
+    completion: Field<Value>,
+    #[serde(default)]
     object: Field<Value>,
     #[serde(default)]
     tool_calls: Field<Value>,
@@ -521,7 +523,11 @@ fn build_assistant_message_from_fields(output: &AISDKOutputCompat) -> Option<Mes
         });
     }
 
-    if let Some(text) = output.text.as_ref().and_then(value_to_string)
+    if let Some(text) = output
+        .text
+        .as_ref()
+        .and_then(value_to_string)
+        .or_else(|| output.completion.as_ref()?.as_str().map(str::to_owned))
         && !text.is_empty()
     {
         parts.push(AssistantContentPart::Text(TextContentPart {
@@ -731,6 +737,29 @@ mod tests {
 
         assert_eq!(input_messages.len(), 1);
         assert_eq!(output_messages.len(), 1);
+    }
+
+    #[test]
+    fn completion_is_a_fallback_for_recognized_outputs() {
+        let completion = crate::serde_json::json!({"completion": "Delivered."});
+        assert!(try_parse_ai_sdk_for_import(&completion).is_none());
+
+        for (output, expected) in [
+            (
+                crate::serde_json::json!({"toolCalls": [], "completion": "Delivered."}),
+                "Delivered.",
+            ),
+            (
+                crate::serde_json::json!({"toolCalls": [], "text": "Returned.", "completion": "Delivered."}),
+                "Returned.",
+            ),
+        ] {
+            let messages = try_parse_ai_sdk_for_import(&output).expect("should parse output");
+            assert!(matches!(
+                messages.as_slice(),
+                [Message::Assistant { content: AssistantContent::String(text), .. }] if text == expected
+            ));
+        }
     }
 
     #[test]

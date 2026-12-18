@@ -1,0 +1,26 @@
+{
+  "span_attributes": { "type": "llm" },
+  "input": [
+    { "role": "system", "content": "Check the shipment." },
+    {
+      "role": "user",
+      "content": [
+        { "type": "text", "text": "Read the blue label." },
+        {
+          "type": "braintrust_attachment",
+          "key": "demo-parcel-image",
+          "filename": "box.webp",
+          "content_type": "image/webp"
+        },
+        { "type": "text", "text": "Ignore the red one." }
+      ]
+    }
+  ],
+  "output": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": { "role": "assistant", "content": "Bay 12." }
+    }
+  ]
+}
