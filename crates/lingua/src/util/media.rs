@@ -135,8 +135,7 @@ pub fn is_remote_media_uri(reference: &str) -> bool {
 
 /// Infer a MIME type from a filename or supported remote URI reference.
 ///
-/// A content type encoded in a signed URL takes precedence over filename and
-/// path-extension inference.
+/// A content type in the URL query takes precedence over the filename and path.
 pub fn infer_mime_type_from_reference(filename: Option<&str>, url: Option<&str>) -> Option<String> {
     let url_metadata = url.and_then(parse_file_metadata_from_url);
 
@@ -214,9 +213,8 @@ fn mime_type_from_filename(name: &str) -> Option<&'static str> {
 
 /// Parse file metadata from a URL.
 ///
-/// This handles:
-/// - Regular HTTP(S) URLs and GCS URIs: extracts filename from path
-/// - S3, GCS and Azure signed URLs: reads the content type and filename from the query
+/// HTTP(S) and GCS URLs can override the path filename and supply a content
+/// type through S3, GCS or Azure response parameters, even on unsigned links.
 ///
 /// Returns `None` if the URL cannot be parsed or doesn't contain a filename.
 pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
@@ -244,30 +242,16 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
         return None;
     }
 
-    // Identify the storage convention here. The storage service verifies the signature.
-    let params: Vec<_> = parsed.query_pairs().collect();
-    let param = |name: &str| {
-        params
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_ref())
-    };
-    let has = |name| param(name).is_some();
-    let (content_type, disposition) = if has("X-Amz-Expires")
-        || has("X-Goog-Expires")
-        || (has("GoogleAccessId") && has("Signature"))
+    let content_type = parsed
+        .query_pairs()
+        .find(|(key, _)| matches!(key.as_ref(), "response-content-type" | "rsct"))
+        .map(|(_, value)| value.into_owned());
+
+    if let Some(name) = parsed
+        .query_pairs()
+        .find(|(key, _)| matches!(key.as_ref(), "response-content-disposition" | "rscd"))
+        .and_then(|(_, value)| parse_content_disposition(&value))
     {
-        (
-            param("response-content-type"),
-            param("response-content-disposition"),
-        )
-    } else if has("sig") && (has("se") || has("si")) {
-        // Azure can put the expiry in a stored access policy (si).
-        (param("rsct"), param("rscd"))
-    } else {
-        (None, None)
-    };
-    if let Some(name) = disposition.and_then(parse_content_disposition) {
         filename = name;
     }
 
@@ -278,7 +262,7 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
 
     Some(FileMetadata {
         filename,
-        content_type: content_type.map(str::to_owned),
+        content_type,
     })
 }
 
@@ -1115,38 +1099,23 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_urls_keep_their_path_metadata() {
-        for query in [
-            "response-content-type=audio/ogg&response-content-disposition=filename=%22call.ogg%22",
-            "rsct=audio/ogg&rscd=filename=%22call.ogg%22",
-        ] {
-            let url = format!("https://example.com/image.png?{query}");
-            let metadata = parse_file_metadata_from_url(&url).unwrap();
-            assert_eq!(metadata.filename, "image.png");
-            assert!(metadata.content_type.is_none());
-        }
-    }
-
-    #[test]
-    fn signed_urls_identify_ogg_from_type_or_filename() {
-        for (query, filename) in [
+    fn infer_media_type_from_query_without_signing_parameters() {
+        for (query, filename, mime_type) in [
+            ("response-content-type=audio%2Fogg", "key", "audio/ogg"),
+            ("rsct=image%2Fpng", "key", "image/png"),
             (
-                "X-Goog-Expires=3600&response-content-type=audio%2Fogg",
-                "key",
+                "response-content-disposition=filename=%22report.pdf%22",
+                "report.pdf",
+                "application/pdf",
             ),
-            (
-                "GoogleAccessId=id&Expires=123&Signature=abc&response-content-disposition=filename=%22call.ogg%22",
-                "call.ogg",
-            ),
-            ("sig=abc&se=2030-01-01&rsct=audio%2Fogg", "key"),
-            ("sig=abc&si=policy&rscd=filename=%22call.ogg%22", "call.ogg"),
+            ("rscd=filename=%22call.ogg%22", "call.ogg", "audio/ogg"),
         ] {
             let url = format!("https://example.com/key?{query}");
             let metadata = parse_file_metadata_from_url(&url).unwrap();
             assert_eq!(metadata.filename, filename, "{query}");
             assert_eq!(
                 infer_mime_type_from_reference(None, Some(&url)).as_deref(),
-                Some("audio/ogg"),
+                Some(mime_type),
                 "{query}"
             );
         }
