@@ -88,7 +88,7 @@
         "audio.timeline": {
           "origin_unix_ms": 1795108271096
         },
-        "contrib.pipecat.live.session_id": "live_u0_Elzx9p3oMvQia6N4v2Q6K4UjTjeADP4g",
+        "contrib.pipecat.live.session_id": "pipecat-session-1",
         "contrib.pipecat.mode": "live",
         "contrib.pipecat.reason": null,
         "contrib.pipecat.start_metadata": {},
@@ -138,7 +138,7 @@
           "source": "https://developers.openai.com/api/docs/models/gpt-live-1",
           "usd_per_minute": 0.05
         },
-        "contrib.pipecat.live.session_id": "live_u0_Elzx9p3oMvQia6N4v2Q6K4UjTjeADP4g",
+        "contrib.pipecat.live.session_id": "pipecat-session-1",
         "contrib.pipecat.live.transcript_grouping": "pipecat_transcript_gap",
         "contrib.pipecat.live.usage_seconds": 15,
         "model": "gpt-live-1",
