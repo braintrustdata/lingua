@@ -56,10 +56,22 @@ const OPENAI_ONLY_FIELDS: &[&str] = &[
     "stop",
     "reasoning_effort",
     "reasoning_enabled",
+    "reasoning_budget",
     "reasoning_mode",
     "suffix_messages",
     "chat_template_kwargs",
     "max_completion_tokens",
+    "web_search_options",
+    "safety_identifier",
+    "user",
+    "prediction",
+    "audio",
+    "modalities",
+    "prompt_cache_key",
+    "prompt_cache_retention",
+    "prompt_cache_options",
+    "verbosity",
+    "moderation",
 ];
 
 pub(crate) fn first_openai_only_field(payload: &Value) -> Option<&'static str> {
