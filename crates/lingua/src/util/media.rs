@@ -114,12 +114,15 @@ pub fn media_block_to_url(block: &MediaBlock) -> String {
     format!("data:{};base64,{}", block.media_type, block.data)
 }
 
-/// File metadata inferred from a URL.
+/// Parse file metadata from a URL.
+///
+/// Returns the filename extracted from the URL path, and optionally the content type
+/// if it can be determined from query parameters (e.g., S3 presigned URLs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileMetadata {
-    /// The filename from Content-Disposition, or the last path segment.
+    /// The filename extracted from the URL.
     pub filename: String,
-    /// The content type from the URL query, if present.
+    /// The content type, if available.
     pub content_type: Option<String>,
 }
 
@@ -132,8 +135,8 @@ pub fn is_remote_media_uri(reference: &str) -> bool {
 
 /// Infer a MIME type from a filename or supported remote URI reference.
 ///
-/// Prefer the URL query's content type, then the supplied filename's extension,
-/// then the extension of the filename from the URL.
+/// A content type encoded in a signed URL takes precedence over filename and
+/// path-extension inference.
 pub fn infer_mime_type_from_reference(filename: Option<&str>, url: Option<&str>) -> Option<String> {
     let url_metadata = url.and_then(parse_file_metadata_from_url);
 
@@ -209,45 +212,55 @@ fn mime_type_from_filename(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Read the filename from the path and apply any S3, GCS, or Azure response
-/// parameters that specify a filename or content type.
+/// Parse file metadata from a URL.
 ///
-/// Returns `None` unless the URL uses `http`, `https`, or `gs` and has a nonempty
-/// final path segment.
+/// This handles:
+/// - Regular HTTP(S) URLs and GCS URIs: extracts filename from path
+/// - S3 presigned URLs: extracts filename from response-content-disposition
+///
+/// Returns `None` if the URL cannot be parsed or doesn't contain a filename.
 pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
+    // Handle empty string
     if url.is_empty() || url.trim().is_empty() {
         return None;
     }
 
+    // Try to parse as URL
     let parsed = url::Url::parse(url).ok()?;
 
     if !matches!(parsed.scheme(), "http" | "https" | "gs") {
         return None;
     }
 
+    // If pathname is empty or ends with "/", there's no filename to extract
     let path = parsed.path();
     if path.is_empty() || path == "/" || path.ends_with('/') {
         return None;
     }
 
+    // Get the last segment of the path
     let mut filename = path.split('/').next_back()?.to_string();
     if filename.is_empty() {
         return None;
     }
 
+    // Try to extract content type
     let content_type = parsed
         .query_pairs()
         .find(|(key, _)| matches!(key.as_ref(), "response-content-type" | "rsct"))
         .map(|(_, value)| value.into_owned());
 
+    // Try to extract filename from response-content-disposition
     if let Some(name) = parsed
         .query_pairs()
         .find(|(key, _)| matches!(key.as_ref(), "response-content-disposition" | "rscd"))
+        // Simple parsing: look for filename="..." or filename*=...
         .and_then(|(_, value)| parse_content_disposition(&value))
     {
         filename = name;
     }
 
+    // URL decode the filename
     if let Ok(decoded) = urlencoding::decode(&filename) {
         filename = decoded.into_owned();
     }
@@ -258,8 +271,9 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
     })
 }
 
-/// Accept quoted filenames and the encoded form `filename*=UTF-8''...`.
+/// Simple content-disposition parser to extract filename.
 fn parse_content_disposition(value: &str) -> Option<String> {
+    // Look for filename="..." pattern
     if let Some(start) = value.find("filename=\"") {
         let rest = &value[start + 10..];
         if let Some(end) = rest.find('"') {
@@ -272,10 +286,13 @@ fn parse_content_disposition(value: &str) -> Option<String> {
         }
     }
 
+    // Look for filename*=UTF-8''... pattern
     if let Some(start) = value.find("filename*=") {
         let rest = &value[start + 10..];
+        // Skip encoding prefix like "UTF-8''"
         if let Some(quote_pos) = rest.find("''") {
             let encoded = &rest[quote_pos + 2..];
+            // Take until semicolon or end
             let encoded = encoded.split(';').next().unwrap_or(encoded);
             return urlencoding::decode(encoded.trim())
                 .map(|s| s.into_owned())
