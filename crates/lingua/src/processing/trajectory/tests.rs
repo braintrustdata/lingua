@@ -2806,6 +2806,171 @@ fn load_voice(headers: &[Span], payloads: &[Span]) -> Result<crate::serde_json::
 }
 
 #[test]
+fn pipecat_realtime_late_transcripts() {
+    let spans: Vec<Span> = serde_json::from_str(include_str!(
+        "fixtures/pipecat-realtime-late-transcripts.json"
+    ))
+    .unwrap();
+    let result = load_voice(&spans, &spans).unwrap();
+    let turns = result[0]["turns"].as_array().unwrap();
+    let callers: Vec<_> = turns
+        .iter()
+        .filter(|turn| turn["request"][0]["role"] == "user")
+        .collect();
+    assert_eq!(callers.len(), 2);
+    let messages = [
+        "Hi, I just got a pet goldfish. Can you suggest a fun name for it?",
+        "I love that. How often should I feed it?",
+    ];
+    let users = spans
+        .iter()
+        .filter(|span| span.other["span_attributes"]["name"] == "user_turn");
+    for ((turn, message), user) in callers.into_iter().zip(messages).zip(users) {
+        assert_eq!(turn["request_id"], user.other["id"]);
+        assert_eq!(turn["request"][0]["content"], message);
+        let end = import_span(user.clone()).unwrap().header.end.unwrap();
+        assert_eq!(turn["end_time"], json::json!(end));
+    }
+}
+
+#[test]
+fn linked_transcripts_follow_speech_ownership() {
+    let mut spans = voice_sources();
+    spans.truncate(2);
+    spans[1].input = None;
+    spans.push(voice_span(
+        "speech",
+        "session",
+        "user_speech",
+        1,
+        [json!({"turn.id": "user"}), Value::Null, Value::Null],
+    ));
+    spans.push(voice_span(
+        "receipt",
+        "session",
+        "transcript_received",
+        5,
+        [
+            json!({"links": [{
+                "attributes": {"braintrust.relationship.type": "transcribes"},
+                "context": {"traceId": "root", "spanId": "speech"}
+            }]}),
+            Value::Null,
+            json!([{"role": "user", "content": "Hello"}]),
+        ],
+    ));
+    let check = |spans: &[Span], id: &str| {
+        let result = load_voice(spans, spans).unwrap();
+        let turn = &result[0]["turns"][0];
+        assert_eq!(turn["request_id"], id);
+        assert_eq!(turn["request"][0]["content"], "Hello");
+    };
+    check(&spans, "user");
+
+    spans[2].other.remove("metadata");
+    spans[2].other["span_parents"] = json::json!(["wrapper"]);
+    spans.push(voice_span(
+        "wrapper",
+        "user",
+        "task",
+        1,
+        [Value::Null, Value::Null, Value::Null],
+    ));
+    check(&spans, "user");
+
+    spans.pop();
+    spans[2].other["span_parents"] = json::json!(["session"]);
+    spans.remove(1);
+    check(&spans, "speech");
+
+    spans[2].other["metadata"]["links"][0]["context"] = json::json!({});
+    let result = load_voice(&spans, &spans).unwrap();
+    assert!(
+        result[0]["metadata"]["import_failures"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("transcribes")
+    );
+}
+
+#[test]
+fn late_caller_text_does_not_split_an_agent_reply() {
+    let mut spans = voice_sources();
+    spans.truncate(5);
+    spans[4].output = Some(json::json!([{"role":"assistant","content":"Hello"}]));
+    spans.push(voice_span(
+        "late",
+        "session",
+        "transcript_received",
+        5,
+        [
+            json!({"turn.id":"user"}),
+            Value::Null,
+            json!([{"role":"user","content":"Hi"}]),
+        ],
+    ));
+    spans.push(voice_span(
+        "continued",
+        "session",
+        "agent_turn",
+        5,
+        [
+            json!({"turn.id":"continued","turn.reply_to":"user"}),
+            Value::Null,
+            Value::Null,
+        ],
+    ));
+    spans.push(voice_span(
+        "more",
+        "continued",
+        "agent_speech",
+        6,
+        [
+            Value::Null,
+            Value::Null,
+            json!([{"role":"assistant","content":"there"}]),
+        ],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    assert_eq!(
+        result[0]["turns"][0]["response"]["response"][0]["text"],
+        "Hello there"
+    );
+}
+
+#[test]
+fn transcript_cannot_claim_another_sessions_turn() {
+    let mut spans = voice_sources();
+    spans.push(voice_span(
+        "other",
+        "root",
+        "session",
+        0,
+        [
+            json!({"audio.schema.version": "3.2.0", "audio.timeline": {"origin_unix_ms": 0}}),
+            Value::Null,
+            Value::Null,
+        ],
+    ));
+    spans.push(voice_span(
+        "late",
+        "other",
+        "transcript_received",
+        2,
+        [
+            json!({"turn.id": "user"}),
+            Value::Null,
+            json!([{"role": "user", "content": "Wrong call"}]),
+        ],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    assert_eq!(
+        result[0]["metadata"]["import_failures"][0]["message"],
+        "Unresolved turn.id user"
+    );
+}
+
+#[test]
 fn voice_turn_input_beats_its_transcripts() {
     let mut sources = voice_sources();
     for (id, start, text) in [("heard-1", 1, "Hel"), ("heard-2", 2, "lo")] {

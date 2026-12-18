@@ -10,7 +10,8 @@
 //!
 //! Duplex frameworks such as Pipecat live log `transcript_received` spans inside the turns and
 //! work and speech beside them. A transcript under a `user_turn` supplies its request when the
-//! turn has no input, and one under an `agent_turn` is agent speech. Work without `turn.id`
+//! turn has no input, and one under an `agent_turn` is agent speech. Late transcripts can
+//! identify their turn through a `transcribes` link to its speech. Work without `turn.id`
 //! joins the first agent turn that starts after its delegation ends.
 
 use super::stream::Role;
@@ -60,6 +61,7 @@ impl VoicePlan {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct VoiceOwnership {
     pub(super) turn: usize,
+    pub(super) origin: usize,
     pub(super) role: VoiceRole,
 }
 
@@ -76,11 +78,11 @@ enum SpanKind {
     AgentTurn,
     UserSpeech,
     AgentSpeech,
-    UserTranscript,
+    Transcript,
     Work(StepKind),
 }
 
-fn kind(span: &PreparedSpan, parent: Option<&PreparedSpan>, role: Role) -> Option<SpanKind> {
+fn kind(span: &PreparedSpan, role: Role) -> Option<SpanKind> {
     let role = match role {
         Role::Conversation => Role::Analysis,
         role => role,
@@ -96,11 +98,7 @@ fn kind(span: &PreparedSpan, parent: Option<&PreparedSpan>, role: Role) -> Optio
         "agent_turn" => Some(SpanKind::AgentTurn),
         "user_speech" => Some(SpanKind::UserSpeech),
         "agent_speech" => Some(SpanKind::AgentSpeech),
-        "transcript_received" => match parent?.source.name.as_deref()? {
-            "user_turn" => Some(SpanKind::UserTranscript),
-            "agent_turn" => Some(SpanKind::AgentSpeech),
-            _ => None,
-        },
+        "transcript_received" => Some(SpanKind::Transcript),
         "stt" => Some(SpanKind::Work(StepKind::Heard)),
         "tts" => Some(SpanKind::Work(StepKind::Spoken)),
         _ => None,
@@ -256,14 +254,13 @@ pub(super) fn plan(
             && owner.tool.is_none()
             && owner.compaction.is_none()
     };
-    let kinds: Vec<_> = (0..spans.len())
+    let mut kinds: Vec<_> = (0..spans.len())
         .map(|index| {
-            let parent = parents[index].map(|parent| &spans[parent]);
             let span = &spans[index];
             let duplicate =
                 by_span_id[&(span.root_span_id.as_str(), span.span_id.as_str())] != index;
             (in_scope(index) && !owners[&index].skipped && !plan.sessions.contains(&index))
-                .then(|| kind(span, parent, roles[index]))
+                .then(|| kind(span, roles[index]))
                 .flatten()
                 .filter(|kind| {
                     !(duplicate && matches!(kind, SpanKind::UserTurn | SpanKind::AgentTurn))
@@ -323,12 +320,38 @@ pub(super) fn plan(
         by_span_id
             .get(&(spans[index].root_span_id.as_str(), id))
             .copied()
+            .filter(|target| session_of[*target] == session_of[index])
     };
     let turn_of = |index: usize| {
         turn_above(index).or_else(|| {
             let turn = resolve(index, owners[&index].voice_turn.as_deref()?)?;
             is_turn(turn).then_some(turn)
         })
+    };
+    let user_sessions: HashSet<_> = (0..spans.len())
+        .filter(|index| kinds[*index] == Some(SpanKind::UserTurn))
+        .filter_map(|index| session_of[index])
+        .collect();
+    let standalone_speech = |index: usize| {
+        owners[&index].voice_turn.is_none()
+            && !session_of[index].is_some_and(|session| user_sessions.contains(&session))
+    };
+    let transcribed_turn = |index: usize| {
+        if kinds[index] != Some(SpanKind::Transcript) {
+            return None;
+        }
+        let link = spans[index].source.voice.transcribes.as_ref()?;
+        if link.trace_id != spans[index].root_span_id {
+            return None;
+        }
+        let speech = resolve(index, &link.span_id)?;
+        let expected = match kinds[speech]? {
+            SpanKind::UserSpeech if standalone_speech(speech) => return Some(speech),
+            SpanKind::UserSpeech => SpanKind::UserTurn,
+            SpanKind::AgentSpeech => SpanKind::AgentTurn,
+            _ => return None,
+        };
+        turn_of(speech).filter(|turn| kinds[*turn] == Some(expected))
     };
     let interrupted_turns: HashSet<usize> = (0..spans.len())
         .filter(|index| spans[*index].source.voice.interrupted == Some(true))
@@ -383,16 +406,9 @@ pub(super) fn plan(
     }
     let head_of = |turn: usize| *head.get(&turn).unwrap_or(&turn);
     let mut origin: HashMap<usize, usize> = HashMap::new();
-    let user_sessions: HashSet<_> = (0..spans.len())
-        .filter(|index| kinds[*index] == Some(SpanKind::UserTurn))
-        .filter_map(|index| session_of[index])
-        .collect();
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in 0..spans.len() {
-        if kinds[index] == Some(SpanKind::UserSpeech)
-            && (owners[&index].voice_turn.is_some()
-                || session_of[index].is_some_and(|session| user_sessions.contains(&session)))
-        {
+        if kinds[index] == Some(SpanKind::UserSpeech) && !standalone_speech(index) {
             plan.ignored.insert(index);
             continue;
         }
@@ -401,7 +417,10 @@ pub(super) fn plan(
         }
         let turn = match &owners[&index].voice_turn {
             _ if is_turn(index) || kinds[index] == Some(SpanKind::UserSpeech) => Ok(index),
-            None => match turn_above(index).or_else(|| delegated(index)) {
+            None => match turn_above(index)
+                .or_else(|| transcribed_turn(index))
+                .or_else(|| delegated(index))
+            {
                 Some(turn) => Ok(turn),
                 None => {
                     plan.ignored.insert(index);
@@ -440,6 +459,13 @@ pub(super) fn plan(
         groups.entry(head_of(request)).or_default().push(index);
     }
     for (request, mut group) in groups {
+        for &index in &group {
+            if kinds[index] == Some(SpanKind::Transcript)
+                && kinds[origin[&index]] == Some(SpanKind::AgentTurn)
+            {
+                kinds[index] = Some(SpanKind::AgentSpeech);
+            }
+        }
         group.sort_by(by_start);
         let turn = plan.turns.len();
         let response = group
@@ -452,7 +478,8 @@ pub(super) fn plan(
         if let Some(last) = response {
             for &index in group.iter().rev().skip_while(|index| **index != last) {
                 match kinds[index] {
-                    Some(SpanKind::AgentTurn) => {}
+                    // A late caller transcript can arrive between two parts of one reply.
+                    Some(SpanKind::AgentTurn | SpanKind::Transcript) => {}
                     Some(SpanKind::AgentSpeech)
                         if index == last
                             || (origin[&index] != origin[&last]
@@ -464,8 +491,13 @@ pub(super) fn plan(
                 }
             }
         }
+        // Receiving the caller's text later does not extend the time they spoke.
         let end_time = group
             .iter()
+            .filter(|&&index| {
+                kinds[index] != Some(SpanKind::Transcript)
+                    || spans[index].source.voice.transcribes.is_none()
+            })
             .map(|index| spans[*index].source.end)
             .collect::<Option<Vec<_>>>()
             .and_then(|ends| ends.into_iter().max());
@@ -480,7 +512,7 @@ pub(super) fn plan(
         for &index in &group {
             let role = match kinds[index] {
                 _ if index == request => VoiceRole::Request,
-                Some(SpanKind::UserTurn | SpanKind::UserTranscript) => VoiceRole::Request,
+                Some(SpanKind::UserTurn | SpanKind::Transcript) => VoiceRole::Request,
                 Some(SpanKind::AgentTurn) => VoiceRole::Reply,
                 _ if responses.contains(&index) => VoiceRole::Response { position },
                 Some(SpanKind::AgentSpeech) => VoiceRole::Work {
@@ -494,7 +526,14 @@ pub(super) fn plan(
                 position += 1;
             }
             span_count += 1;
-            plan.owners.insert(index, VoiceOwnership { turn, role });
+            plan.owners.insert(
+                index,
+                VoiceOwnership {
+                    turn,
+                    origin: origin[&index],
+                    role,
+                },
+            );
         }
         plan.turns.push(VoiceTurn {
             request,
@@ -509,16 +548,18 @@ pub(super) fn plan(
         if !in_scope(index) {
             continue;
         }
+        if !span.source.voice.errors.is_empty()
+            && (plan.is_voice(index) || kinds[index] == Some(SpanKind::Transcript))
+        {
+            plan.failures
+                .push(failure(span, span.source.voice.errors.join("; ")));
+        }
         if !plan.is_voice(index) {
             plan.ignored.insert(index);
             continue;
         }
         if span.source.voice.interrupted == Some(true) {
             plan.interrupted.insert(index);
-        }
-        if !span.source.voice.errors.is_empty() {
-            plan.failures
-                .push(failure(span, span.source.voice.errors.join("; ")));
         }
     }
     plan
