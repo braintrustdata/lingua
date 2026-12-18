@@ -244,21 +244,28 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
         return None;
     }
 
-    let mut content_type = None;
-
-    // Signed links name the file's type and name in the query: S3 and GCS use
-    // response-content-*, Azure SAS uses rsct and rscd.
-    for (key, value) in parsed.query_pairs() {
-        match key.as_ref() {
-            "response-content-disposition" | "rscd" => {
-                if let Some(fname) = parse_content_disposition(&value) {
-                    filename = fname;
-                }
-            }
-            "response-content-type" | "rsct" => content_type = Some(value.into_owned()),
-            _ => {}
-        }
+    // These markers identify the query convention. The storage service verifies the signature.
+    let query = |name: &str| {
+        parsed
+            .query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let (content_type, disposition) =
+        if query("X-Amz-Expires").is_some() || query("X-Goog-Expires").is_some() {
+            (
+                query("response-content-type"),
+                query("response-content-disposition"),
+            )
+        } else if query("sig").is_some() && query("se").is_some() {
+            (query("rsct"), query("rscd"))
+        } else {
+            (None, None)
+        };
+    if let Some(name) = disposition.as_deref().and_then(parse_content_disposition) {
+        filename = name;
     }
+    let content_type = content_type.map(|value| value.into_owned());
 
     // URL decode the filename
     if let Ok(decoded) = urlencoding::decode(&filename) {
@@ -1104,11 +1111,41 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_urls_keep_their_path_metadata() {
+        for query in [
+            "response-content-type=audio%2Fogg&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
+            "rsct=audio%2Fogg&rscd=attachment%3B%20filename%3D%22call.ogg%22",
+        ] {
+            let url = format!("https://example.com/image.png?{query}");
+            let metadata = parse_file_metadata_from_url(&url).unwrap();
+            assert_eq!(metadata.filename, "image.png");
+            assert!(metadata.content_type.is_none());
+        }
+    }
+
+    #[test]
     fn signed_ogg_urls_without_file_extensions() {
         for url in [
             "https://storage.googleapis.com/bucket/opaque-key?X-Goog-Expires=3600&response-content-type=audio%2Fogg",
-            "https://account.blob.core.windows.net/container/opaque-key?sig=abc&rsct=audio%2Fogg",
+            "https://account.blob.core.windows.net/container/opaque-key?sig=abc&se=2030-01-01T00%3A00%3A00Z&rsct=audio%2Fogg",
         ] {
+            assert_eq!(
+                infer_mime_type_from_reference(None, Some(url)).as_deref(),
+                Some("audio/ogg")
+            );
+        }
+    }
+
+    #[test]
+    fn signed_urls_infer_audio_from_content_disposition_alone() {
+        for url in [
+            "https://bucket.s3.amazonaws.com/key?X-Amz-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
+            "https://storage.googleapis.com/bucket/key?X-Goog-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
+            "https://account.blob.core.windows.net/container/key?se=2030-01-01T00%3A00%3A00Z&sig=abc&rscd=attachment%3B%20filename%3D%22call.ogg%22",
+        ] {
+            let metadata = parse_file_metadata_from_url(url).unwrap();
+            assert_eq!(metadata.filename, "call.ogg");
+            assert!(metadata.content_type.is_none());
             assert_eq!(
                 infer_mime_type_from_reference(None, Some(url)).as_deref(),
                 Some("audio/ogg")
@@ -1120,7 +1157,7 @@ mod tests {
     fn test_infer_mime_type_from_reference_uses_signed_url_content_type() {
         assert_eq!(
             infer_mime_type_from_reference(
-                Some("sample.mp3"),
+                Some("sample.png"),
                 Some(
                     "https://example.com/file?X-Amz-Expires=60&response-content-type=audio%2Fmpeg"
                 )
