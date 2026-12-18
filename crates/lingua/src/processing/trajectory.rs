@@ -233,7 +233,7 @@ impl PreparedSpan {
     }
 
     fn has_final_response(&self) -> bool {
-        if self.source.end.is_none() || self.source.error.is_some() {
+        if self.source.error.is_some() {
             return false;
         }
         let mut has_response = false;
