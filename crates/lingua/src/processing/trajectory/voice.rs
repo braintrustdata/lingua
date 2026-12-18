@@ -44,6 +44,8 @@ pub(super) struct VoicePlan {
     pub(super) sessions: HashSet<usize>,
     pub(super) owners: HashMap<usize, VoiceOwnership>,
     pub(super) turns: Vec<VoiceTurn>,
+    /// The first span waits for the second so we can compare their loaded outputs.
+    pub(super) speech_pairs: HashMap<usize, usize>,
     pub(super) ignored: HashSet<usize>,
     pub(super) interrupted: HashSet<usize>,
     pub(super) failures: Vec<ImportFailure>,
@@ -51,6 +53,44 @@ pub(super) struct VoicePlan {
 }
 
 impl VoicePlan {
+    pub(super) fn resolve_speech_pair(
+        &mut self,
+        spans: &[PreparedSpan],
+        first: usize,
+        second: usize,
+    ) {
+        let (speech, transcript) = if spans[first].source.name.as_deref() == Some("agent_speech") {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let played = &spans[speech];
+        let received = &spans[transcript];
+        let ([a @ Message::Assistant { .. }], [b @ Message::Assistant { .. }]) =
+            (played.output.as_slice(), received.output.as_slice())
+        else {
+            return;
+        };
+        if message_dedup_hash(a) != message_dedup_hash(b)
+            || [played, received]
+                .iter()
+                .any(|span| span.source.error.is_some() || !span.opaque_output.is_empty())
+        {
+            return;
+        }
+        // Only a match consumes both spans. A mismatch can still pair with the next span.
+        self.speech_pairs.remove(&second);
+        // An explicit link already reserved the playback's position in the response.
+        if received.source.voice.transcribes.is_none() {
+            let owner = self.owners[&second];
+            self.owners.insert(speech, owner);
+            if self.turns[owner.turn].response == Some(transcript) {
+                self.turns[owner.turn].response = Some(speech);
+            }
+        }
+        self.owners.get_mut(&transcript).unwrap().role = VoiceRole::Reply;
+    }
+
     pub(super) fn is_voice(&self, index: usize) -> bool {
         self.sessions.contains(&index) || self.owners.contains_key(&index)
     }
@@ -336,15 +376,18 @@ pub(super) fn plan(
         owners[&index].voice_turn.is_none()
             && !session_of[index].is_some_and(|session| user_sessions.contains(&session))
     };
-    let transcribed_turn = |index: usize| {
-        if kinds[index] != Some(SpanKind::Transcript) {
+    let transcribed_speech = |index: usize| {
+        if spans[index].source.name.as_deref() != Some("transcript_received") {
             return None;
         }
         let link = spans[index].source.voice.transcribes.as_ref()?;
         if link.trace_id != spans[index].root_span_id {
             return None;
         }
-        let speech = resolve(index, &link.span_id)?;
+        resolve(index, &link.span_id)
+    };
+    let transcribed_turn = |index: usize| {
+        let speech = transcribed_speech(index)?;
         let expected = match kinds[speech]? {
             SpanKind::UserSpeech if standalone_speech(speech) => return Some(speech),
             SpanKind::UserSpeech => SpanKind::UserTurn,
@@ -459,14 +502,49 @@ pub(super) fn plan(
         groups.entry(head_of(request)).or_default().push(index);
     }
     for (request, mut group) in groups {
+        group.sort_by(by_start);
+        // Linked receipts can arrive after another utterance. Keep the playback in
+        // its original position and retain the receipt as work until the bodies match.
+        let mut linked = HashSet::new();
         for &index in &group {
-            if kinds[index] == Some(SpanKind::Transcript)
-                && kinds[origin[&index]] == Some(SpanKind::AgentTurn)
+            if kinds[index] != Some(SpanKind::Transcript)
+                || kinds[origin[&index]] != Some(SpanKind::AgentTurn)
             {
+                continue;
+            }
+            if let Some(speech) = transcribed_speech(index)
+                && spans[speech].source.name.as_deref() == Some("agent_speech")
+                && origin.get(&speech) == origin.get(&index)
+                && linked.insert(speech)
+            {
+                let (first, second) = if by_start(&index, &speech).is_lt() {
+                    (index, speech)
+                } else {
+                    (speech, index)
+                };
+                plan.speech_pairs.insert(first, second);
+                kinds[index] = Some(SpanKind::Work(StepKind::Chat(Role::Conversation)));
+            } else {
                 kinds[index] = Some(SpanKind::AgentSpeech);
             }
         }
-        group.sort_by(by_start);
+        // Without links, compare only neighboring candidates in the same original turn.
+        let mut previous_speech = HashMap::new();
+        for &index in &group {
+            if kinds[index] != Some(SpanKind::AgentSpeech) {
+                continue;
+            }
+            let source_turn = origin[&index];
+            if linked.contains(&index) || spans[index].source.voice.transcribes.is_some() {
+                previous_speech.remove(&source_turn);
+                continue;
+            }
+            if let Some(first) = previous_speech.insert(source_turn, index)
+                && spans[first].source.name != spans[index].source.name
+            {
+                plan.speech_pairs.insert(first, index);
+            }
+        }
         let turn = plan.turns.len();
         let response = group
             .iter()

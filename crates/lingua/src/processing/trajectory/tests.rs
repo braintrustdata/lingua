@@ -3115,6 +3115,107 @@ fn voice_payloads_must_match_their_root_headers() {
 }
 
 #[test]
+fn livekit_agent_transcript_does_not_repeat_played_speech() {
+    let spans: Vec<Span> =
+        serde_json::from_str(include_str!("fixtures/livekit-agent-transcript.json")).unwrap();
+    let result = load_voice(&spans, &spans).unwrap();
+    let turns = result[0]["turns"].as_array().unwrap();
+    let replies: Vec<_> = turns
+        .iter()
+        .filter(|turn| turn["response_id"].is_string())
+        .collect();
+    let playback: Vec<_> = spans
+        .iter()
+        .filter(|span| span.other["span_attributes"]["name"] == "agent_speech")
+        .collect();
+    assert_eq!(replies.len(), 6);
+    assert_eq!(playback.len(), replies.len());
+    for (turn, speech) in replies.into_iter().zip(playback) {
+        assert_eq!(turn["response_id"], speech.other["id"]);
+        assert_eq!(
+            turn["response"]["response"][0]["text"],
+            speech.output.as_ref().unwrap()[0]["content"]
+        );
+    }
+    let work: Vec<_> = turns
+        .iter()
+        .flat_map(|turn| turn["work"].as_array().unwrap())
+        .collect();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["name"], "lookup_order");
+}
+
+#[test]
+fn only_matching_agent_transcripts_are_redundant() {
+    let mut spans = voice_sources();
+    spans.truncate(5);
+    let message = json!([{"role":"assistant","content":"Hello"}]);
+    spans[4].output = Some(json::json!(message));
+    spans.push(voice_span(
+        "receipt",
+        "session",
+        "transcript_received",
+        5,
+        [
+            json!({"links": [{
+                "attributes": {"braintrust.relationship.type": "transcribes"},
+                "context": {"traceId": "root", "spanId": "speech"}
+            }]}),
+            Value::Null,
+            message,
+        ],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response_id"], "speech");
+    assert_eq!(turn["work"].as_array().unwrap().len(), 1);
+
+    // A delayed receipt must neither replace a later reply nor consume a genuine repeat.
+    let mut delayed = spans.clone();
+    delayed[5].other["metrics"] = json::json!({"start": 8, "end": 9});
+    delayed.push(voice_span(
+        "earlier",
+        "agent",
+        "transcript_received",
+        3,
+        [
+            Value::Null,
+            Value::Null,
+            json!([{"role":"assistant","content":"Hello"}]),
+        ],
+    ));
+    delayed.push(voice_span(
+        "later",
+        "agent",
+        "agent_speech",
+        6,
+        [
+            Value::Null,
+            Value::Null,
+            json!([{"role":"assistant","content":"Goodbye"}]),
+        ],
+    ));
+    let result = load_voice(&delayed, &delayed).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response_id"], "later");
+    assert_eq!(turn["work"][1]["id"], "earlier");
+    assert_eq!(turn["work"][2]["id"], "speech");
+    assert_eq!(turn["work"].as_array().unwrap().len(), 3);
+
+    let mut failed = spans.clone();
+    failed[5]
+        .other
+        .insert("error".into(), json::json!("Failed"));
+    let result = load_voice(&failed, &failed).unwrap();
+    assert_eq!(result[0]["turns"][0]["work"][1]["id"], "receipt");
+
+    spans[5].output = Some(json::json!([{"role":"assistant","content":"Wait."}]));
+    let result = load_voice(&spans, &spans).unwrap();
+    assert_eq!(result[0]["turns"][0]["work"][1]["id"], "receipt");
+    assert_eq!(result[0]["turns"][0]["response_id"], "speech");
+}
+
+#[test]
 fn voice_realtime_keeps_generated_work_separate_from_played_speech() {
     let fixture: ImportFixture =
         serde_json::from_str(include_str!("fixtures/voice-realtime.json")).unwrap();
