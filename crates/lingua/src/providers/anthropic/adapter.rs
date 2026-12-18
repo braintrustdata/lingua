@@ -745,16 +745,6 @@ impl ProviderAdapter for AnthropicAdapter {
         } else {
             None
         };
-        if use_adaptive_thinking
-            && effort_level
-                .as_ref()
-                .is_some_and(|effort| !capabilities::ADAPTIVE_EFFORTS.contains(effort))
-        {
-            return Err(TransformError::ValidationFailed {
-                target: ProviderFormat::Anthropic,
-                reason: "unsupported effort for adaptive thinking".to_string(),
-            });
-        }
         if use_between_tools {
             let raw_effort = raw_output_config
                 .map(OutputConfig::deserialize)

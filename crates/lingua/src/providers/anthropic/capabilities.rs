@@ -17,7 +17,8 @@ const BETWEEN_TOOLS_MODEL_PATTERN: &str = r"(^|[./:@])claude-sonnet-5[-.]5($|[-/
 static BETWEEN_TOOLS_MODEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(BETWEEN_TOOLS_MODEL_PATTERN).expect("valid between-tools model regex")
 });
-pub(crate) const ADAPTIVE_EFFORTS: &[EffortLevel] = &[
+#[cfg(test)]
+const ADAPTIVE_EFFORTS: &[EffortLevel] = &[
     EffortLevel::Low,
     EffortLevel::Medium,
     EffortLevel::High,
