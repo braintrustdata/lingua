@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { haiku55AdaptiveThinkingParam, paramsCases } from "../../cases/params";
+import { assert, describe, expect, test } from "vitest";
+import { paramsCases } from "../../cases/params";
 import {
   STREAMING_PAIRS,
   TRANSFORM_PAIRS,
@@ -82,7 +82,8 @@ test("Haiku 5.5 requests omit deprecated sampling parameters", () => {
 
 test("Haiku 5.5 translates explicit effort to an adaptive thinking payload", () => {
   const { "chat-completions": input, anthropic: expected } =
-    haiku55AdaptiveThinkingParam;
+    paramsCases.haiku55AdaptiveThinkingParam;
+  assert(input && expected);
   const request = transformAndValidateRequest(
     input,
     "Anthropic",

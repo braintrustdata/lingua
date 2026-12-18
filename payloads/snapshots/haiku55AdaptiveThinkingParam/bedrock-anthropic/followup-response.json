@@ -1,0 +1,35 @@
+{
+  "model": "claude-haiku-5-5",
+  "id": "msg_bdrk_5pd7gz5zocbwislekilsi26nrc4hh74ztr333dddofb2zxg44nbq",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "CAQSnwQKEggkEAEYAjgBQgh0aGlua2luZxIMa3NHxisT0vkkEJ4qGgy1Fek++z9T+kOZ6TgiMEcGSpP0xaTVDbwOf/OQ6c7JBg4zhOkLcL7TRcqkbp8GLmNLFv0OhsAjDX3/EeE/lyq6A+/seL53btITsXF4lxsHRjMlx1O8p/GFTe4qz5owOsjA70A73Otz5XF/dpeEP8mJQRt3zUgwrXZx5YRsKKGoziUyg1Lrjmw9L6zNPKSCs+HrUxIKNxmEtxRkkrJrGvTFZzEYzf60ZMlo2560shyT0uGUz+kEJrmbaykfRwkq3/EZRQC2XJUa6d+d/y1HdRDVzGMgHenUcFxg/7CPmqnTzZvm5wSNLxlpbHK/cc+AFnIvvh8l6eIGASKhBzzAvzu32mHvkHdGEPAHVF7mnwloA/ZNvXWBOpNs2GtJEY9EVToTN/ZAUNlCxOTs5L5tYnAwhA3L5ue8xH+YuXf5vGbhyFAixhUDlF5LEkrGGm23UxVkaIprEsJnkJwNcXvjxij65E2XFP8uW3i0cMNrTir/fR7RI6kn0tdiCXMIsBm1z/uPRbIdFDqG871cjUl7xFXrfajOFPk2obxMmMCEmj7zBf+YYqH6ggc1fDKe8ATxjHFqkEYHk2y7Lq+65WcX82XXzzxZLE4B2B2Gri9aMHUDcbbd96KaAnRefegJthVTQFJ5XYjwOv91sh3Ktq3qiWalILnP6rGKgDDbf/QYAQ=="
+    },
+    {
+      "type": "text",
+      "text": "I don't have context about what you're working on, so I'm not sure what's next. Could you tell me more? For example:\n\n- Are you working through a math problem or a homework set?\n- Is this part of a larger project or task?\n- Are you deciding between options?\n\nOnce I know your goal, I can suggest concrete next steps."
+    }
+  ],
+  "container": null,
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 34,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+    },
+    "output_tokens": 125,
+    "output_tokens_details": {
+      "thinking_tokens": 26
+    },
+    "service_tier": "standard"
+  }
+}

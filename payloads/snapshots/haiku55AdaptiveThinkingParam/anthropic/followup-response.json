@@ -1,0 +1,38 @@
+{
+  "model": "claude-haiku-5-5",
+  "id": "msg_011Ci8KUoJUNab9ENKY6RTJy",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "CAQSlQYKEAgkGAI4AUIIdGhpbmtpbmcSDPsX4woYnjb08ccDkBoMxMrFpjS2rMQdRSMXIjCw+cNxQYMcMbc2rmPNWCPQPX3TBS3FWiPdDRGHoWUJ8NWO6N9J0Sg6awS/NHwwYswqsgVqhwLW3tsYWROaiDbCVljQN+r1FYT/+zvueOnLTYWDCnJdlAkqLIctuhnq9QBkQyd0UAsnQOGRZuiMPX7m791zmg4DlznOkA8LkrvJhSAdCWbQPH3Z7MZ92TDjlJZbM5Cyv1e/yUMjOcYk7kQBv7fHhvaFisAJesJKwgF2dP5vr4Z8L5NJ5nh2Fp494HOGrsepWf0od/Dv8svQ6cYc6Q6ozBs/NP9aptV1YJsIGFzwYWDOHC7HHQJpWaSn0ViTJpjxkbemTgW9bFX1q0nbNB4z3S0dGwmldT9GOlaCi1Ca8UHWAsjI0QcympX1tEAPYDX0UX+++kUJLUYZJcCPQXUAMZYO03VhKTHkPla/p5ic9Yf2Q3jxf6SggQwnhXDp2ZGZ7rZd+0egVk4S9iVoAD48C4cTQuMFIRP0WK1J1AkOZxs8xpkhElE3EIYZCxx2TZlCq3uWYFUzrOEFSMlZfgT65q0Az+7U0UiAsGtWVrROOl1Pj1T0WVt1XX732E/OtZks3WVOyasDWD7oNoV6A2Br1MGXTrltSO4Ko5Rm9W36BhMgOzeqE2V7JAS0JijB5JoB5mbGWOJjUx00DWZqDwtMB1GufM88fwlJI13hQZgjnCIbkWC1VJbT00i/dus9mGdap8y9Ucck1drtAc6RUxPVw2IF/ioYfzYaZhOd/RPTIXTeBIbKGxVoHgjuijccPyaVpC172Lm3a5ctEEmlPJ0xVr6i1Zj5hbUoOV8fDcKc0Yo3zErPk6iIfyD8yhACv/mGJCffvUjR8j06gXNV79jnefd2CJFx9iExz6src8vsmKYoLqie8p+/w+2mweE5ScyB4bUCLenbryX/c7YzUicfLtgsVcBQ+EIIFLxTUMG2ZNcqeHc3VdKhXX1/eaGMHjTIt6kj0XixSRFLkpdD+tBy3MQYAQ=="
+    },
+    {
+      "type": "text",
+      "text": "I don't have enough context to say. What are you working on? If you tell me your goal, such as a math problem, a project, or a decision you're weighing, I can suggest concrete next steps."
+    }
+  ],
+  "container": null,
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 34,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+    },
+    "output_tokens": 99,
+    "output_tokens_details": {
+      "thinking_tokens": 40
+    },
+    "service_tier": "standard",
+    "inference_geo": "global",
+    "speed": "standard"
+  },
+  "diagnostics": null
+}
