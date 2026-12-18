@@ -232,17 +232,28 @@ pub(super) enum Role {
     Analysis,
     Tool,
     ToolBoundary,
-    Task { fallback: bool },
+    Task {
+        fallback: bool,
+    },
+    /// A trace's root task whose user request may be missing from its LLM spans.
+    RootRequest,
     Voice,
 }
 
 impl Role {
     fn can_request(self) -> bool {
-        matches!(self, Self::Conversation | Self::Task { .. })
+        matches!(
+            self,
+            Self::Conversation | Self::Task { .. } | Self::RootRequest
+        )
     }
 }
 
-fn classify_headers(spans: &[PreparedSpan], owners: &HashMap<usize, Ownership>) -> Vec<Role> {
+fn classify_headers(
+    spans: &[PreparedSpan],
+    owners: &HashMap<usize, Ownership>,
+    parents: &[Option<usize>],
+) -> Vec<Role> {
     let mut roles: Vec<_> = spans
         .iter()
         .enumerate()
@@ -273,7 +284,13 @@ fn classify_headers(spans: &[PreparedSpan], owners: &HashMap<usize, Ownership>) 
             let owner = &owners[&index];
             *fallback = !scopes_with_llms.contains(&ScopeKey::new(span, owner));
             if !*fallback && span.source.turn.is_none() {
-                *role = Role::Ignored;
+                let is_trace_root =
+                    parents[index].is_none() && owner.tool.is_none() && owner.compaction.is_none();
+                *role = if is_trace_root {
+                    Role::RootRequest
+                } else {
+                    Role::Ignored
+                };
             }
         }
     }
@@ -470,6 +487,10 @@ pub struct TrajectoryStream {
     boundary_tasks: BTreeMap<ScopeKey, Vec<usize>>,
     task_children: Vec<Vec<usize>>,
     task_resolved: Vec<bool>,
+    request_sources: Vec<Vec<usize>>,
+    request_owners: HashMap<usize, usize>,
+    unchecked_request_sources: Vec<usize>,
+    checked_request_sources: Vec<bool>,
     initial_events: Vec<TrajectoryEvent>,
     resumed: HashSet<usize>,
     order: Vec<usize>,
@@ -579,7 +600,7 @@ impl TrajectoryStream {
                 }
             }
         }
-        let mut roles = classify_headers(&spans, &owners);
+        let mut roles = classify_headers(&spans, &owners, &parents);
         let mut voice = voice::plan(&spans, &by_span_id, &parents, &owners, &roles);
         for (index, role) in roles.iter_mut().enumerate() {
             if voice.is_voice(index) {
@@ -610,8 +631,35 @@ impl TrajectoryStream {
         let mut task_children = vec![Vec::new(); spans.len()];
         let task_resolved = roles
             .iter()
-            .map(|role| !matches!(role, Role::Task { .. }))
+            .map(|role| !matches!(role, Role::Task { .. } | Role::RootRequest))
             .collect();
+        let mut request_sources = vec![Vec::new(); spans.len()];
+        let mut request_owners = HashMap::new();
+        for (index, role) in roles.iter().enumerate() {
+            let mut root = index;
+            for _ in 0..spans.len() {
+                let Some(parent) = parents[root] else {
+                    break;
+                };
+                root = parent;
+            }
+            if root == index || roles[root] != Role::RootRequest {
+                continue;
+            }
+            request_owners.insert(index, root);
+            let owner = &owners[&index];
+            let can_carry = matches!(role, Role::Conversation | Role::Task { .. });
+            if can_carry && owner.tool.is_none() && owner.compaction.is_none() {
+                request_sources[root].push(index);
+            }
+        }
+        let mut checked_request_sources = vec![true; spans.len()];
+        for sources in &mut request_sources {
+            sources.sort_by_key(|index| (spans[*index].start, spans[*index].source.exec_counter));
+            for source in sources.iter() {
+                checked_request_sources[*source] = false;
+            }
+        }
         for (index, role) in roles.iter().enumerate() {
             if !matches!(role, Role::Task { .. }) {
                 continue;
@@ -659,6 +707,10 @@ impl TrajectoryStream {
             boundary_tasks: BTreeMap::new(),
             task_children,
             task_resolved,
+            unchecked_request_sources: request_sources.iter().map(Vec::len).collect(),
+            checked_request_sources,
+            request_sources,
+            request_owners,
             initial_events: Vec::new(),
             resumed: HashSet::new(),
             cursor: 0,
@@ -700,6 +752,7 @@ impl TrajectoryStream {
             }
             let key = ScopeKey::new(&self.spans[index], &self.owners[&index]);
             let mut dependencies = vec![index];
+            dependencies.extend(self.pending_root_request(index));
             if let Some(tasks) = self.pending_boundary_tasks(&key) {
                 dependencies.extend(tasks.iter().rev().copied());
             }
@@ -710,6 +763,19 @@ impl TrajectoryStream {
                     return pending;
                 }
                 if !seen.insert(index) {
+                    continue;
+                }
+                if self.roles[index] == Role::RootRequest && !self.task_resolved[index] {
+                    if !self.ready[index] {
+                        pending.push(self.spans[index].id.clone());
+                    }
+                    dependencies.extend(
+                        self.request_sources[index]
+                            .iter()
+                            .rev()
+                            .copied()
+                            .filter(|source| !self.ready[*source] || !self.task_resolved[*source]),
+                    );
                     continue;
                 }
                 let unresolved: Vec<_> = self.task_children[index]
@@ -725,6 +791,13 @@ impl TrajectoryStream {
             }
         }
         pending
+    }
+
+    fn pending_root_request(&self, index: usize) -> Option<usize> {
+        self.request_owners
+            .get(&index)
+            .copied()
+            .filter(|root| !self.task_resolved[*root])
     }
 
     fn pending_boundary_tasks(&self, key: &ScopeKey) -> Option<&[usize]> {
@@ -750,7 +823,96 @@ impl TrajectoryStream {
         if !self.task_resolved[index] {
             self.resolve_task(index);
         }
+        self.resolve_root_request(index);
         self.drain()
+    }
+
+    /// Keeps a root task's user request only when none of its trace's LLM spans carries it.
+    fn resolve_root_request(&mut self, index: usize) {
+        let root = self.request_owners.get(&index).copied().unwrap_or(index);
+        if self.roles[root] != Role::RootRequest || self.task_resolved[root] || !self.ready[root] {
+            return;
+        }
+        let requests = self.root_requests(root);
+        let mut carried = requests.is_empty();
+        if !carried {
+            let candidates: Vec<usize> = if index == root {
+                self.request_sources[root].clone()
+            } else {
+                let mut candidates = Vec::new();
+                let mut current = Some(index);
+                while let Some(span) = current.filter(|span| *span != root) {
+                    candidates.push(span);
+                    current = self.parents[span];
+                }
+                candidates
+            };
+            for source in candidates {
+                if self.check_request_source(root, source, &requests) {
+                    carried = true;
+                    break;
+                }
+            }
+        }
+        if !carried && self.unchecked_request_sources[root] > 0 {
+            return;
+        }
+        self.task_resolved[root] = true;
+        let span = &mut self.spans[root];
+        if carried {
+            self.roles[root] = Role::Ignored;
+            span.release_payload();
+        } else {
+            span.output = Vec::new();
+            span.opaque_output = Vec::new();
+        }
+    }
+
+    fn root_requests(&self, root: usize) -> Vec<(Option<u64>, String)> {
+        let span = &self.spans[root];
+        span.current_input(true)
+            .filter(|input| matches!(input.message, Message::User { .. }) && !input.context)
+            .filter_map(|input| {
+                let text = voice::user_text(&input.message).concat();
+                let text = text.trim();
+                (!text.is_empty()).then(|| {
+                    let key = input
+                        .history_index
+                        .map(|position| span.input_keys[position]);
+                    (key, text.to_owned())
+                })
+            })
+            .collect()
+    }
+
+    /// Checks a settled source once, returning whether it carries every root request.
+    fn check_request_source(
+        &mut self,
+        root: usize,
+        source: usize,
+        requests: &[(Option<u64>, String)],
+    ) -> bool {
+        if self.checked_request_sources[source]
+            || !self.ready[source]
+            || !self.task_resolved[source]
+        {
+            return false;
+        }
+        self.checked_request_sources[source] = true;
+        self.unchecked_request_sources[root] -= 1;
+        if !self.roles[source].can_request() {
+            return false;
+        }
+        let span = &self.spans[source];
+        let texts: Vec<String> = span
+            .input
+            .iter()
+            .map(|input| voice::user_text(&input.message).concat())
+            .collect();
+        requests.iter().all(|(key, text)| {
+            key.is_some_and(|key| span.input_keys.contains(&key))
+                || texts.iter().any(|source| source.contains(text.as_str()))
+        })
     }
 
     fn resolve_task(&mut self, index: usize) {
@@ -826,6 +988,7 @@ impl TrajectoryStream {
         self.ready[index] = true;
         self.spans[index].release_payload();
         self.resolve_task(index);
+        self.resolve_root_request(index);
         self.drain()
     }
 
@@ -1026,6 +1189,7 @@ impl TrajectoryStream {
             if !self.ready[index]
                 || !self.task_resolved[index]
                 || self.pending_boundary_tasks(&key).is_some()
+                || self.pending_root_request(index).is_some()
             {
                 break;
             }
@@ -1096,7 +1260,7 @@ impl TrajectoryStream {
         let span = &self.spans[index];
         if matches!(
             role,
-            Role::Ignored | Role::ToolBoundary | Role::Task { fallback: false }
+            Role::Ignored | Role::ToolBoundary | Role::Task { fallback: false } | Role::RootRequest
         ) {
             return Ok(None);
         }

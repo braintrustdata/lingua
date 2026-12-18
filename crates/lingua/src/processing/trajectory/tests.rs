@@ -112,7 +112,7 @@ fn grouped_traces_preserve_task_only_turns() {
         json!({
             "id": "wrapper", "span_id": "root", "root_span_id": "llm-trace",
             "span_attributes": {"type": "task"}, "metrics": {"start": 0, "end": 3},
-            "input": [{"role": "user", "content": "Wrapper request"}],
+            "input": [{"role": "user", "content": "LLM request"}],
             "output": [{"role": "assistant", "content": "Wrapper response"}]
         }),
         json!({
@@ -3019,4 +3019,110 @@ fn voice_headers_accept_duplicate_interrupted_keys() {
         serde_json::to_value(run_fixture(&fixture, 16, false, &[])).unwrap(),
         expected
     );
+}
+
+#[test]
+fn grouped_traces_keep_root_only_user_requests() {
+    let templated = "Answer using the booking policy.\n\nQuestion: Fourth question";
+    let llm_inputs = [
+        json!([{"role": "user", "content": "First question"}]),
+        json!([]),
+        json!([{"role": "user", "content": "Transferring to the booking agent."}]),
+        json!([{"role": "user", "content": templated}]),
+    ];
+    let questions = [
+        "First question",
+        "Second question",
+        "Third question",
+        "Fourth question",
+    ];
+    let mut rows = Vec::new();
+    for (index, llm_input) in llm_inputs.into_iter().enumerate() {
+        let trace = format!("trace-{index}");
+        let start = index as i64 * 10;
+        let answer = format!("Answer {index}");
+        rows.push(json!({
+            "id": format!("{trace}-root"), "span_id": format!("{trace}-root"),
+            "root_span_id": trace, "span_attributes": {"type": "task"},
+            "metrics": {"start": start, "end": start + 3},
+            "input": [{"role": "user", "content": questions[index]}],
+            "output": [{"role": "assistant", "content": answer}]
+        }));
+        rows.push(json!({
+            "id": format!("{trace}-llm"), "span_id": format!("{trace}-llm"),
+            "root_span_id": trace, "span_parents": [format!("{trace}-root")],
+            "span_attributes": {"type": "llm"},
+            "metrics": {"start": start + 1, "end": start + 2},
+            "input": llm_input,
+            "output": [{"role": "assistant", "content": answer}]
+        }));
+    }
+    let imported: Vec<_> = rows
+        .into_iter()
+        .map(|row| import_span(Span::deserialize(row).unwrap()).unwrap())
+        .collect();
+    for (batch_size, reverse) in [(1, false), (16, true)] {
+        let mut headers: Vec<_> = imported.iter().map(ImportedSpan::header_only).collect();
+        if reverse {
+            headers.reverse();
+        }
+        let mut stream = TrajectoryStream::with_grouped_traces(headers, Vec::new(), false).unwrap();
+        let mut collector = TrajectoryCollector::default();
+        loop {
+            let pending = stream.pending_ids(batch_size);
+            if pending.is_empty() {
+                break;
+            }
+            for id in pending {
+                let source = imported
+                    .iter()
+                    .find(|span| span.header.id.as_ref() == Some(&id))
+                    .unwrap();
+                collect(&mut collector, stream.push(source.clone()).unwrap());
+            }
+        }
+        collect(&mut collector, stream.finish().unwrap());
+        let trajectories = collector.snapshot().unwrap();
+        let turns: Vec<_> = trajectories[0]
+            .turns
+            .iter()
+            .map(|turn| {
+                (
+                    turn.request_id.as_str(),
+                    serde_json::to_value(&turn.request).unwrap(),
+                    turn.response_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            vec![
+                (
+                    "trace-0-llm",
+                    json!([{"role": "user", "content": "First question"}]),
+                    Some("trace-0-llm"),
+                ),
+                (
+                    "trace-1-root",
+                    json!([{"role": "user", "content": "Second question"}]),
+                    Some("trace-1-llm"),
+                ),
+                (
+                    "trace-2-root",
+                    json!([{"role": "user", "content": "Third question"}]),
+                    None,
+                ),
+                (
+                    "trace-2-llm",
+                    json!([{"role": "user", "content": "Transferring to the booking agent."}]),
+                    Some("trace-2-llm"),
+                ),
+                (
+                    "trace-3-llm",
+                    json!([{"role": "user", "content": templated}]),
+                    Some("trace-3-llm"),
+                ),
+            ]
+        );
+    }
 }
