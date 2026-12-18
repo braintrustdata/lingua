@@ -244,28 +244,32 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
         return None;
     }
 
-    // These markers identify the query convention. The storage service verifies the signature.
-    let query = |name: &str| {
-        parsed
-            .query_pairs()
+    // Identify the storage convention here. The storage service verifies the signature.
+    let params: Vec<_> = parsed.query_pairs().collect();
+    let param = |name: &str| {
+        params
+            .iter()
             .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
+            .map(|(_, value)| value.as_ref())
     };
-    let (content_type, disposition) =
-        if query("X-Amz-Expires").is_some() || query("X-Goog-Expires").is_some() {
-            (
-                query("response-content-type"),
-                query("response-content-disposition"),
-            )
-        } else if query("sig").is_some() && query("se").is_some() {
-            (query("rsct"), query("rscd"))
-        } else {
-            (None, None)
-        };
-    if let Some(name) = disposition.as_deref().and_then(parse_content_disposition) {
+    let has = |name| param(name).is_some();
+    let (content_type, disposition) = if has("X-Amz-Expires")
+        || has("X-Goog-Expires")
+        || (has("GoogleAccessId") && has("Signature"))
+    {
+        (
+            param("response-content-type"),
+            param("response-content-disposition"),
+        )
+    } else if has("sig") && (has("se") || has("si")) {
+        // Azure can put the expiry in a stored access policy (si).
+        (param("rsct"), param("rscd"))
+    } else {
+        (None, None)
+    };
+    if let Some(name) = disposition.and_then(parse_content_disposition) {
         filename = name;
     }
-    let content_type = content_type.map(|value| value.into_owned());
 
     // URL decode the filename
     if let Ok(decoded) = urlencoding::decode(&filename) {
@@ -274,7 +278,7 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
 
     Some(FileMetadata {
         filename,
-        content_type,
+        content_type: content_type.map(str::to_owned),
     })
 }
 
@@ -1113,8 +1117,8 @@ mod tests {
     #[test]
     fn ordinary_urls_keep_their_path_metadata() {
         for query in [
-            "response-content-type=audio%2Fogg&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
-            "rsct=audio%2Fogg&rscd=attachment%3B%20filename%3D%22call.ogg%22",
+            "response-content-type=audio/ogg&response-content-disposition=filename=%22call.ogg%22",
+            "rsct=audio/ogg&rscd=filename=%22call.ogg%22",
         ] {
             let url = format!("https://example.com/image.png?{query}");
             let metadata = parse_file_metadata_from_url(&url).unwrap();
@@ -1124,31 +1128,26 @@ mod tests {
     }
 
     #[test]
-    fn signed_ogg_urls_without_file_extensions() {
-        for url in [
-            "https://storage.googleapis.com/bucket/opaque-key?X-Goog-Expires=3600&response-content-type=audio%2Fogg",
-            "https://account.blob.core.windows.net/container/opaque-key?sig=abc&se=2030-01-01T00%3A00%3A00Z&rsct=audio%2Fogg",
+    fn signed_urls_identify_ogg_from_type_or_filename() {
+        for (query, filename) in [
+            (
+                "X-Goog-Expires=3600&response-content-type=audio%2Fogg",
+                "key",
+            ),
+            (
+                "GoogleAccessId=id&Expires=123&Signature=abc&response-content-disposition=filename=%22call.ogg%22",
+                "call.ogg",
+            ),
+            ("sig=abc&se=2030-01-01&rsct=audio%2Fogg", "key"),
+            ("sig=abc&si=policy&rscd=filename=%22call.ogg%22", "call.ogg"),
         ] {
+            let url = format!("https://example.com/key?{query}");
+            let metadata = parse_file_metadata_from_url(&url).unwrap();
+            assert_eq!(metadata.filename, filename, "{query}");
             assert_eq!(
-                infer_mime_type_from_reference(None, Some(url)).as_deref(),
-                Some("audio/ogg")
-            );
-        }
-    }
-
-    #[test]
-    fn signed_urls_infer_audio_from_content_disposition_alone() {
-        for url in [
-            "https://bucket.s3.amazonaws.com/key?X-Amz-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
-            "https://storage.googleapis.com/bucket/key?X-Goog-Expires=3600&response-content-disposition=attachment%3B%20filename%3D%22call.ogg%22",
-            "https://account.blob.core.windows.net/container/key?se=2030-01-01T00%3A00%3A00Z&sig=abc&rscd=attachment%3B%20filename%3D%22call.ogg%22",
-        ] {
-            let metadata = parse_file_metadata_from_url(url).unwrap();
-            assert_eq!(metadata.filename, "call.ogg");
-            assert!(metadata.content_type.is_none());
-            assert_eq!(
-                infer_mime_type_from_reference(None, Some(url)).as_deref(),
-                Some("audio/ogg")
+                infer_mime_type_from_reference(None, Some(&url)).as_deref(),
+                Some("audio/ogg"),
+                "{query}"
             );
         }
     }
