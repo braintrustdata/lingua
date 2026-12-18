@@ -48,6 +48,11 @@ pub enum TransformError {
     #[error("Unable to detect request source format")]
     UnableToDetectRequestFormat,
 
+    #[error(
+        "input_audio format \"{0}\" isn't supported; use \"wav\" or \"mp3\", or send other audio as a file part"
+    )]
+    UnsupportedInputAudioFormat(String),
+
     #[error("Unable to detect response source format")]
     UnableToDetectResponseFormat,
 
@@ -94,6 +99,7 @@ impl TransformError {
             self,
             TransformError::UnableToDetectFormat
                 | TransformError::UnableToDetectRequestFormat
+                | TransformError::UnsupportedInputAudioFormat(_)
                 | TransformError::UnableToDetectResponseFormat
                 | TransformError::UnableToDetectStreamFormat
                 | TransformError::ValidationFailed { .. }
@@ -460,7 +466,7 @@ pub fn transform_request_with_options(
     let payload = parsed.value;
     let request_bytes = parsed.bytes;
 
-    let source_adapter = detect_adapter(&payload, DetectKind::Request)?;
+    let source_adapter = detect_request_adapter(&payload)?;
 
     #[cfg(feature = "openai")]
     let request_model = chat_completions_request_model(&request_bytes);
@@ -536,7 +542,7 @@ pub fn transform_request_with_options(
 /// request format and converts the payload to universal messages and params.
 pub fn request_to_universal(input: Bytes) -> Result<UniversalRequest, TransformError> {
     let parsed = parse_json_body(input)?;
-    let source_adapter = detect_adapter(&parsed.value, DetectKind::Request)?;
+    let source_adapter = detect_request_adapter(&parsed.value)?;
     source_adapter.request_to_universal(parsed.value)
 }
 
@@ -1035,6 +1041,21 @@ fn unable_to_detect_format_error(kind: DetectKind) -> TransformError {
         DetectKind::Response => TransformError::UnableToDetectResponseFormat,
         DetectKind::Stream => TransformError::UnableToDetectStreamFormat,
     }
+}
+
+/// Select the source adapter before transforming a request or fetching remote media.
+pub fn detect_request_adapter(
+    payload: &Value,
+) -> Result<&'static dyn ProviderAdapter, TransformError> {
+    detect_adapter(payload, DetectKind::Request).map_err(|err| {
+        #[cfg(feature = "openai")]
+        if let Some(format) =
+            crate::providers::openai::adapter::unsupported_input_audio_format(payload)
+        {
+            return TransformError::UnsupportedInputAudioFormat(format);
+        }
+        err
+    })
 }
 
 fn detect_adapter_exact(payload: &Value, kind: DetectKind) -> Option<&'static dyn ProviderAdapter> {
@@ -2349,6 +2370,44 @@ mod tests {
 
         assert!(matches!(err, TransformError::UnableToDetectRequestFormat));
         assert_eq!(err.to_string(), "Unable to detect request source format");
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn test_transform_request_names_unsupported_input_audio_format() {
+        let input = Bytes::from_static(
+            br#"{"model":"gemini-3-flash-preview","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"ogg"}}]}]}"#,
+        );
+
+        let err = transform_request(input, ProviderFormat::Google, None).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            r#"input_audio format "ogg" isn't supported; use "wav" or "mp3", or send other audio as a file part"#
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "openai")]
+    fn failed_detection_only_reports_unsupported_audio_parts() {
+        for (kind, format) in [
+            ("text", "ogg"),
+            ("input_audio", "wav"),
+            ("input_audio", "mp3"),
+        ] {
+            let payload = json!({
+                "model": 42,
+                "messages": [{"role": "user", "content": [{
+                    "type": kind, "input_audio": {"data": "AAAA", "format": format}
+                }]}]
+            });
+            let err = transform_request(to_bytes(&payload), ProviderFormat::ChatCompletions, None)
+                .unwrap_err();
+            assert!(
+                matches!(err, TransformError::UnableToDetectRequestFormat),
+                "{err}"
+            );
+        }
     }
 
     #[test]
