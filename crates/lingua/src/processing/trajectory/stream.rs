@@ -79,8 +79,8 @@ struct VoiceTurnState {
     remaining: usize,
     /// Keyed by each user turn's start and index, so fragments stay in spoken order.
     fragments: BTreeMap<(DateTime<Utc>, usize), VoiceFragment>,
-    /// The response so far, with the id of the last span that added to it.
-    response: Option<(String, AgentResponse)>,
+    /// Linked transcripts may arrive in reverse order. Use playback times.
+    responses: Vec<(usize, AgentResponse)>,
 }
 
 /// What one user turn said, merged into a voice turn's request.
@@ -671,7 +671,7 @@ impl TrajectoryStream {
                     started: false,
                     remaining: turn.span_count,
                     fragments: BTreeMap::new(),
-                    response: None,
+                    responses: Vec::new(),
                 })
                 .collect(),
             voice,
@@ -1488,27 +1488,31 @@ impl TrajectoryStream {
                 })
             }
             voice::VoiceRole::Work { .. } => {}
-            voice::VoiceRole::Response { position } => {
+            voice::VoiceRole::Response { position, playback } => {
                 let failed = loaded && span.source.error.is_some();
                 if failed {
                     // As in chat, a failed final candidate is work, which keeps its error.
                     events.extend(self.work(&scope, &id, index, position, Role::Conversation)?);
                 }
-                let next = if loaded && !failed {
-                    voice::response(span)
-                } else {
-                    None
-                };
                 let state = &mut self.voice_states[turn_index];
-                state.response = match (state.response.take(), next) {
-                    (Some((_, response)), Some(next)) => {
-                        Some((span.id.clone(), voice::fold(response, next)))
-                    }
-                    (None, Some(next)) => Some((span.id.clone(), next)),
-                    (response, None) => response,
-                };
+                if loaded
+                    && !failed
+                    && let Some(mut response) = voice::response(span)
+                {
+                    response.start_time = Some(self.spans[playback].start);
+                    response.end_time = self.spans[playback].source.end;
+                    state.responses.push((index, response));
+                }
                 if Some(index) == voice_turn.response {
-                    let (response_id, response) = state.response.take().unzip();
+                    state
+                        .responses
+                        .sort_by_key(|(_, response)| response.start_time);
+                    let (response_id, response) = state
+                        .responses
+                        .drain(..)
+                        .map(|(index, response)| (self.spans[index].id.clone(), response))
+                        .reduce(|(_, first), (id, next)| (id, voice::fold(first, next)))
+                        .unzip();
                     events.push(TrajectoryEvent::Response {
                         scope: scope.clone(),
                         id: id.clone(),

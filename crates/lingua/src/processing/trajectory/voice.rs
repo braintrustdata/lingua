@@ -25,7 +25,7 @@ pub(super) enum VoiceRole {
     Request,
     Reply,
     Work { kind: StepKind, position: usize },
-    Response { position: usize },
+    Response { position: usize, playback: usize },
 }
 
 pub(super) struct VoiceTurn {
@@ -336,15 +336,18 @@ pub(super) fn plan(
         owners[&index].voice_turn.is_none()
             && !session_of[index].is_some_and(|session| user_sessions.contains(&session))
     };
-    let transcribed_turn = |index: usize| {
-        if kinds[index] != Some(SpanKind::Transcript) {
+    let transcribed_speech = |index: usize| {
+        if spans[index].source.name.as_deref() != Some("transcript_received") {
             return None;
         }
         let link = spans[index].source.voice.transcribes.as_ref()?;
         if link.trace_id != spans[index].root_span_id {
             return None;
         }
-        let speech = resolve(index, &link.span_id)?;
+        resolve(index, &link.span_id)
+    };
+    let transcribed_turn = |index: usize| {
+        let speech = transcribed_speech(index)?;
         let expected = match kinds[speech]? {
             SpanKind::UserSpeech if standalone_speech(speech) => return Some(speech),
             SpanKind::UserSpeech => SpanKind::UserTurn,
@@ -491,13 +494,10 @@ pub(super) fn plan(
                 }
             }
         }
-        // Receiving the caller's text later does not extend the time they spoke.
+        // A late transcript does not extend the time spent speaking.
         let end_time = group
             .iter()
-            .filter(|&&index| {
-                kinds[index] != Some(SpanKind::Transcript)
-                    || spans[index].source.voice.transcribes.is_none()
-            })
+            .filter(|&&index| transcribed_speech(index).is_none())
             .map(|index| spans[*index].source.end)
             .collect::<Option<Vec<_>>>()
             .and_then(|ends| ends.into_iter().max());
@@ -514,7 +514,12 @@ pub(super) fn plan(
                 _ if index == request => VoiceRole::Request,
                 Some(SpanKind::UserTurn | SpanKind::Transcript) => VoiceRole::Request,
                 Some(SpanKind::AgentTurn) => VoiceRole::Reply,
-                _ if responses.contains(&index) => VoiceRole::Response { position },
+                _ if responses.contains(&index) => VoiceRole::Response {
+                    position,
+                    playback: transcribed_speech(index)
+                        .filter(|speech| origin.get(speech) == origin.get(&index))
+                        .unwrap_or(index),
+                },
                 Some(SpanKind::AgentSpeech) => VoiceRole::Work {
                     kind: StepKind::Chat(Role::Conversation),
                     position,

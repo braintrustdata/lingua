@@ -2939,6 +2939,58 @@ fn late_caller_text_does_not_split_an_agent_reply() {
 }
 
 #[test]
+fn linked_agent_transcripts_follow_playback_order() {
+    let mut spans = voice_sources();
+    spans.truncate(5);
+    spans.push(voice_span(
+        "continued",
+        "session",
+        "agent_turn",
+        5,
+        [
+            json!({"turn.id":"continued","turn.reply_to":"user"}),
+            Value::Null,
+            Value::Null,
+        ],
+    ));
+    spans.push(voice_span(
+        "more",
+        "continued",
+        "agent_speech",
+        6,
+        [Value::Null, Value::Null, Value::Null],
+    ));
+    for (id, speech, start, text) in [
+        ("second", "more", 7, "there"),
+        ("first", "speech", 10, "Hello"),
+    ] {
+        spans.push(voice_span(
+            id,
+            "session",
+            "transcript_received",
+            start,
+            [
+                json!({"links": [{
+                    "attributes": {"braintrust.relationship.type": "transcribes"},
+                    "context": {"traceId": "root", "spanId": speech}
+                }]}),
+                Value::Null,
+                json!([{"role":"assistant","content":text}]),
+            ],
+        ));
+    }
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response"]["response"][0]["text"], "Hello there");
+    assert_eq!(turn["response_id"], "second");
+    let start = import_span(spans[4].clone()).unwrap().header.start;
+    let end = import_span(spans[6].clone()).unwrap().header.end;
+    assert_eq!(turn["response"]["start_time"], json::json!(start));
+    assert_eq!(turn["response"]["end_time"], json::json!(end));
+    assert_eq!(turn["end_time"], json::json!(end));
+}
+
+#[test]
 fn transcript_cannot_claim_another_sessions_turn() {
     let mut spans = voice_sources();
     spans.push(voice_span(
