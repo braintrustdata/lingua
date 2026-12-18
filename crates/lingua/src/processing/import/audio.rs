@@ -18,6 +18,8 @@ pub struct VoiceContext {
     pub schema_version: Option<Result<String, String>>,
     pub turn_id: Option<String>,
     pub reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcribes: Option<LinkContext>,
     pub interrupted: Option<bool>,
     pub delegation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,6 +64,7 @@ struct ChannelEntry {
 
 #[derive(Default, Deserialize)]
 struct Metadata {
+    links: Option<json::Value>,
     #[serde(rename = "audio.schema.version")]
     schema_version: Option<json::Value>,
     #[serde(rename = "turn.id")]
@@ -84,6 +87,25 @@ struct Metadata {
 }
 
 #[derive(Deserialize)]
+struct SpanLink {
+    attributes: LinkAttributes,
+    context: LinkContext,
+}
+
+#[derive(Deserialize)]
+struct LinkAttributes {
+    #[serde(rename = "braintrust.relationship.type")]
+    relationship: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkContext {
+    pub trace_id: String,
+    pub span_id: String,
+}
+
+#[derive(Deserialize)]
 struct Timeline {
     origin_unix_ms: f64,
 }
@@ -102,7 +124,14 @@ pub(super) fn parse(
             Metadata::default()
         }
     };
+    let transcribes = metadata.links.and_then(|links| {
+        links.as_array()?.iter().find_map(|value| {
+            let link = SpanLink::deserialize(value).ok()?;
+            (link.attributes.relationship == "transcribes").then_some(link.context)
+        })
+    });
     let header = VoiceContext {
+        transcribes,
         schema_version: metadata.schema_version.map(|value| {
             String::deserialize(value)
                 .map_err(|error| format!("Invalid metadata.audio.schema.version: {error}"))

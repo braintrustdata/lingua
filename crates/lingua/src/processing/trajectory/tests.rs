@@ -1226,6 +1226,10 @@ import_fixture!(
 );
 
 import_fixture!(
+    pipecat_realtime_late_transcripts,
+    "fixtures/pipecat-realtime-late-transcripts.json"
+);
+import_fixture!(
     pipecat_live_crosstalk,
     "fixtures/pipecat-live-crosstalk.json"
 );

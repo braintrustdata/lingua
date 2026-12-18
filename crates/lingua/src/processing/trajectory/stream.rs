@@ -537,7 +537,7 @@ impl TrajectoryStream {
             .enumerate()
             .map(|(index, span)| ((span.root_span_id.as_str(), span.span_id.as_str()), index))
             .collect();
-        let parents: Vec<_> = spans
+        let mut parents: Vec<_> = spans
             .iter()
             .map(|span| {
                 span.source.span_parents.first().and_then(|parent| {
@@ -547,6 +547,7 @@ impl TrajectoryStream {
                 })
             })
             .collect();
+        voice::attach_late_transcripts(&spans, &by_span_id, &mut parents);
         let grouped_trace_ids: Vec<String> = if matches!(projection, Projection::Grouped) {
             spans
                 .iter()

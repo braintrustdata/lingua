@@ -197,6 +197,31 @@ pub(super) fn failure(span: &PreparedSpan, message: String) -> ImportFailure {
     }
 }
 
+// Pipecat Realtime logs late transcripts under the session after the user turn closes.
+// Give them the same trajectory parent as transcripts logged during the turn.
+pub(super) fn attach_late_transcripts(
+    spans: &[PreparedSpan],
+    by_span_id: &HashMap<(&str, &str), usize>,
+    parents: &mut [Option<usize>],
+) {
+    for (index, span) in spans.iter().enumerate() {
+        if let Some(target) = &span.source.voice.transcribes
+            && span.source.name.as_deref() == Some("transcript_received")
+            && target.trace_id == span.root_span_id
+            && let Some(session) = parents[index]
+            && spans[session].source.voice.schema_version.is_some()
+            && let Some(&speech) =
+                by_span_id.get(&(target.trace_id.as_str(), target.span_id.as_str()))
+            && spans[speech].source.name.as_deref() == Some("user_speech")
+            && let Some(turn) = parents[speech]
+            && spans[turn].source.name.as_deref() == Some("user_turn")
+            && parents[turn] == Some(session)
+        {
+            parents[index] = Some(turn);
+        }
+    }
+}
+
 pub(super) fn plan(
     spans: &[PreparedSpan],
     by_span_id: &HashMap<(&str, &str), usize>,

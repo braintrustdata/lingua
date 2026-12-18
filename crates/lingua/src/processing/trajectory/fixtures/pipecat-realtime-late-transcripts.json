@@ -1,0 +1,72 @@
+{
+  "spans": [
+    {
+      "id": "session",
+      "span_id": "session",
+      "root_span_id": "root",
+      "span_attributes": {"type": "task", "name": "session"},
+      "metrics": {"start": 0.421, "end": 33.461},
+      "metadata": {"audio.schema.version": "3.2.0", "audio.timeline": {"origin_unix_ms": 421}}
+    },
+    {
+      "id": "speech1",
+      "span_id": "speech1",
+      "root_span_id": "root",
+      "span_parents": ["user1"],
+      "span_attributes": {"type": "task", "name": "user_speech"},
+      "metrics": {"start": 12.744, "end": 17.651},
+      "metadata": {"turn.id": "user1"}
+    },
+    {
+      "id": "user1",
+      "span_id": "user1",
+      "root_span_id": "root",
+      "span_parents": ["session"],
+      "span_attributes": {"type": "task", "name": "user_turn"},
+      "metrics": {"start": 12.744, "end": 17.651},
+      "metadata": {"turn.id": "user1"}
+    },
+    {
+      "id": "heard1",
+      "span_id": "heard1",
+      "root_span_id": "root",
+      "span_parents": ["session"],
+      "span_attributes": {"type": "task", "name": "transcript_received"},
+      "metrics": {"start": 20.169, "end": 20.172},
+      "metadata": {"links": [{"attributes": {"braintrust.relationship.type": "transcribes"}, "context": {"traceId": "root", "spanId": "speech1"}}]},
+      "output": [{"content": "Hi, I just got a pet goldfish. Can you suggest a fun name for it?", "role": "user"}]
+    },
+    {
+      "id": "speech2",
+      "span_id": "speech2",
+      "root_span_id": "root",
+      "span_parents": ["user2"],
+      "span_attributes": {"type": "task", "name": "user_speech"},
+      "metrics": {"start": 22.058, "end": 24.912},
+      "metadata": {"turn.id": "user2"}
+    },
+    {
+      "id": "user2",
+      "span_id": "user2",
+      "root_span_id": "root",
+      "span_parents": ["session"],
+      "span_attributes": {"type": "task", "name": "user_turn"},
+      "metrics": {"start": 22.058, "end": 24.913},
+      "metadata": {"turn.id": "user2"}
+    },
+    {
+      "id": "heard2",
+      "span_id": "heard2",
+      "root_span_id": "root",
+      "span_parents": ["session"],
+      "span_attributes": {"type": "task", "name": "transcript_received"},
+      "metrics": {"start": 26.799, "end": 26.802},
+      "metadata": {"links": [{"attributes": {"braintrust.relationship.type": "transcribes"}, "context": {"traceId": "root", "spanId": "speech2"}}]},
+      "output": [{"content": "I love that. How often should I feed it?", "role": "user"}]
+    }
+  ],
+  "turns": [
+    {"request_id": "user1", "response_text": "", "work_ids": [], "user_texts": ["Hi, I just got a pet goldfish. Can you suggest a fun name for it?"]},
+    {"request_id": "user2", "response_text": "", "work_ids": [], "user_texts": ["I love that. How often should I feed it?"]}
+  ]
+}
