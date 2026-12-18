@@ -51,7 +51,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 name = "anonymize"
 version = "0.1.0"
 dependencies = [
- "serde_json",
+ "serde_json 1.0.154",
 ]
 
 [[package]]
@@ -434,7 +434,7 @@ dependencies = [
 name = "big_serde_json"
 version = "0.1.0"
 dependencies = [
- "braintrust_serde_json",
+ "serde_json 1.0.145",
 ]
 
 [[package]]
@@ -493,19 +493,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "braintrust_serde_json"
-version = "1.0.145"
-source = "git+https://github.com/braintrustdata/serde-json.git?rev=905b790b50e8922370f3e73ef93d7d5fb7010edc#905b790b50e8922370f3e73ef93d7d5fb7010edc"
-dependencies = [
- "indexmap 2.14.2",
- "itoa",
- "memchr",
- "ryu",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -771,7 +758,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
  "tinytemplate",
  "walkdir",
 ]
@@ -1055,7 +1042,7 @@ dependencies = [
  "prettyplease",
  "schemars 0.8.22",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
  "syn 2.0.119",
  "tempfile",
  "typify",
@@ -1652,7 +1639,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde-wasm-bindgen",
- "serde_json",
+ "serde_json 1.0.154",
  "serde_with",
  "thiserror",
  "tokio-test",
@@ -2376,7 +2363,7 @@ dependencies = [
  "dyn-clone",
  "schemars_derive",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
 ]
 
 [[package]]
@@ -2388,7 +2375,7 @@ dependencies = [
  "dyn-clone",
  "ref-cast",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
 ]
 
 [[package]]
@@ -2400,7 +2387,7 @@ dependencies = [
  "dyn-clone",
  "ref-cast",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
 ]
 
 [[package]]
@@ -2502,6 +2489,19 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
+version = "1.0.145"
+source = "git+https://github.com/serde-rs/json.git?rev=efa66e3a1d61459ab2d325f92ebe3acbd6ca18b1#efa66e3a1d61459ab2d325f92ebe3acbd6ca18b1"
+dependencies = [
+ "indexmap 2.14.2",
+ "itoa",
+ "memchr",
+ "ryu",
+ "serde",
+ "serde_core",
+]
+
+[[package]]
+name = "serde_json"
 version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
@@ -2554,7 +2554,7 @@ dependencies = [
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
- "serde_json",
+ "serde_json 1.0.154",
  "serde_with_macros",
  "time",
 ]
@@ -2787,7 +2787,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be4d6b5f19ff7664e8c98d03e2139cb510db9b0a60b55f8e8709b689d939b6bc"
 dependencies = [
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
 ]
 
 [[package]]
@@ -3025,7 +3025,7 @@ dependencies = [
  "schemars 0.8.22",
  "semver",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
  "syn 2.0.119",
  "thiserror",
  "unicode-ident",
@@ -3042,7 +3042,7 @@ dependencies = [
  "schemars 0.8.22",
  "semver",
  "serde",
- "serde_json",
+ "serde_json 1.0.154",
  "serde_tokenstream",
  "syn 2.0.119",
  "typify-impl",
