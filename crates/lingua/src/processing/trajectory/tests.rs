@@ -3021,31 +3021,17 @@ fn voice_headers_accept_duplicate_interrupted_keys() {
     );
 }
 
-#[test]
-fn grouped_traces_keep_root_only_user_requests() {
-    let templated = "Answer using the booking policy.\n\nQuestion: Fourth question";
-    let llm_inputs = [
-        json!([{"role": "user", "content": "First question"}]),
-        json!([]),
-        json!([{"role": "user", "content": "Transferring to the booking agent."}]),
-        json!([{"role": "user", "content": templated}]),
-    ];
-    let questions = [
-        "First question",
-        "Second question",
-        "Third question",
-        "Fourth question",
-    ];
+/// Builds one trace per `(root input, llm input, answer)` with a root task over one LLM span.
+fn root_task_traces(traces: Vec<(Value, Value, &str)>) -> Vec<ImportedSpan> {
     let mut rows = Vec::new();
-    for (index, llm_input) in llm_inputs.into_iter().enumerate() {
+    for (index, (root_input, llm_input, answer)) in traces.into_iter().enumerate() {
         let trace = format!("trace-{index}");
         let start = index as i64 * 10;
-        let answer = format!("Answer {index}");
         rows.push(json!({
             "id": format!("{trace}-root"), "span_id": format!("{trace}-root"),
             "root_span_id": trace, "span_attributes": {"type": "task"},
             "metrics": {"start": start, "end": start + 3},
-            "input": [{"role": "user", "content": questions[index]}],
+            "input": root_input,
             "output": [{"role": "assistant", "content": answer}]
         }));
         rows.push(json!({
@@ -3057,10 +3043,14 @@ fn grouped_traces_keep_root_only_user_requests() {
             "output": [{"role": "assistant", "content": answer}]
         }));
     }
-    let imported: Vec<_> = rows
-        .into_iter()
+    rows.into_iter()
         .map(|row| import_span(Span::deserialize(row).unwrap()).unwrap())
-        .collect();
+        .collect()
+}
+
+/// Streams grouped traces with single-span and reversed 16-span batches, checking both agree.
+fn grouped_turns(imported: &[ImportedSpan]) -> Vec<(String, Value, Option<String>)> {
+    let mut results = Vec::new();
     for (batch_size, reverse) in [(1, false), (16, true)] {
         let mut headers: Vec<_> = imported.iter().map(ImportedSpan::header_only).collect();
         if reverse {
@@ -3083,46 +3073,91 @@ fn grouped_traces_keep_root_only_user_requests() {
         }
         collect(&mut collector, stream.finish().unwrap());
         let trajectories = collector.snapshot().unwrap();
-        let turns: Vec<_> = trajectories[0]
-            .turns
-            .iter()
-            .map(|turn| {
-                (
-                    turn.request_id.as_str(),
-                    serde_json::to_value(&turn.request).unwrap(),
-                    turn.response_id.as_deref(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            turns,
-            vec![
-                (
-                    "trace-0-llm",
-                    json!([{"role": "user", "content": "First question"}]),
-                    Some("trace-0-llm"),
-                ),
-                (
-                    "trace-1-root",
-                    json!([{"role": "user", "content": "Second question"}]),
-                    Some("trace-1-llm"),
-                ),
-                (
-                    "trace-2-root",
-                    json!([{"role": "user", "content": "Third question"}]),
-                    None,
-                ),
-                (
-                    "trace-2-llm",
-                    json!([{"role": "user", "content": "Transferring to the booking agent."}]),
-                    Some("trace-2-llm"),
-                ),
-                (
-                    "trace-3-llm",
-                    json!([{"role": "user", "content": templated}]),
-                    Some("trace-3-llm"),
-                ),
-            ]
+        results.push(
+            trajectories[0]
+                .turns
+                .iter()
+                .map(|turn| {
+                    (
+                        turn.request_id.clone(),
+                        serde_json::to_value(&turn.request).unwrap(),
+                        turn.response_id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>(),
         );
     }
+    assert_eq!(results[0], results[1]);
+    results.swap_remove(0)
+}
+
+fn turn(
+    request_id: &str,
+    request: Value,
+    response_id: Option<&str>,
+) -> (String, Value, Option<String>) {
+    (
+        request_id.to_string(),
+        request,
+        response_id.map(str::to_string),
+    )
+}
+
+#[test]
+fn grouped_traces_keep_root_only_user_requests() {
+    let templated = "Answer using the booking policy.\n\nQuestion: Fourth question";
+    let user = |text: &str| json!([{"role": "user", "content": text}]);
+    let imported = root_task_traces(vec![
+        (user("First question"), user("First question"), "Answer 0"),
+        (user("Second question"), json!([]), "Answer 1"),
+        (
+            user("Third question"),
+            user("Transferring to the booking agent."),
+            "Answer 2",
+        ),
+        (user("Fourth question"), user(templated), "Answer 3"),
+    ]);
+    assert_eq!(
+        grouped_turns(&imported),
+        vec![
+            turn("trace-0-llm", user("First question"), Some("trace-0-llm")),
+            turn("trace-1-root", user("Second question"), Some("trace-1-llm")),
+            turn("trace-2-root", user("Third question"), None),
+            turn(
+                "trace-2-llm",
+                user("Transferring to the booking agent."),
+                Some("trace-2-llm"),
+            ),
+            turn("trace-3-llm", user(templated), Some("trace-3-llm")),
+        ]
+    );
+}
+
+#[test]
+fn grouped_traces_keep_repeated_root_only_user_requests() {
+    let user = |text: &str| json!([{"role": "user", "content": text}]);
+    let imported = root_task_traces(vec![
+        (user("Try again"), json!([]), "Answer 0"),
+        (user("Try again"), json!([]), "Answer 1"),
+    ]);
+    assert_eq!(
+        grouped_turns(&imported),
+        vec![
+            turn("trace-0-root", user("Try again"), Some("trace-0-llm")),
+            turn("trace-1-root", user("Try again"), Some("trace-1-llm")),
+        ]
+    );
+}
+
+#[test]
+fn grouped_traces_keep_root_only_image_requests() {
+    let image = json!([{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.com/receipt.png"}}
+    ]}]);
+    let imported = root_task_traces(vec![(image.clone(), json!([]), "Answer 0")]);
+    let turns = grouped_turns(&imported);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].0, "trace-0-root");
+    assert_eq!(turns[0].2.as_deref(), Some("trace-0-llm"));
+    assert_eq!(turns[0].1.as_array().map(Vec::len), Some(1));
 }

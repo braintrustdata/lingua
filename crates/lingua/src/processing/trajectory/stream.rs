@@ -359,11 +359,12 @@ fn observe(
         && span.standalone_request
         && evidence.explicit.is_none()
         && state.explicit.is_none()
-        && previous.is_some_and(|previous| {
-            previous.standalone_request
-                && previous.input_keys == span.input_keys
-                && previous.source.end.is_some_and(|end| end <= span.start)
-        });
+        && (evidence.role == Role::RootRequest
+            || previous.is_some_and(|previous| {
+                previous.standalone_request
+                    && previous.input_keys == span.input_keys
+                    && previous.source.end.is_some_and(|end| end <= span.start)
+            }));
     let (history, fresh) = if repeated_request {
         let mut history = state.history.clone();
         history.extend(&span.input_keys);
@@ -491,6 +492,7 @@ pub struct TrajectoryStream {
     request_owners: HashMap<usize, usize>,
     unchecked_request_sources: Vec<usize>,
     checked_request_sources: Vec<bool>,
+    request_source_cursor: Vec<usize>,
     initial_events: Vec<TrajectoryEvent>,
     resumed: HashSet<usize>,
     order: Vec<usize>,
@@ -709,6 +711,7 @@ impl TrajectoryStream {
             task_resolved,
             unchecked_request_sources: request_sources.iter().map(Vec::len).collect(),
             checked_request_sources,
+            request_source_cursor: vec![0; request_sources.len()],
             request_sources,
             request_owners,
             initial_events: Vec::new(),
@@ -769,13 +772,14 @@ impl TrajectoryStream {
                     if !self.ready[index] {
                         pending.push(self.spans[index].id.clone());
                     }
-                    dependencies.extend(
-                        self.request_sources[index]
-                            .iter()
-                            .rev()
-                            .copied()
-                            .filter(|source| !self.ready[*source] || !self.task_resolved[*source]),
-                    );
+                    let unsettled: Vec<_> = self.request_sources[index]
+                        [self.request_source_cursor[index]..]
+                        .iter()
+                        .copied()
+                        .filter(|source| !self.ready[*source] || !self.task_resolved[*source])
+                        .take(limit)
+                        .collect();
+                    dependencies.extend(unsettled.into_iter().rev());
                     continue;
                 }
                 let unresolved: Vec<_> = self.task_children[index]
@@ -868,19 +872,19 @@ impl TrajectoryStream {
         }
     }
 
-    fn root_requests(&self, root: usize) -> Vec<(Option<u64>, String)> {
+    /// Returns each root user message's hash and trimmed text; messages without text
+    /// (for example image-only requests) can only be carried by an identical message.
+    fn root_requests(&self, root: usize) -> Vec<(Option<u64>, Option<String>)> {
         let span = &self.spans[root];
         span.current_input(true)
             .filter(|input| matches!(input.message, Message::User { .. }) && !input.context)
-            .filter_map(|input| {
+            .map(|input| {
                 let text = voice::user_text(&input.message).concat();
                 let text = text.trim();
-                (!text.is_empty()).then(|| {
-                    let key = input
-                        .history_index
-                        .map(|position| span.input_keys[position]);
-                    (key, text.to_owned())
-                })
+                let key = input
+                    .history_index
+                    .map(|position| span.input_keys[position]);
+                (key, (!text.is_empty()).then(|| text.to_owned()))
             })
             .collect()
     }
@@ -890,7 +894,7 @@ impl TrajectoryStream {
         &mut self,
         root: usize,
         source: usize,
-        requests: &[(Option<u64>, String)],
+        requests: &[(Option<u64>, Option<String>)],
     ) -> bool {
         if self.checked_request_sources[source]
             || !self.ready[source]
@@ -900,6 +904,14 @@ impl TrajectoryStream {
         }
         self.checked_request_sources[source] = true;
         self.unchecked_request_sources[root] -= 1;
+        let sources = &self.request_sources[root];
+        let cursor = &mut self.request_source_cursor[root];
+        while sources
+            .get(*cursor)
+            .is_some_and(|source| self.checked_request_sources[*source])
+        {
+            *cursor += 1;
+        }
         if !self.roles[source].can_request() {
             return false;
         }
@@ -911,7 +923,9 @@ impl TrajectoryStream {
             .collect();
         requests.iter().all(|(key, text)| {
             key.is_some_and(|key| span.input_keys.contains(&key))
-                || texts.iter().any(|source| source.contains(text.as_str()))
+                || text
+                    .as_deref()
+                    .is_some_and(|text| texts.iter().any(|source| source.contains(text)))
         })
     }
 
