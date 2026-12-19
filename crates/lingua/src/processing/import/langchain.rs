@@ -627,6 +627,16 @@ fn try_parse_output_shape(data: &impl ImportValue) -> Option<Vec<Message>> {
 }
 
 pub(crate) fn try_parse_langchain_for_import(data: &impl ImportValue) -> Option<Vec<Message>> {
+    if let Some(mut items) = data.array()
+        && items
+            .next()
+            .is_some_and(|v| v.kind() == crate::import_value::InputKind::Object)
+        && items
+            .next()
+            .is_some_and(|v| v.kind() == crate::import_value::InputKind::Object)
+    {
+        return try_parse_messages(parse_sequence_source(data)?);
+    }
     try_parse_input_shape(data).or_else(|| try_parse_output_shape(data))
 }
 

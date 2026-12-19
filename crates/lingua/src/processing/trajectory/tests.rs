@@ -73,7 +73,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             .iter()
             .map(|m| {
                 (
-                    serde_json::to_value(&m.message).unwrap(),
+                    serde_json::to_value(m.message.as_ref()).unwrap(),
                     m.current,
                     m.history_index,
                     m.context,

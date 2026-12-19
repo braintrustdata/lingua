@@ -363,18 +363,19 @@ pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
 pub struct HistoryItem {
     role: bool,
     native_opaque: bool,
-    pub(crate) messages: Vec<(Message, bool, bool, u64)>,
+    pub(crate) messages: Vec<(std::sync::Arc<Message>, bool, bool, u64)>,
     pub(crate) opaque: Vec<OpaqueItem>,
     pub(crate) warnings: Vec<String>,
     pub(crate) errors: Vec<String>,
 }
 impl HistoryItem {
+    pub fn is_mixed(items: &[&Self]) -> bool {
+        !items.is_empty() && (items.iter().all(|x| x.role) || items.iter().any(|x| x.native_opaque))
+    }
     pub fn portable(&self) -> bool {
         self.opaque.is_empty() && self.errors.is_empty() && self.warnings.is_empty()
     }
-    pub fn is_mixed(items: &[&Self]) -> bool {
-        items.iter().all(|v| v.role) || items.iter().any(|v| v.native_opaque)
-    }
+
     pub fn can_reuse(input: &impl ImportValue) -> bool {
         let mut import = MessageImport {
             options: ImportOptions {
@@ -410,7 +411,7 @@ impl HistoryItem {
             let context = span::is_context(&msg);
             let interruption = span::is_interruption(&msg);
             let key = crate::processing::message_dedup_hash(&msg);
-            (msg, context, interruption, key)
+            (std::sync::Arc::new(msg), context, interruption, key)
         })
         .collect();
         Self {
