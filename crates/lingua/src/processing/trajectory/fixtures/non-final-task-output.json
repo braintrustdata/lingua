@@ -25,6 +25,6 @@
   "turns": [
     {"request_id": "calling", "response_id": null, "response_text": "", "work_ids": ["calling"], "user_texts": ["Search"]},
     {"request_id": "failed", "response_id": null, "response_text": "", "work_ids": ["failed"], "user_texts": ["Try another source"]},
-    {"request_id": "unfinished", "response_id": null, "response_text": "", "work_ids": ["unfinished"], "user_texts": ["Continue"]}
+    {"request_id": "unfinished", "response_id": "unfinished", "response_text": "Partial answer", "work_ids": [], "user_texts": ["Continue"]}
   ]
 }

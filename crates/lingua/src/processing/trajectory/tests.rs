@@ -1667,7 +1667,7 @@ fn changed_end_time_is_rejected_without_consuming_events() {
 }
 
 #[test]
-fn non_final_tasks_retain_tool_calls_errors_and_partial_text() {
+fn task_outputs_preserve_tool_calls_errors_and_partial_text() {
     let fixture: ImportFixture =
         serde_json::from_str(include_str!("fixtures/non-final-task-output.json")).unwrap();
     let spans = fixture
@@ -1692,13 +1692,7 @@ fn non_final_tasks_retain_tool_calls_errors_and_partial_text() {
         turns[1].work[0].error,
         Some(crate::serde_json::json!("Source unavailable"))
     );
-    let Work::AgentResponse(response) = &turns[2].work[0].work else {
-        panic!("Expected an agent response");
-    };
-    let Some(AssistantContent::Array(parts)) = &response.response else {
-        panic!("Expected response content");
-    };
-    assert!(matches!(&parts[0], AssistantContentPart::Text(text) if text.text == "Partial answer"));
+    assert!(turns[2].response.as_ref().unwrap().end_time.is_none());
     assert!(turns[2].end_time.is_none());
 }
 
@@ -2631,7 +2625,7 @@ fn trajectory_keeps_retries_and_tool_continuations_in_one_turn() {
     let call = json!({ "role": "assistant", "content": "Working", "tool_calls": [{
         "id": "call", "type": "function", "function": { "name": "lookup", "arguments": "{}" }
     }] });
-    let rows = [
+    let mut rows = [
         trajectory_row("first", 1, json!([user]), json!([call])),
         trajectory_row(
             "retry",
@@ -2654,6 +2648,12 @@ fn trajectory_keeps_retries_and_tool_continuations_in_one_turn() {
     assert_eq!(result[0]["turns"].as_array().unwrap().len(), 1);
     assert_eq!(result[0]["turns"][0]["work"].as_array().unwrap().len(), 2);
     assert_eq!(result[0]["turns"][0]["response_id"], "done");
+
+    rows[2]["metrics"]["end"] = Value::Null;
+    let result = import_rows(&rows);
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response_id"], "done");
+    assert!(turn["end_time"].is_null());
 }
 
 fn load_in_order(headers: Vec<ImportedSpan>, payloads: &[Span]) -> crate::serde_json::Value {

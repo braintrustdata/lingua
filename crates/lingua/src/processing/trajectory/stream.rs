@@ -1342,7 +1342,7 @@ impl TrajectoryStream {
         }
         state.position += 1;
         state.unfinished =
-            !self.can_finish_turn(index) && (state.unfinished || span.source.end.is_none());
+            span.source.end.is_none() || (state.unfinished && !self.can_finish_turn(index));
         state.end_time = state.end_time.max(span.source.end);
         if self.roles[index].can_request() && !span.input_keys.is_empty() {
             state.history = observation.history;
