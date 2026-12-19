@@ -8,7 +8,7 @@ pub use stream::{
 
 use crate::UniversalUsage;
 use crate::processing::import::{
-    ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
+    HistoryItem, ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
 };
 use crate::processing::message_dedup_hash;
 use crate::serde_json as json;
@@ -79,6 +79,55 @@ struct RequestMessage {
 
 impl PreparedSpan {
     pub fn new(span: ImportedSpan) -> Result<Self> {
+        Self::prepare(span, &[])
+    }
+    pub fn from_history(span: ImportedSpan, entries: &[&HistoryItem]) -> Option<Result<Self>> {
+        if !span.input.is_empty()
+            || span.header.kind != "llm"
+            || span.header.compaction.is_some()
+            || span.header.voice.schema_version.is_some()
+        {
+            return None;
+        }
+        if !entries.iter().any(|x| !x.messages.is_empty())
+            || (entries.iter().any(|x| !x.errors.is_empty())
+                && entries.iter().all(|x| x.opaque.is_empty()))
+        {
+            return None;
+        }
+        Some(Self::prepare(span, entries))
+    }
+    fn prepare(mut span: ImportedSpan, entries: &[&HistoryItem]) -> Result<Self> {
+        let mut messages = Vec::with_capacity(entries.len() + span.input.len());
+        if !entries.is_empty() {
+            let mut warnings = Vec::new();
+            for item in entries {
+                span.opaque_input.extend_from_slice(&item.opaque);
+                warnings.extend(item.warnings.iter().map(|s| format!("input: {s}")));
+                for (msg, context, interruption, key) in &item.messages {
+                    if *context {
+                        span.context_messages.push(messages.len());
+                    }
+                    if *interruption {
+                        span.interruption_messages.push(messages.len());
+                    }
+                    messages.push((std::borrow::Cow::Borrowed(msg), Some(*key)));
+                }
+            }
+            warnings.extend(
+                entries
+                    .iter()
+                    .flat_map(|item| &item.errors)
+                    .map(|s| format!("input: {s}")),
+            );
+            warnings.append(&mut span.warnings);
+            span.warnings = warnings;
+        }
+        messages.extend(
+            span.input
+                .drain(..)
+                .map(|m| (std::borrow::Cow::Owned(m), None)),
+        );
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
         let root_span_id = source
@@ -91,46 +140,47 @@ impl PreparedSpan {
             .take()
             .ok_or_else(|| format!("Missing or invalid timestamp for trajectory span {id}"))?;
         let source_context: HashSet<_> = span.context_messages.into_iter().collect();
-        let history_end = span
-            .input
+        let history_end = messages
             .iter()
-            .rposition(|message| matches!(message, Message::Assistant { .. }))
+            .rposition(|message| matches!(message.0.as_ref(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let last_user = span
-            .input
+        let last_user = messages
             .iter()
             .enumerate()
             .rfind(|(index, message)| {
-                matches!(message, Message::User { .. }) && !source_context.contains(index)
+                matches!(message.0.as_ref(), Message::User { .. })
+                    && !source_context.contains(index)
             })
             .map(|(index, _)| index);
-        let current_start = span.input[..last_user.unwrap_or(span.input.len())]
+        let current_start = messages[..last_user.unwrap_or(messages.len())]
             .iter()
-            .rposition(|message| matches!(message, Message::Assistant { .. }))
+            .rposition(|message| matches!(message.0.as_ref(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let standalone_request = span
-            .input
-            .iter()
-            .all(|message| matches!(message, Message::User { .. }) || is_instruction(message));
-        let mut input_keys = Vec::new();
+        let standalone_request = messages.iter().all(|message| {
+            matches!(message.0.as_ref(), Message::User { .. }) || is_instruction(message.0.as_ref())
+        });
+        let mut input_keys = Vec::with_capacity(messages.len());
         let mut input = Vec::new();
         let mut interruption_offsets = Vec::new();
-        for (index, message) in span.input.into_iter().enumerate() {
+        for (index, (message, key)) in messages.into_iter().enumerate() {
             if index >= current_start && span.interruption_messages.contains(&index) {
                 interruption_offsets.push(input_keys.len());
             }
             let context = source_context.contains(&index) || is_instruction(&message);
             let key_index = (!context).then_some(input_keys.len());
             if !context {
-                input_keys.push(message_dedup_hash(&message));
+                input_keys.push(key.unwrap_or_else(|| message_dedup_hash(&message)));
             }
             if source.analysis
                 || (index >= current_start
-                    && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
+                    && !matches!(
+                        message.as_ref(),
+                        Message::Tool { .. } | Message::Assistant { .. }
+                    ))
                 || is_instruction(&message)
             {
                 input.push(RequestMessage {
-                    message,
+                    message: message.into_owned(),
                     history_index: key_index,
                     context,
                     current: index >= history_end,
