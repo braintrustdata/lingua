@@ -690,6 +690,8 @@ impl TrajectoryStream {
     pub fn pending_ids(&self, limit: usize) -> Vec<String> {
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
+        let mut checked_scopes = HashSet::new();
+        let mut dependencies = Vec::new();
         let mut buffered = 0;
         for &index in &self.order[self.cursor..] {
             if self.roles[index] == Role::ToolBoundary {
@@ -699,9 +701,12 @@ impl TrajectoryStream {
                 buffered += 1;
             }
             let key = ScopeKey::new(&self.spans[index], &self.owners[&index]);
-            let mut dependencies = vec![index];
-            if let Some(tasks) = self.pending_boundary_tasks(&key) {
-                dependencies.extend(tasks.iter().rev().copied());
+            dependencies.push(index);
+            if !self.boundary_tasks.is_empty() && !checked_scopes.contains(&key) {
+                if let Some(tasks) = self.pending_boundary_tasks(&key) {
+                    dependencies.extend(tasks.iter().rev().copied());
+                }
+                checked_scopes.insert(key);
             }
             while let Some(index) = dependencies.pop() {
                 if pending.len() == limit
