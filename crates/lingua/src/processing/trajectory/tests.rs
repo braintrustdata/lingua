@@ -150,6 +150,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             {"role":"system","content":"Be concise."},
             {"role":"user","content":"Question"},
             {"role":"assistant","content":"Answer"},
+            {"role":"tool","tool_call_id":"lookup","content":"Confirmed"},
             {"role":"user","content":"Follow-up"}
         ]),
         json!([{"role":"assistant","content":"Reply"}]),
@@ -157,8 +158,8 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
     let options = ImportOptions {
         preserve_unsupported: true,
     };
-    let expected =
-        PreparedSpan::new(import_span_with_options(source.clone(), options).unwrap()).unwrap();
+    let imported = import_span_with_options(source.clone(), options).unwrap();
+    let expected = PreparedSpan::new(imported.clone()).unwrap();
     let input = source.input.take().unwrap();
     let items = input
         .as_array()
@@ -175,7 +176,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
         PreparedSpan::from_history(stripped.clone(), &[history[0], &unsupported], || &input)
             .is_none()
     );
-    let actual = PreparedSpan::from_history(stripped, &history, || &input)
+    let actual = PreparedSpan::from_history(stripped.clone(), &history, || &input)
         .unwrap()
         .unwrap();
     assert_eq!(actual.input_keys, expected.input_keys);
@@ -188,11 +189,26 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
                     m.current,
                     m.history_index,
                     m.context,
+                    m.history_only,
                 )
             })
             .collect::<Vec<_>>()
     };
     assert_eq!(describe(&actual), describe(&expected));
+    for tools in [false, true] {
+        let expected = PreparedSpan::for_classification(imported.clone(), tools).unwrap();
+        let actual = PreparedSpan::from_history_for_classification(
+            stripped.clone(),
+            &history,
+            || &input,
+            tools,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(describe(&actual), describe(&expected));
+        assert_eq!(actual.input_keys, expected.input_keys);
+        assert_eq!(actual.include_results, tools);
+    }
 }
 
 #[test]
