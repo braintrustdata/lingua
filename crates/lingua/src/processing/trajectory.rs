@@ -8,7 +8,7 @@ pub use stream::{
 
 use crate::UniversalUsage;
 use crate::processing::import::{
-    HistoryItem, ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
+    HistoryItem, ImportValue, ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
 };
 use crate::processing::message_dedup_hash;
 use crate::serde_json as json;
@@ -58,6 +58,7 @@ pub struct PreparedSpan {
     input: Vec<RequestMessage>,
     input_keys: Vec<u64>,
     standalone_request: bool,
+    include_results: bool,
     output: Vec<Message>,
     opaque_input: Vec<OpaqueItem>,
     opaque_output: Vec<OpaqueItem>,
@@ -75,21 +76,37 @@ struct RequestMessage {
     history_index: Option<usize>,
     context: bool,
     current: bool,
+    history_only: bool,
 }
 
 impl PreparedSpan {
     pub fn new(mut span: ImportedSpan) -> Result<Self> {
         let input = std::mem::take(&mut span.input);
-        Self::prepare(span, input, &[], std::convert::identity)
+        Self::prepare(span, input, &[], std::convert::identity, false, false)
     }
 
-    /// Prepare an LLM span imported without its input. Use only for arrays accepted
-    /// by HistoryItem::is_mixed or HistoryItem::can_reuse with preserve_unsupported.
-    pub fn from_history(mut span: ImportedSpan, entries: &[&HistoryItem]) -> Option<Result<Self>> {
+    pub fn for_classification(mut span: ImportedSpan, include_tools: bool) -> Result<Self> {
+        let input = std::mem::take(&mut span.input);
+        Self::prepare(
+            span,
+            input,
+            &[],
+            std::convert::identity,
+            true,
+            include_tools,
+        )
+    }
+
+    pub fn from_history<V: ImportValue>(
+        mut span: ImportedSpan,
+        entries: &[&HistoryItem],
+        input: impl FnOnce() -> V,
+    ) -> Option<Result<Self>> {
         if !span.input.is_empty()
             || span.header.kind != "llm"
             || span.header.compaction.is_some()
             || span.header.voice.schema_version.is_some()
+            || !HistoryItem::can_reuse(entries, input)
             || !entries.iter().any(|x| !x.messages.is_empty())
             || (entries.iter().any(|x| !x.errors.is_empty())
                 && entries.iter().all(|x| x.opaque.is_empty()))
@@ -121,7 +138,14 @@ impl PreparedSpan {
         );
         warnings.append(&mut span.warnings);
         span.warnings = warnings;
-        Some(Self::prepare(span, messages, &keys, Message::clone))
+        Some(Self::prepare(
+            span,
+            messages,
+            &keys,
+            Message::clone,
+            false,
+            false,
+        ))
     }
 
     fn prepare<M: std::borrow::Borrow<Message>>(
@@ -129,6 +153,8 @@ impl PreparedSpan {
         messages: Vec<M>,
         keys: &[u64],
         into_owned: impl Fn(M) -> Message,
+        classification: bool,
+        include_results: bool,
     ) -> Result<Self> {
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
@@ -177,16 +203,21 @@ impl PreparedSpan {
                         .unwrap_or_else(|| message_dedup_hash(message)),
                 );
             }
-            if source.analysis
+            let request = source.analysis
                 || (index >= current_start
                     && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
-                || is_instruction(message)
+                || is_instruction(message);
+            if request
+                || (classification
+                    && source.kind == "llm"
+                    && (include_results || !matches!(message, Message::Tool { .. })))
             {
                 input.push(RequestMessage {
                     message: into_owned(item),
                     history_index: key_index,
                     context,
                     current: index >= history_end,
+                    history_only: !request,
                 });
             }
         }
@@ -208,6 +239,7 @@ impl PreparedSpan {
             opaque_output: span.opaque_output,
             input_keys,
             standalone_request,
+            include_results,
             interruption_offsets,
             usage: span.usage,
             tool_result: span.tool_result,
@@ -236,7 +268,8 @@ impl PreparedSpan {
 
     fn current_input(&self, initial_request: bool) -> impl Iterator<Item = &RequestMessage> {
         self.input.iter().filter(move |input| {
-            (initial_request || input.current || input.context)
+            !input.history_only
+                && (initial_request || input.current || input.context)
                 && !matches!(
                     input.message,
                     Message::Tool { .. } | Message::Assistant { .. }

@@ -35,6 +35,112 @@ fn collect(collector: &mut TrajectoryCollector, events: Vec<TrajectoryEvent>) {
     }
 }
 
+fn classify(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
+    let spans = sources
+        .into_iter()
+        .map(import_span)
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    let build = if tools {
+        TrajectoryStream::with_failures
+    } else {
+        TrajectoryStream::for_dialogue
+    };
+    let mut stream = build(
+        spans.iter().map(ImportedSpan::header_only).collect(),
+        vec![],
+        false,
+    )
+    .unwrap();
+    let mut collector = TrajectoryCollector::default();
+    for span in spans.into_iter().rev() {
+        let prepared = PreparedSpan::for_classification(span, tools).unwrap();
+        collect(&mut collector, stream.push_prepared(prepared).unwrap());
+    }
+    collect(&mut collector, stream.finish().unwrap());
+    collector.snapshot().unwrap()
+}
+
+// The first recorded LLM call may contain the only copy of the earlier exchange.
+#[test]
+fn classification_keeps_initial_history_without_replaying_it() {
+    let input = json!([
+        {"role":"user", "content":"Book Friday"},
+        {"role":"assistant", "content":"Booked Tuesday"},
+        {"role":"user", "content":"I said Friday"}
+    ]);
+    let answer = json!({"role":"assistant", "content":"Sorry"});
+    let mut next = input.clone();
+    next.as_array_mut()
+        .unwrap()
+        .extend([answer.clone(), json!({"role":"user","content":"Thanks"})]);
+    let sources = [
+        span("first", 1, input.clone(), answer),
+        span(
+            "next",
+            3,
+            next,
+            json!({"role":"assistant","content":"Anytime"}),
+        ),
+    ];
+    let result = classify(sources.into(), false);
+    let turns = &result[0].turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(serde_json::to_value(&turns[0].request).unwrap(), input);
+    assert_eq!(
+        serde_json::to_value(&turns[1].request).unwrap(),
+        json!([{"role":"user","content":"Thanks"}])
+    );
+}
+
+// A result may exist only in the next request. Replays and a matching tool span must not repeat it.
+#[test]
+fn classification_keeps_unrecorded_tool_results_once() {
+    let request = json!({"role":"user","content":"Check booking"});
+    let call = json!({"role":"assistant","content":"","tool_calls":[
+        {"type":"function","id":"lookup","function":{"name":"check","arguments":"{}"}}
+    ]});
+    let result = json!({"role":"tool","tool_call_id":"lookup","content":"Booking unchanged"});
+    let answer = json!({"role":"assistant","content":"Checked"});
+    for recorded in [None, Some(2), Some(4)] {
+        let mut sources = vec![
+            span("call", 1, json!([request]), call.clone()),
+            span("reply", 3, json!([result]), answer.clone()),
+            span(
+                "next",
+                5,
+                json!([request,call,result,answer,{"role":"user","content":"Thanks"}]),
+                json!([]),
+            ),
+        ];
+        if let Some(start) = recorded {
+            let mut tool = span("tool", start, json!({}), json!("Booking unchanged"));
+            tool.other.insert(
+                "span_attributes".into(),
+                json::json!({"type":"tool","name":"check"}),
+            );
+            tool.other
+                .insert("metadata".into(), json::json!({"tool_call_id":"lookup"}));
+            sources.push(tool);
+        }
+        let result = classify(sources, true);
+        let work = &result[0].turns[0].work;
+        assert_eq!(work.len(), 2);
+        assert!(matches!(work[1].work, Work::ToolResult(_)));
+        assert_eq!(
+            work[1].id,
+            if recorded.is_some() { "tool" } else { "reply" }
+        );
+        assert_eq!(
+            serde_json::to_string(&result)
+                .unwrap()
+                .matches("Booking unchanged")
+                .count(),
+            1
+        );
+    }
+}
+
 #[test]
 fn prepared_history_preserves_turn_boundaries_and_message_keys() {
     let mut source = span(
@@ -62,9 +168,14 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
         .map(|(index, item)| HistoryItem::prepare(item, index))
         .collect::<Vec<_>>();
     let history: Vec<_> = items.iter().collect();
-    assert!(HistoryItem::is_mixed(&history));
+
     let stripped = import_span_with_options(source, options).unwrap();
-    let actual = PreparedSpan::from_history(stripped, &history)
+    let unsupported = HistoryItem::prepare(&json::json!({"role":"unknown","content":"?"}), 0);
+    assert!(
+        PreparedSpan::from_history(stripped.clone(), &[history[0], &unsupported], || &input)
+            .is_none()
+    );
+    let actual = PreparedSpan::from_history(stripped, &history, || &input)
         .unwrap()
         .unwrap();
     assert_eq!(actual.input_keys, expected.input_keys);
