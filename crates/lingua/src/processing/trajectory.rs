@@ -58,6 +58,7 @@ pub struct PreparedSpan {
     input: Vec<RequestMessage>,
     input_keys: Vec<u64>,
     standalone_request: bool,
+    include_results: bool,
     output: Vec<Message>,
     opaque_input: Vec<OpaqueItem>,
     opaque_output: Vec<OpaqueItem>,
@@ -75,10 +76,19 @@ struct RequestMessage {
     history_index: Option<usize>,
     context: bool,
     current: bool,
+    history_only: bool,
 }
 
 impl PreparedSpan {
     pub fn new(span: ImportedSpan) -> Result<Self> {
+        Self::prepare(span, false, false)
+    }
+
+    pub fn for_classification(span: ImportedSpan, include_tools: bool) -> Result<Self> {
+        Self::prepare(span, true, include_tools)
+    }
+
+    fn prepare(span: ImportedSpan, classification: bool, include_results: bool) -> Result<Self> {
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
         let root_span_id = source
@@ -124,16 +134,21 @@ impl PreparedSpan {
             if !context {
                 input_keys.push(message_dedup_hash(&message));
             }
-            if source.analysis
+            let request = source.analysis
                 || (index >= current_start
                     && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
-                || is_instruction(&message)
+                || is_instruction(&message);
+            if request
+                || (classification
+                    && source.kind == "llm"
+                    && (include_results || !matches!(message, Message::Tool { .. })))
             {
                 input.push(RequestMessage {
                     message,
                     history_index: key_index,
                     context,
                     current: index >= history_end,
+                    history_only: !request,
                 });
             }
         }
@@ -155,6 +170,7 @@ impl PreparedSpan {
             opaque_output: span.opaque_output,
             input_keys,
             standalone_request,
+            include_results,
             interruption_offsets,
             usage: span.usage,
             tool_result: span.tool_result,
@@ -183,7 +199,8 @@ impl PreparedSpan {
 
     fn current_input(&self, initial_request: bool) -> impl Iterator<Item = &RequestMessage> {
         self.input.iter().filter(move |input| {
-            (initial_request || input.current || input.context)
+            !input.history_only
+                && (initial_request || input.current || input.context)
                 && !matches!(
                     input.message,
                     Message::Tool { .. } | Message::Assistant { .. }
