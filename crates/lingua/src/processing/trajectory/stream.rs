@@ -1,5 +1,6 @@
 use super::*;
-use crate::universal::{UserContent, UserContentPart};
+use crate::universal::{ToolContentPart, UserContent, UserContentPart};
+use indexmap::IndexMap;
 
 #[cfg(test)]
 mod tests;
@@ -127,6 +128,7 @@ struct TurnState {
     id: Option<String>,
     previous_id: Option<String>,
     history: Vec<u64>,
+    tool_results: IndexMap<String, Option<Box<TrajectoryEvent>>>,
     explicit: Option<String>,
     completed: HashMap<String, Vec<CompletedTurn>>,
     request_found: bool,
@@ -139,6 +141,59 @@ struct TurnState {
 }
 
 impl TurnState {
+    fn record_results(&mut self, scope: &TrajectoryScope, span: &PreparedSpan) {
+        fn call_id(part: &ToolContentPart) -> &String {
+            match part {
+                ToolContentPart::ToolResult(result) => &result.tool_call_id,
+                ToolContentPart::ToolDiscoveryResult(result) => &result.tool_call_id,
+            }
+        }
+        if let Some(tool) = &span.tool_result {
+            if let Some(content) = &tool.content {
+                for part in content {
+                    self.tool_results.insert(call_id(part).clone(), None);
+                }
+            } else if tool.output.is_some() {
+                self.tool_results.insert(span.span_id.clone(), None);
+            }
+            return;
+        }
+        for input in &span.input {
+            let Message::Tool { content } = &input.message else {
+                continue;
+            };
+            for part in content {
+                let call = call_id(part);
+                if self.tool_results.contains_key(call) {
+                    continue;
+                }
+                let result = ToolResult {
+                    input: None,
+                    output: None,
+                    content: Some(vec![part.clone()]),
+                };
+                let event = TrajectoryEvent::Work {
+                    scope: scope.clone(),
+                    id: self.id.clone().unwrap(),
+                    position: self.position,
+                    step: WorkStep {
+                        id: span.id.clone(),
+                        span_type: span.kind().into(),
+                        name: None,
+                        error: None,
+                        start_time: span.start,
+                        end_time: Some(span.start),
+                        work: Work::ToolResult(Box::new(result)),
+                        sub_agent: None,
+                    },
+                };
+                self.tool_results
+                    .insert(call.clone(), Some(Box::new(event)));
+                self.position += 1;
+            }
+        }
+    }
+
     fn returning_turn(
         &mut self,
         explicit: Option<&str>,
@@ -1049,6 +1104,13 @@ impl TrajectoryStream {
             if *remaining == 0 {
                 if let Some(mut state) = self.states.remove(&key) {
                     self.end_turn(&key, &mut state, &mut events)?;
+                    events.extend(
+                        state
+                            .tool_results
+                            .into_values()
+                            .flatten()
+                            .map(|event| *event),
+                    );
                     if let Some((candidate, _)) = state.candidate {
                         self.spans[candidate].release_payload();
                     }
@@ -1070,8 +1132,15 @@ impl TrajectoryStream {
         fresh: Option<&[bool]>,
         initial_request: bool,
     ) -> Vec<Message> {
-        span.current_input(initial_request)
+        span.input
+            .iter()
             .filter(|input| {
+                if input.history_only {
+                    return initial_request && !matches!(input.message, Message::Tool { .. });
+                }
+                if !(initial_request || input.current || input.context) {
+                    return false;
+                }
                 if input
                     .history_index
                     .is_some_and(|position| fresh.is_some_and(|fresh| !fresh[position]))
@@ -1328,6 +1397,9 @@ impl TrajectoryStream {
                 request: self.request(span, request_filter, initial_request),
                 opaque_request: span.opaque_input.clone(),
             });
+        }
+        if span.include_results && matches!(self.roles[index], Role::Conversation | Role::Tool) {
+            state.record_results(&scope, span);
         }
         let id = state.id.as_deref().unwrap();
         if response_rule == ResponseRule::ContinuedConversation {
