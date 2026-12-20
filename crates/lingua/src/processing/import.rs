@@ -91,20 +91,22 @@ pub struct Span {
     pub other: serde_json::Map<String, Value>,
 }
 
-/// Try to convert a value to lingua messages by attempting multiple format conversions
-fn try_converting_to_messages<V: ImportValue>(
-    data: &V,
-    import: &mut MessageImport,
-) -> Vec<Message> {
+enum MessageInput {
+    Parsed(Vec<Message>),
+    RoleArray,
+    Legacy,
+}
+
+fn dispatch_messages(data: &impl ImportValue, import: &mut MessageImport) -> MessageInput {
     if matches!(
         data.kind(),
         InputKind::Null | InputKind::Other | InputKind::String
     ) {
-        return Vec::new();
+        return MessageInput::Parsed(Vec::new());
     }
 
     if let Some(messages) = try_parse_ai_sdk_for_import(data) {
-        return messages;
+        return MessageInput::Parsed(messages);
     }
 
     if is_role_message_array(data)
@@ -113,23 +115,23 @@ fn try_converting_to_messages<V: ImportValue>(
                 .array()
                 .is_some_and(|mut items| items.any(|item| opaque_item_kind(&item).is_some())))
     {
-        return try_parse_mixed_messages_for_import(data, import).unwrap_or_default();
+        return MessageInput::RoleArray;
     }
 
     if let Some(messages) = try_choices_array_parsing(data, import) {
-        return messages;
+        return MessageInput::Parsed(messages);
     }
 
     if let Some(messages) = try_parse_provider_messages_for_import(data) {
-        return messages;
+        return MessageInput::Parsed(messages);
     }
 
     if let Some(messages) = try_parse_pydantic_ai_for_import(data) {
-        return messages;
+        return MessageInput::Parsed(messages);
     }
 
     if let Some(messages) = try_parse_langchain_for_import(data) {
-        return messages;
+        return MessageInput::Parsed(messages);
     }
 
     let has_message_structure = if let Some(mut items) = data.array() {
@@ -170,11 +172,26 @@ fn try_converting_to_messages<V: ImportValue>(
             {
                 let messages = try_converting_to_messages(&nested, import);
                 if !messages.is_empty() {
-                    return messages;
+                    return MessageInput::Parsed(messages);
                 }
             }
         }
-        return Vec::new();
+        return MessageInput::Parsed(Vec::new());
+    }
+
+    MessageInput::Legacy
+}
+
+fn try_converting_to_messages<V: ImportValue>(
+    data: &V,
+    import: &mut MessageImport,
+) -> Vec<Message> {
+    match dispatch_messages(data, import) {
+        MessageInput::Parsed(messages) => return messages,
+        MessageInput::RoleArray => {
+            return try_parse_mixed_messages_for_import(data, import).unwrap_or_default();
+        }
+        MessageInput::Legacy => {}
     }
 
     let materialized = data.to_value();
@@ -341,6 +358,86 @@ pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
         provider_parsers_for_import(),
         provider_parsers_for_import::<Value>(),
     )
+}
+
+pub struct HistoryItem {
+    index: Option<usize>,
+    role: bool,
+    native_opaque: bool,
+    pub(crate) messages: Vec<(Message, bool, bool, u64)>,
+    pub(crate) opaque: Vec<OpaqueItem>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) errors: Vec<String>,
+}
+
+impl HistoryItem {
+    pub fn can_reuse_at(&self, index: usize) -> bool {
+        self.index.is_none_or(|original| original == index)
+    }
+
+    pub(crate) fn can_reuse<V: ImportValue>(items: &[&Self], input: impl FnOnce() -> V) -> bool {
+        if !items
+            .iter()
+            .enumerate()
+            .all(|(index, item)| item.can_reuse_at(index))
+        {
+            return false;
+        }
+        if items.iter().all(|v| v.role) || items.iter().any(|v| v.native_opaque) {
+            return true;
+        }
+        let input = input();
+        let mut import = MessageImport {
+            options: ImportOptions {
+                preserve_unsupported: true,
+            },
+            ..Default::default()
+        };
+        input.kind() == InputKind::Array
+            && matches!(
+                dispatch_messages(&input, &mut import),
+                MessageInput::RoleArray | MessageInput::Legacy
+            )
+            && import.opaque.is_empty()
+            && import.errors.is_empty()
+            && import.warnings.is_empty()
+    }
+
+    pub fn prepare(value: &impl ImportValue, index: usize) -> Self {
+        let mut import = MessageImport {
+            options: ImportOptions {
+                preserve_unsupported: true,
+            },
+            ..Default::default()
+        };
+        let messages = import_mixed_message_item(
+            value,
+            index,
+            &mut import,
+            provider_parsers_for_import(),
+            provider_parsers_for_import(),
+        )
+        .into_iter()
+        .map(|msg| {
+            let context = span::is_context(&msg);
+            let interruption = span::is_interruption(&msg);
+            let key = crate::processing::message_dedup_hash(&msg);
+            (msg, context, interruption, key)
+        })
+        .collect();
+        Self {
+            index: (!import.opaque.is_empty()
+                || !import.errors.is_empty()
+                || !import.warnings.is_empty())
+            .then_some(index),
+            role: value.kind() == InputKind::Object && value.parse::<RoleMessageCompat>().is_some(),
+            native_opaque: opaque_item_kind(value).is_some(),
+            messages,
+            opaque: import.opaque,
+            warnings: import.warnings,
+            errors: import.errors,
+        }
+    }
 }
 
 fn import_mixed_message_item<V: ImportValue>(

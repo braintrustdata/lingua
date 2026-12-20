@@ -362,7 +362,7 @@ fn user_text(content: &UserContent) -> Option<Cow<'_, str>> {
     }
 }
 
-fn is_context(message: &Message) -> bool {
+pub(crate) fn is_context(message: &Message) -> bool {
     match message {
         Message::User { content } => {
             let Some(text) = user_text(content) else {
@@ -384,7 +384,7 @@ fn is_context(message: &Message) -> bool {
     }
 }
 
-fn is_interruption(message: &Message) -> bool {
+pub(crate) fn is_interruption(message: &Message) -> bool {
     let (Message::System { content } | Message::Developer { content }) = message else {
         return false;
     };

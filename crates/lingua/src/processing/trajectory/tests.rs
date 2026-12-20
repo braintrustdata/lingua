@@ -142,6 +142,60 @@ fn classification_keeps_unrecorded_tool_results_once() {
 }
 
 #[test]
+fn prepared_history_preserves_turn_boundaries_and_message_keys() {
+    let mut source = span(
+        "followup",
+        2,
+        json!([
+            {"role":"system","content":"Be concise."},
+            {"role":"user","content":"Question"},
+            {"role":"assistant","content":"Answer"},
+            {"role":"user","content":"Follow-up"}
+        ]),
+        json!([{"role":"assistant","content":"Reply"}]),
+    );
+    let options = ImportOptions {
+        preserve_unsupported: true,
+    };
+    let expected =
+        PreparedSpan::new(import_span_with_options(source.clone(), options).unwrap()).unwrap();
+    let input = source.input.take().unwrap();
+    let items = input
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, item)| HistoryItem::prepare(item, index))
+        .collect::<Vec<_>>();
+    let history: Vec<_> = items.iter().collect();
+
+    let stripped = import_span_with_options(source, options).unwrap();
+    let unsupported = HistoryItem::prepare(&json::json!({"role":"unknown","content":"?"}), 0);
+    assert!(
+        PreparedSpan::from_history(stripped.clone(), &[history[0], &unsupported], || &input)
+            .is_none()
+    );
+    let actual = PreparedSpan::from_history(stripped, &history, || &input)
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.input_keys, expected.input_keys);
+    let describe = |s: &PreparedSpan| {
+        s.input
+            .iter()
+            .map(|m| {
+                (
+                    serde_json::to_value(&m.message).unwrap(),
+                    m.current,
+                    m.history_index,
+                    m.context,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(describe(&actual), describe(&expected));
+}
+
+#[test]
 fn grouped_traces_share_conversation_history() {
     let request = json!({"role": "user", "content": "Question"});
     let call = json!({"role": "assistant", "tool_calls": [{

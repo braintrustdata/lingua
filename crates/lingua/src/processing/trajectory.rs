@@ -8,7 +8,7 @@ pub use stream::{
 
 use crate::UniversalUsage;
 use crate::processing::import::{
-    ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
+    HistoryItem, ImportValue, ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
 };
 use crate::processing::message_dedup_hash;
 use crate::serde_json as json;
@@ -80,15 +80,82 @@ struct RequestMessage {
 }
 
 impl PreparedSpan {
-    pub fn new(span: ImportedSpan) -> Result<Self> {
-        Self::prepare(span, false, false)
+    pub fn new(mut span: ImportedSpan) -> Result<Self> {
+        let input = std::mem::take(&mut span.input);
+        Self::prepare(span, input, &[], std::convert::identity, false, false)
     }
 
-    pub fn for_classification(span: ImportedSpan, include_tools: bool) -> Result<Self> {
-        Self::prepare(span, true, include_tools)
+    pub fn for_classification(mut span: ImportedSpan, include_tools: bool) -> Result<Self> {
+        let input = std::mem::take(&mut span.input);
+        Self::prepare(
+            span,
+            input,
+            &[],
+            std::convert::identity,
+            true,
+            include_tools,
+        )
     }
 
-    fn prepare(span: ImportedSpan, classification: bool, include_results: bool) -> Result<Self> {
+    pub fn from_history<V: ImportValue>(
+        mut span: ImportedSpan,
+        entries: &[&HistoryItem],
+        input: impl FnOnce() -> V,
+    ) -> Option<Result<Self>> {
+        if !span.input.is_empty()
+            || span.header.kind != "llm"
+            || span.header.compaction.is_some()
+            || span.header.voice.schema_version.is_some()
+            || !HistoryItem::can_reuse(entries, input)
+            || !entries.iter().any(|x| !x.messages.is_empty())
+            || (entries.iter().any(|x| !x.errors.is_empty())
+                && entries.iter().all(|x| x.opaque.is_empty()))
+        {
+            return None;
+        }
+        let mut messages = Vec::with_capacity(entries.len());
+        let mut keys = Vec::with_capacity(entries.len());
+        let mut warnings = Vec::new();
+        for item in entries {
+            span.opaque_input.extend_from_slice(&item.opaque);
+            warnings.extend(item.warnings.iter().map(|s| format!("input: {s}")));
+            for (msg, context, interruption, key) in &item.messages {
+                if *context {
+                    span.context_messages.push(messages.len());
+                }
+                if *interruption {
+                    span.interruption_messages.push(messages.len());
+                }
+                messages.push(msg);
+                keys.push(*key);
+            }
+        }
+        warnings.extend(
+            entries
+                .iter()
+                .flat_map(|item| &item.errors)
+                .map(|s| format!("input: {s}")),
+        );
+        warnings.append(&mut span.warnings);
+        span.warnings = warnings;
+        Some(Self::prepare(
+            span,
+            messages,
+            &keys,
+            Message::clone,
+            false,
+            false,
+        ))
+    }
+
+    fn prepare<M: std::borrow::Borrow<Message>>(
+        span: ImportedSpan,
+        messages: Vec<M>,
+        keys: &[u64],
+        into_owned: impl Fn(M) -> Message,
+        classification: bool,
+        include_results: bool,
+    ) -> Result<Self> {
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
         let root_span_id = source
@@ -101,50 +168,52 @@ impl PreparedSpan {
             .take()
             .ok_or_else(|| format!("Missing or invalid timestamp for trajectory span {id}"))?;
         let source_context: HashSet<_> = span.context_messages.into_iter().collect();
-        let history_end = span
-            .input
+        let history_end = messages
             .iter()
-            .rposition(|message| matches!(message, Message::Assistant { .. }))
+            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let last_user = span
-            .input
+        let last_user = messages
             .iter()
             .enumerate()
             .rfind(|(index, message)| {
-                matches!(message, Message::User { .. }) && !source_context.contains(index)
+                matches!(message.borrow(), Message::User { .. }) && !source_context.contains(index)
             })
             .map(|(index, _)| index);
-        let current_start = span.input[..last_user.unwrap_or(span.input.len())]
+        let current_start = messages[..last_user.unwrap_or(messages.len())]
             .iter()
-            .rposition(|message| matches!(message, Message::Assistant { .. }))
+            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let standalone_request = span
-            .input
-            .iter()
-            .all(|message| matches!(message, Message::User { .. }) || is_instruction(message));
+        let standalone_request = messages.iter().all(|message| {
+            matches!(message.borrow(), Message::User { .. }) || is_instruction(message.borrow())
+        });
         let mut input_keys = Vec::new();
         let mut input = Vec::new();
         let mut interruption_offsets = Vec::new();
-        for (index, message) in span.input.into_iter().enumerate() {
+        for (index, item) in messages.into_iter().enumerate() {
+            let message = item.borrow();
             if index >= current_start && span.interruption_messages.contains(&index) {
                 interruption_offsets.push(input_keys.len());
             }
-            let context = source_context.contains(&index) || is_instruction(&message);
+            let context = source_context.contains(&index) || is_instruction(message);
             let key_index = (!context).then_some(input_keys.len());
             if !context {
-                input_keys.push(message_dedup_hash(&message));
+                input_keys.push(
+                    keys.get(index)
+                        .copied()
+                        .unwrap_or_else(|| message_dedup_hash(message)),
+                );
             }
             let request = source.analysis
                 || (index >= current_start
                     && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
-                || is_instruction(&message);
+                || is_instruction(message);
             if request
                 || (classification
                     && source.kind == "llm"
                     && (include_results || !matches!(message, Message::Tool { .. })))
             {
                 input.push(RequestMessage {
-                    message,
+                    message: into_owned(item),
                     history_index: key_index,
                     context,
                     current: index >= history_end,
