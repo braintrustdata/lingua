@@ -403,7 +403,7 @@ impl HistoryItem {
             && import.warnings.is_empty()
     }
 
-    pub fn prepare(value: &Value, index: usize) -> Self {
+    pub fn prepare(value: &impl ImportValue, index: usize) -> Self {
         let mut import = MessageImport {
             options: ImportOptions {
                 preserve_unsupported: true,
