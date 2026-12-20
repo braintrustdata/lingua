@@ -140,7 +140,7 @@ fn emitted_payloads_and_per_span_history_are_released() {
                 );
             }
             assert!(stream.spans.iter().all(|span| span.input.is_empty()
-                && span.tool_result.borrow().is_none()
+                && span.tool_result.is_none()
                 && span.source.error.is_none()));
             assert!(
                 stream

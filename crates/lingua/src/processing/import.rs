@@ -361,6 +361,7 @@ pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
 }
 
 pub struct HistoryItem {
+    index: Option<usize>,
     role: bool,
     native_opaque: bool,
     pub(crate) messages: Vec<(std::sync::Arc<Message>, bool, bool, u64)>,
@@ -368,15 +369,24 @@ pub struct HistoryItem {
     pub(crate) warnings: Vec<String>,
     pub(crate) errors: Vec<String>,
 }
+
 impl HistoryItem {
-    pub fn is_mixed(items: &[&Self]) -> bool {
-        !items.is_empty() && (items.iter().all(|x| x.role) || items.iter().any(|x| x.native_opaque))
-    }
-    pub fn portable(&self) -> bool {
-        self.opaque.is_empty() && self.errors.is_empty() && self.warnings.is_empty()
+    pub fn can_reuse_at(&self, index: usize) -> bool {
+        self.index.is_none_or(|original| original == index)
     }
 
-    pub fn can_reuse(input: &impl ImportValue) -> bool {
+    pub(crate) fn can_reuse<V: ImportValue>(items: &[&Self], input: impl FnOnce() -> V) -> bool {
+        if !items
+            .iter()
+            .enumerate()
+            .all(|(index, item)| item.can_reuse_at(index))
+        {
+            return false;
+        }
+        if items.iter().all(|v| v.role) || items.iter().any(|v| v.native_opaque) {
+            return true;
+        }
+        let input = input();
         let mut import = MessageImport {
             options: ImportOptions {
                 preserve_unsupported: true,
@@ -385,13 +395,14 @@ impl HistoryItem {
         };
         input.kind() == InputKind::Array
             && matches!(
-                dispatch_messages(input, &mut import),
+                dispatch_messages(&input, &mut import),
                 MessageInput::RoleArray | MessageInput::Legacy
             )
             && import.opaque.is_empty()
             && import.errors.is_empty()
             && import.warnings.is_empty()
     }
+
     pub fn prepare(value: &Value, index: usize) -> Self {
         let mut import = MessageImport {
             options: ImportOptions {
@@ -415,6 +426,10 @@ impl HistoryItem {
         })
         .collect();
         Self {
+            index: (!import.opaque.is_empty()
+                || !import.errors.is_empty()
+                || !import.warnings.is_empty())
+            .then_some(index),
             role: value.kind() == InputKind::Object && value.parse::<RoleMessageCompat>().is_some(),
             native_opaque: opaque_item_kind(value).is_some(),
             messages,
