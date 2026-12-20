@@ -184,7 +184,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             .iter()
             .map(|m| {
                 (
-                    serde_json::to_value(&m.message).unwrap(),
+                    serde_json::to_value(m.message.as_ref()).unwrap(),
                     m.current,
                     m.history_index,
                     m.context,
@@ -2963,6 +2963,52 @@ fn load_voice(headers: &[Span], payloads: &[Span]) -> Result<crate::serde_json::
     }
     collect(&mut collector, stream.finish()?);
     Ok(crate::serde_json::to_value(collector.snapshot()?).unwrap())
+}
+
+// The indexed path must preserve audio grouping even when parent links are precomputed.
+#[test]
+fn indexed_voice_spans_match_normal_stream() {
+    let sources = voice_sources();
+    let options = ImportOptions {
+        preserve_unsupported: true,
+    };
+    let spans = sources
+        .iter()
+        .cloned()
+        .map(|s| PreparedSpan::new(import_span_with_options(s, options).unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    let mut stream = TrajectoryStream::for_slots(
+        spans.clone(),
+        vec![None, Some(0), Some(1), Some(0), Some(3), Some(0)],
+        false,
+        false,
+    )
+    .unwrap();
+    let mut collector = TrajectoryCollector::default();
+    for (index, span) in spans.into_iter().enumerate() {
+        if !stream.ready_at(index) {
+            collect(&mut collector, stream.push_at(index, span).unwrap());
+        }
+    }
+    collect(&mut collector, stream.finish().unwrap());
+    assert_eq!(
+        json::to_value(collector.snapshot().unwrap()).unwrap(),
+        load_voice(&sources, &sources).unwrap()
+    );
+}
+
+// A changed header must be rejected before the planned slot is consumed.
+#[test]
+fn indexed_payload_checks_planned_header_before_loading() {
+    let source = span("request", 1, json!([]), json!([]));
+    let header = PreparedSpan::new(import_span(source).unwrap()).unwrap();
+    let mut stream =
+        TrajectoryStream::for_slots(vec![header.clone()], vec![None], false, false).unwrap();
+    let mut changed = header.clone();
+    changed.root_span_id = "other".into();
+    assert!(stream.push_at(0, changed).is_err());
+    assert!(!stream.ready_at(0));
+    stream.push_at(0, header).unwrap();
 }
 
 #[test]

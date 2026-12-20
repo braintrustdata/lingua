@@ -159,7 +159,7 @@ impl TurnState {
             return;
         }
         for input in &span.input {
-            let Message::Tool { content } = &input.message else {
+            let Message::Tool { content } = input.message.as_ref() else {
                 continue;
             };
             for part in content {
@@ -231,6 +231,12 @@ impl CompletedTurn {
 /// Input through the last replayed match is context; only unmatched suffix occurrences
 /// are fresh. A repeated standalone request must be identified before this alignment.
 fn merge_history(history: &[u64], input: &[u64], output: &[u64]) -> (Vec<u64>, Vec<bool>) {
+    if history == input {
+        let mut v = Vec::with_capacity(input.len() + output.len());
+        v.extend_from_slice(input);
+        v.extend_from_slice(output);
+        return (v, vec![false; input.len()]);
+    }
     let mut merged = Vec::with_capacity(history.len() + output.len());
     let mut pending = Vec::new();
     let mut fresh = Vec::with_capacity(input.len());
@@ -402,22 +408,20 @@ fn observe(
                 && previous.input_keys == span.input_keys
                 && previous.source.end.is_some_and(|end| end <= span.start)
         });
-    let (history, fresh) = if repeated_request {
+    let (history, fresh) = if !evidence.role.can_request() && span.input_keys.is_empty() {
+        (Vec::new(), Vec::new())
+    } else if repeated_request {
         let mut history = state.history.clone();
         history.extend(&span.input_keys);
-        history.extend(message_keys(&span.output));
+        history.extend_from_slice(&span.output_keys);
         (history, vec![true; span.input_keys.len()])
     } else {
-        merge_history(
-            &state.history,
-            &span.input_keys,
-            &message_keys(&span.output),
-        )
+        merge_history(&state.history, &span.input_keys, &span.output_keys)
     };
     let mut user_count = 0;
     let mut fresh_user_count = 0;
     for input in span.current_input(initial_request) {
-        if matches!(input.message, Message::User { .. }) && !input.context {
+        if matches!(*input.message, Message::User { .. }) && !input.context {
             user_count += 1;
             if input.history_index.is_some_and(|position| fresh[position]) {
                 fresh_user_count += 1;
@@ -492,7 +496,7 @@ fn decide_response(
     if evidence.resumed
         && let Some(previous) = previous.filter(|previous| previous.start > span.start)
     {
-        let reply = message_keys(&previous.output);
+        let reply = &previous.output_keys;
         let replays_reply = !reply.is_empty()
             && span
                 .input_keys
@@ -575,33 +579,80 @@ impl TrajectoryStream {
         let mut failures = failures;
         let mut spans = Vec::with_capacity(headers.len());
         for header in headers {
-            let context = header.header.clone();
+            let context = &header.header;
+            if context.start.is_some() && context.id.is_some() && context.root_span_id.is_some() {
+                spans.push(PreparedSpan::new(header)?);
+                continue;
+            }
+            let context = context.clone();
             match PreparedSpan::new(header) {
                 Ok(span) => spans.push(span),
                 Err(error) => failures.push(ImportFailure::from_context(&context, error)?),
             }
         }
-        let mut by_id = HashMap::new();
+        Self::assemble_slots(spans, failures, exclude_system, projection, None)
+    }
+
+    pub fn for_slots(
+        spans: Vec<PreparedSpan>,
+        parents: Vec<Option<usize>>,
+        dialogue: bool,
+        exclude_system: bool,
+    ) -> Result<Self> {
+        if parents.len() != spans.len() || parents.iter().flatten().any(|&i| i >= spans.len()) {
+            return Err("Invalid trajectory parent indices".into());
+        }
+        Self::assemble_slots(
+            spans,
+            Vec::new(),
+            exclude_system,
+            if dialogue {
+                Projection::Dialogue
+            } else {
+                Projection::Full
+            },
+            Some(parents),
+        )
+    }
+
+    fn assemble_slots(
+        mut spans: Vec<PreparedSpan>,
+        mut failures: Vec<ImportFailure>,
+        exclude_system: bool,
+        projection: Projection,
+        direct: Option<Vec<Option<usize>>>,
+    ) -> Result<Self> {
+        let mut by_id = HashMap::with_capacity(spans.len());
         for (index, span) in spans.iter().enumerate() {
             if by_id.insert(span.id.clone(), index).is_some() {
                 return Err(format!("Duplicate trajectory span {}", span.id));
             }
         }
-        let by_span_id: HashMap<_, _> = spans
-            .iter()
-            .enumerate()
-            .map(|(index, span)| ((span.root_span_id.as_str(), span.span_id.as_str()), index))
-            .collect();
-        let parents: Vec<_> = spans
-            .iter()
-            .map(|span| {
-                span.source.span_parents.first().and_then(|parent| {
-                    by_span_id
-                        .get(&(span.root_span_id.as_str(), parent.as_str()))
-                        .copied()
+        let needs_lookup = direct.is_none()
+            || spans
+                .iter()
+                .any(|span| span.source.voice.schema_version.is_some());
+        let by_span_id: HashMap<_, _> = if needs_lookup {
+            spans
+                .iter()
+                .enumerate()
+                .map(|(index, span)| ((span.root_span_id.as_str(), span.span_id.as_str()), index))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let parents: Vec<_> = direct.unwrap_or_else(|| {
+            spans
+                .iter()
+                .map(|span| {
+                    span.source.span_parents.first().and_then(|parent| {
+                        by_span_id
+                            .get(&(span.root_span_id.as_str(), parent.as_str()))
+                            .copied()
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        });
         let grouped_trace_ids: Vec<String> = if matches!(projection, Projection::Grouped) {
             spans
                 .iter()
@@ -614,11 +665,12 @@ impl TrajectoryStream {
         } else {
             Vec::new()
         };
-        let mut owners = HashMap::new();
+        let mut owners = HashMap::with_capacity(spans.len());
+        let mut visiting = HashSet::new();
         for index in 0..spans.len() {
-            let mut visiting = HashSet::new();
+            visiting.clear();
             if let Err(message) = ownership(index, &spans, &parents, &mut owners, &mut visiting) {
-                for index in visiting {
+                for index in visiting.drain() {
                     owners.insert(
                         index,
                         Ownership {
@@ -635,7 +687,11 @@ impl TrajectoryStream {
             }
         }
         let mut roles = classify_headers(&spans, &owners);
-        let mut voice = voice::plan(&spans, &by_span_id, &parents, &owners, &roles);
+        let mut voice = if by_span_id.is_empty() {
+            voice::VoicePlan::default()
+        } else {
+            voice::plan(&spans, &by_span_id, &parents, &owners, &roles)
+        };
         for (index, role) in roles.iter_mut().enumerate() {
             if voice.is_voice(index) {
                 *role = Role::Voice;
@@ -801,8 +857,24 @@ impl TrajectoryStream {
         self.push_prepared(PreparedSpan::new(span)?)
     }
 
-    pub fn push_prepared(&mut self, mut span: PreparedSpan) -> Result<Vec<TrajectoryEvent>> {
-        let index = self.pending_index(&span)?;
+    pub fn push_prepared(&mut self, span: PreparedSpan) -> Result<Vec<TrajectoryEvent>> {
+        let index = *self
+            .by_id
+            .get(&span.id)
+            .ok_or_else(|| format!("Unknown trajectory span {}", span.id))?;
+        self.push_at(index, span)
+    }
+
+    pub fn ready_at(&self, index: usize) -> bool {
+        self.ready[index]
+    }
+
+    pub fn push_at(
+        &mut self,
+        index: usize,
+        mut span: PreparedSpan,
+    ) -> Result<Vec<TrajectoryEvent>> {
+        self.validate_payload(index, &span)?;
         span.group_root_span_id
             .clone_from(&self.spans[index].group_root_span_id);
         self.spans[index] = span;
@@ -889,18 +961,17 @@ impl TrajectoryStream {
         self.drain()
     }
 
-    fn pending_index(&self, span: &PreparedSpan) -> Result<usize> {
+    fn validate_payload(&self, index: usize, span: &PreparedSpan) -> Result<()> {
         if self.finished {
             return Err("Trajectory stream has finished".to_string());
         }
-        let index = *self
-            .by_id
-            .get(&span.id)
+        let header = self
+            .spans
+            .get(index)
             .ok_or_else(|| format!("Unknown trajectory span {}", span.id))?;
         if self.ready[index] {
             return Err(format!("Trajectory span {} was already loaded", span.id));
         }
-        let header = &self.spans[index];
         let SpanContext {
             id: _,
             root_span_id: _,
@@ -938,7 +1009,7 @@ impl TrajectoryStream {
         {
             return Err(format!("Trajectory structure changed for span {}", span.id));
         }
-        Ok(index)
+        Ok(())
     }
 
     fn scope(&self, key: &ScopeKey) -> TrajectoryScope {
@@ -959,7 +1030,7 @@ impl TrajectoryStream {
             let key = ScopeKey::new(span, owner);
             scope_indices.entry(key).or_default().push(index);
         }
-        let mut order_times = HashMap::new();
+        let mut order_times = self.spans.iter().map(|s| s.start).collect::<Vec<_>>();
         for indices in scope_indices.values() {
             let mut llms: Vec<_> = indices
                 .iter()
@@ -973,7 +1044,7 @@ impl TrajectoryStream {
                     if let Some(end) = self.spans[index].source.end
                         && earliest_end.is_some_and(|other| other < end)
                     {
-                        order_times.insert(index, end);
+                        order_times[index] = end;
                         self.resumed.insert(index);
                     }
                 }
@@ -985,18 +1056,16 @@ impl TrajectoryStream {
             }
         }
         self.order = scope_indices.values().flatten().copied().collect();
-        self.order.sort_by(|a, b| {
-            order_times
-                .get(a)
-                .unwrap_or(&self.spans[*a].start)
-                .cmp(order_times.get(b).unwrap_or(&self.spans[*b].start))
-                .then(
-                    self.spans[*a]
+        self.order.sort_unstable_by(|&a, &b| {
+            order_times[a]
+                .cmp(&order_times[b])
+                .then_with(|| {
+                    self.spans[a]
                         .source
                         .exec_counter
-                        .cmp(&self.spans[*b].source.exec_counter),
-                )
-                .then(self.spans[*a].id.cmp(&self.spans[*b].id))
+                        .cmp(&self.spans[b].source.exec_counter)
+                })
+                .then_with(|| self.spans[a].id.cmp(&self.spans[b].id))
         });
         for &index in &self.order {
             if self.roles[index] == (Role::Task { fallback: false }) {
@@ -1082,11 +1151,11 @@ impl TrajectoryStream {
     fn drain(&mut self) -> Result<Vec<TrajectoryEvent>> {
         let mut events = std::mem::take(&mut self.initial_events);
         while let Some(&index) = self.order.get(self.cursor) {
+            if !self.ready[index] {
+                break;
+            }
             let key = ScopeKey::new(&self.spans[index], &self.owners[&index]);
-            if !self.ready[index]
-                || !self.task_resolved[index]
-                || self.pending_boundary_tasks(&key).is_some()
-            {
+            if !self.task_resolved[index] || self.pending_boundary_tasks(&key).is_some() {
                 break;
             }
             match self.roles[index] {
@@ -1136,7 +1205,7 @@ impl TrajectoryStream {
             .iter()
             .filter(|input| {
                 if input.history_only {
-                    return initial_request && !matches!(input.message, Message::Tool { .. });
+                    return initial_request && !matches!(*input.message, Message::Tool { .. });
                 }
                 if !(initial_request || input.current || input.context) {
                     return false;
@@ -1148,14 +1217,14 @@ impl TrajectoryStream {
                     return false;
                 }
                 matches!(
-                    input.message,
+                    *input.message,
                     Message::User { .. }
                         | Message::System { .. }
                         | Message::Developer { .. }
                         | Message::AdditionalTools { .. }
-                ) && (!self.exclude_system || !matches!(input.message, Message::System { .. }))
+                ) && (!self.exclude_system || !matches!(*input.message, Message::System { .. }))
             })
-            .map(|input| input.message.clone())
+            .map(|input| (*input.message).clone())
             .collect()
     }
 
@@ -1183,7 +1252,7 @@ impl TrajectoryStream {
                 work: Some(
                     span.input
                         .iter()
-                        .map(|input| &input.message)
+                        .map(|input| input.message.as_ref())
                         .chain(&span.output)
                         .cloned()
                         .collect(),
@@ -1292,12 +1361,8 @@ impl TrajectoryStream {
                 end_time: target.end_time(),
             });
             if !span.input_keys.is_empty() {
-                state.history = merge_history(
-                    &state.history,
-                    &span.input_keys,
-                    &message_keys(&span.output),
-                )
-                .0;
+                state.history =
+                    merge_history(&state.history, &span.input_keys, &span.output_keys).0;
             }
             self.spans[index].release_payload();
             self.states.insert(key, state);

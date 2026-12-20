@@ -60,6 +60,7 @@ pub struct PreparedSpan {
     standalone_request: bool,
     include_results: bool,
     output: Vec<Message>,
+    output_keys: Vec<u64>,
     opaque_input: Vec<OpaqueItem>,
     opaque_output: Vec<OpaqueItem>,
     interruption_offsets: Vec<usize>,
@@ -72,7 +73,7 @@ pub struct PreparedSpan {
 
 #[derive(Debug, Clone)]
 struct RequestMessage {
-    message: Message,
+    message: Arc<Message>,
     history_index: Option<usize>,
     context: bool,
     current: bool,
@@ -82,7 +83,7 @@ struct RequestMessage {
 impl PreparedSpan {
     pub fn new(mut span: ImportedSpan) -> Result<Self> {
         let input = std::mem::take(&mut span.input);
-        Self::prepare(span, input, &[], std::convert::identity, false, false)
+        Self::prepare(span, input, &[], |message| message, Arc::new, false, false)
     }
 
     pub fn for_classification(mut span: ImportedSpan, include_tools: bool) -> Result<Self> {
@@ -91,7 +92,8 @@ impl PreparedSpan {
             span,
             input,
             &[],
-            std::convert::identity,
+            |message| message,
+            Arc::new,
             true,
             include_tools,
         )
@@ -142,17 +144,19 @@ impl PreparedSpan {
             span,
             messages,
             &keys,
-            Message::clone,
+            |message| message.as_ref(),
+            Arc::clone,
             false,
             false,
         ))
     }
 
-    fn prepare<M: std::borrow::Borrow<Message>>(
+    fn prepare<M>(
         span: ImportedSpan,
         messages: Vec<M>,
         keys: &[u64],
-        into_owned: impl Fn(M) -> Message,
+        get: impl Fn(&M) -> &Message,
+        share: impl Fn(M) -> Arc<Message>,
         classification: bool,
         include_results: bool,
     ) -> Result<Self> {
@@ -170,27 +174,27 @@ impl PreparedSpan {
         let source_context: HashSet<_> = span.context_messages.into_iter().collect();
         let history_end = messages
             .iter()
-            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
+            .rposition(|message| matches!(get(message), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
         let last_user = messages
             .iter()
             .enumerate()
             .rfind(|(index, message)| {
-                matches!(message.borrow(), Message::User { .. }) && !source_context.contains(index)
+                matches!(get(message), Message::User { .. }) && !source_context.contains(index)
             })
             .map(|(index, _)| index);
         let current_start = messages[..last_user.unwrap_or(messages.len())]
             .iter()
-            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
+            .rposition(|message| matches!(get(message), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
         let standalone_request = messages.iter().all(|message| {
-            matches!(message.borrow(), Message::User { .. }) || is_instruction(message.borrow())
+            matches!(get(message), Message::User { .. }) || is_instruction(get(message))
         });
-        let mut input_keys = Vec::new();
+        let mut input_keys = Vec::with_capacity(messages.len());
         let mut input = Vec::new();
         let mut interruption_offsets = Vec::new();
         for (index, item) in messages.into_iter().enumerate() {
-            let message = item.borrow();
+            let message = get(&item);
             if index >= current_start && span.interruption_messages.contains(&index) {
                 interruption_offsets.push(input_keys.len());
             }
@@ -213,7 +217,7 @@ impl PreparedSpan {
                     && (include_results || !matches!(message, Message::Tool { .. })))
             {
                 input.push(RequestMessage {
-                    message: into_owned(item),
+                    message: share(item),
                     history_index: key_index,
                     context,
                     current: index >= history_end,
@@ -234,6 +238,7 @@ impl PreparedSpan {
             start,
             source,
             input,
+            output_keys: message_keys(&span.output),
             output: span.output,
             opaque_input: span.opaque_input,
             opaque_output: span.opaque_output,
@@ -253,6 +258,7 @@ impl PreparedSpan {
         self.input = Vec::new();
         self.input_keys = Vec::new();
         self.output = Vec::new();
+        self.output_keys = Vec::new();
         self.interruption_offsets = Vec::new();
         self.usage = None;
         self.tool_result = None;
@@ -271,7 +277,7 @@ impl PreparedSpan {
             !input.history_only
                 && (initial_request || input.current || input.context)
                 && !matches!(
-                    input.message,
+                    *input.message,
                     Message::Tool { .. } | Message::Assistant { .. }
                 )
         })
@@ -279,7 +285,7 @@ impl PreparedSpan {
 
     fn has_request(&self, initial_request: bool) -> bool {
         self.current_input(initial_request)
-            .any(|input| matches!(input.message, Message::User { .. }) && !input.context)
+            .any(|input| matches!(*input.message, Message::User { .. }) && !input.context)
     }
 
     fn kind(&self) -> &str {
