@@ -98,9 +98,28 @@ impl PreparedSpan {
     }
 
     pub fn from_history<V: ImportValue>(
+        span: ImportedSpan,
+        entries: &[&HistoryItem],
+        input: impl FnOnce() -> V,
+    ) -> Option<Result<Self>> {
+        Self::prepare_history(span, entries, input, false, false)
+    }
+
+    pub fn from_history_for_classification<V: ImportValue>(
+        span: ImportedSpan,
+        entries: &[&HistoryItem],
+        input: impl FnOnce() -> V,
+        include_tools: bool,
+    ) -> Option<Result<Self>> {
+        Self::prepare_history(span, entries, input, true, include_tools)
+    }
+
+    fn prepare_history<V: ImportValue>(
         mut span: ImportedSpan,
         entries: &[&HistoryItem],
         input: impl FnOnce() -> V,
+        classification: bool,
+        include_results: bool,
     ) -> Option<Result<Self>> {
         if !span.input.is_empty()
             || span.header.kind != "llm"
@@ -143,8 +162,8 @@ impl PreparedSpan {
             messages,
             &keys,
             Message::clone,
-            false,
-            false,
+            classification,
+            include_results,
         ))
     }
 
