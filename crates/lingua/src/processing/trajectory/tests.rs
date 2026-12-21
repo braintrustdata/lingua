@@ -71,7 +71,7 @@ fn collect_stream(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
     collector.snapshot().unwrap()
 }
 
-// The first recorded LLM call may contain the only copy of the earlier exchange.
+// The next prompt can be the only record of the conversation leading up to the first answer.
 #[test]
 fn initial_history_is_not_replayed() {
     let input = json!([
@@ -84,7 +84,7 @@ fn initial_history_is_not_replayed() {
     next.as_array_mut()
         .unwrap()
         .extend([answer.clone(), json!({"role":"user","content":"Thanks"})]);
-    let sources = [
+    let mut sources = [
         span("first", 1, input.clone(), answer),
         span(
             "next",
@@ -93,7 +93,7 @@ fn initial_history_is_not_replayed() {
             json!({"role":"assistant","content":"Anytime"}),
         ),
     ];
-    let result = collect_stream(sources.into(), false);
+    let result = collect_stream(sources.to_vec(), false);
     let turns = &result[0].turns;
     assert_eq!(turns.len(), 2);
     assert_eq!(serde_json::to_value(&turns[0].request).unwrap(), input);
@@ -101,6 +101,14 @@ fn initial_history_is_not_replayed() {
         serde_json::to_value(&turns[1].request).unwrap(),
         json!([{"role":"user","content":"Thanks"}])
     );
+    sources[0].input = None;
+    for tools in [false, true] {
+        let recovered = collect_stream(sources.to_vec(), tools);
+        assert_eq!(
+            serde_json::to_value(&recovered).unwrap(),
+            serde_json::to_value(&result).unwrap()
+        );
+    }
 }
 
 #[test]
