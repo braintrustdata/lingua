@@ -1,5 +1,7 @@
 use super::*;
-use crate::processing::import::{ImportOptions, Span, import_span, import_span_with_options};
+use crate::processing::import::{
+    ImportOptions, Span, SpanFields, import_span, import_span_with_options,
+};
 use crate::universal::{UserContent, UserContentPart};
 use proptest::prelude::*;
 use serde_json::Value;
@@ -571,14 +573,14 @@ fn run_fixture(
     let headers: Vec<_> = spans
         .iter()
         .map(|(_, source)| {
-            let mut source = source.clone();
-            if !import_bodies {
-                source.input = None;
-                source.output = None;
+            if import_bodies {
+                import_span_with_options(source.clone(), fixture.import_options).unwrap()
+            } else {
+                SpanFields::deserialize(crate::serde_json::Value::Object(source.other.clone()))
+                    .unwrap()
+                    .import_header(fixture.import_options)
             }
-            import_span_with_options(source, fixture.import_options)
-                .unwrap()
-                .header_only()
+            .header_only()
         })
         .collect();
     let source_headers: Vec<_> = headers.iter().map(|span| span.header.clone()).collect();

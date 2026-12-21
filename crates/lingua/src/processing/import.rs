@@ -43,7 +43,8 @@ use crate::universal::{
 pub use audio::{VoiceContext, VoicePayload};
 use serde::{Deserialize, Serialize};
 pub use span::{
-    ImportedSpan, SpanContext, TRAJECTORY_METADATA_FIELDS, import_span, import_span_with_options,
+    ImportedSpan, SpanContext, SpanFields, TRAJECTORY_METADATA_FIELDS, import_span,
+    import_span_with_options,
 };
 
 pub(crate) fn is_instruction(message: &Message) -> bool {

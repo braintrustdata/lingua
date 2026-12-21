@@ -29,7 +29,7 @@ pub const TRAJECTORY_METADATA_FIELDS: &[&str] = &[
     "contrib.pipecat.interrupted",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpanContext {
     pub id: Option<String>,
     pub root_span_id: Option<String>,
@@ -105,24 +105,24 @@ fn null_default<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct SpanFields {
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SpanFields {
     #[serde(flatten)]
-    header: SpanContext,
-    created: Option<DateTime<Utc>>,
+    pub header: SpanContext,
+    pub created: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "null_default")]
-    metrics: Metrics,
+    pub metrics: Metrics,
     #[serde(default, deserialize_with = "null_default")]
-    span_attributes: Attributes,
-    metadata: Option<json::Value>,
+    pub span_attributes: Attributes,
+    pub metadata: Option<json::Value>,
     #[serde(default, deserialize_with = "null_default")]
-    tags: Vec<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct Metrics {
-    start: Option<f64>,
-    end: Option<f64>,
+pub struct Metrics {
+    pub start: Option<f64>,
+    pub end: Option<f64>,
     #[serde(flatten)]
     usage: UniversalUsage,
     #[serde(default, deserialize_with = "deserialize_optional_integer")]
@@ -130,13 +130,13 @@ struct Metrics {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct Attributes {
+pub struct Attributes {
     #[serde(rename = "type")]
-    kind: Option<String>,
-    name: Option<String>,
-    purpose: Option<String>,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub purpose: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
-    exec_counter: i64,
+    pub exec_counter: i64,
 }
 
 #[derive(Default, Deserialize)]
@@ -175,8 +175,26 @@ pub fn import_span(span: Span) -> Result<ImportedSpan> {
 }
 
 pub fn import_span_with_options(mut span: Span, options: ImportOptions) -> Result<ImportedSpan> {
-    let mut source = SpanFields::deserialize(&json::Value::Object(std::mem::take(&mut span.other)))
+    let source = SpanFields::deserialize(&json::Value::Object(std::mem::take(&mut span.other)))
         .map_err(|error| format!("Invalid span fields: {error}"))?;
+    Ok(finish_import(source, span, options))
+}
+
+impl SpanFields {
+    pub fn import_header(self, options: ImportOptions) -> ImportedSpan {
+        finish_import(
+            self,
+            Span {
+                input: None,
+                output: None,
+                other: Default::default(),
+            },
+            options,
+        )
+    }
+}
+
+fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions) -> ImportedSpan {
     let mut errors = Vec::new();
     let metadata: Metadata = source
         .metadata
@@ -319,7 +337,7 @@ pub fn import_span_with_options(mut span: Span, options: ImportOptions) -> Resul
     source.header.scorer = source.span_attributes.purpose.as_deref() == Some("scorer");
     let mut usage = source.metrics.usage;
     usage.total_tokens = source.metrics.tokens.or(usage.total_tokens);
-    Ok(ImportedSpan {
+    ImportedSpan {
         header: source.header,
         input,
         output,
@@ -332,7 +350,7 @@ pub fn import_span_with_options(mut span: Span, options: ImportOptions) -> Resul
         errors,
         warnings,
         voice,
-    })
+    }
 }
 
 fn timestamp(value: f64) -> Option<DateTime<Utc>> {
