@@ -1406,7 +1406,7 @@ impl TrajectoryStream {
                 opaque_request: span.opaque_input.clone(),
             });
         }
-        if (self.include_input_tool_results || span.include_results)
+        if self.include_input_tool_results
             && matches!(self.roles[index], Role::Conversation | Role::Tool)
         {
             state.record_results(&scope, span);

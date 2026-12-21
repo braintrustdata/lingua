@@ -58,7 +58,6 @@ pub struct PreparedSpan {
     input: Vec<RequestMessage>,
     input_keys: Vec<u64>,
     standalone_request: bool,
-    include_results: bool,
     output: Vec<Message>,
     opaque_input: Vec<OpaqueItem>,
     opaque_output: Vec<OpaqueItem>,
@@ -83,26 +82,6 @@ impl PreparedSpan {
     pub fn new(mut span: ImportedSpan) -> Result<Self> {
         let input = std::mem::take(&mut span.input);
         Self::prepare(span, input, &[])
-    }
-
-    pub fn for_classification(span: ImportedSpan, include_tools: bool) -> Result<Self> {
-        let mut prepared = Self::new(span)?;
-        prepared.include_results = include_tools;
-        Ok(prepared)
-    }
-
-    pub fn from_history_for_classification<V: ImportValue>(
-        span: ImportedSpan,
-        entries: &[&HistoryItem],
-        input: impl FnOnce() -> V,
-        include_tools: bool,
-    ) -> Option<Result<Self>> {
-        Some(
-            Self::from_history(span, entries, input)?.map(|mut prepared| {
-                prepared.include_results = include_tools;
-                prepared
-            }),
-        )
     }
 
     pub fn from_history<V: ImportValue>(
@@ -233,7 +212,6 @@ impl PreparedSpan {
             opaque_output: span.opaque_output,
             input_keys,
             standalone_request,
-            include_results: false,
             interruption_offsets,
             usage: span.usage,
             tool_result: span.tool_result,
