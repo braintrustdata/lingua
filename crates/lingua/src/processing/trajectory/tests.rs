@@ -102,6 +102,37 @@ fn initial_history_is_not_replayed() {
 }
 
 #[test]
+fn assistant_first_history_keeps_the_greeting_once() {
+    let greeting = json!({"role":"assistant","content":"Welcome back!"});
+    let question = json!({"role":"user","content":"Book Friday"});
+    let reply = span(
+        "reply",
+        3,
+        json!([greeting, question]),
+        json!({"role":"assistant","content":"How many?"}),
+    );
+    let prompt_only = collect_stream(vec![reply.clone()], false);
+    assert_eq!(
+        serde_json::to_value(&prompt_only[0].turns[0].request).unwrap(),
+        json!([greeting, question])
+    );
+    for input in [
+        json!([]),
+        json!([{"role":"system","content":"Greet the caller"}]),
+    ] {
+        let first = span("first", 1, input, greeting.clone());
+        let result = collect_stream(vec![first, reply.clone()], false);
+        let turns = &result[0].turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].response_id.as_deref(), Some("first"));
+        assert_eq!(
+            serde_json::to_value(&turns[1].request).unwrap(),
+            json!([question])
+        );
+    }
+}
+
+#[test]
 fn initial_dialogue_can_end_with_an_assistant_message() {
     let input = json!([
         {"role":"user", "content":"Book Friday"},

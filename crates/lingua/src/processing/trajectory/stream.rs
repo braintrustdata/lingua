@@ -1142,9 +1142,6 @@ impl TrajectoryStream {
         span.input
             .iter()
             .filter(|input| {
-                if input.history_only {
-                    return initial_request && !matches!(*input.message, Message::Tool { .. });
-                }
                 if !(initial_request || input.current || input.context) {
                     return false;
                 }
@@ -1153,6 +1150,9 @@ impl TrajectoryStream {
                     .is_some_and(|position| fresh.is_some_and(|fresh| !fresh[position]))
                 {
                     return false;
+                }
+                if input.history_only {
+                    return initial_request && !matches!(*input.message, Message::Tool { .. });
                 }
                 matches!(
                     *input.message,
@@ -1431,7 +1431,7 @@ impl TrajectoryStream {
         state.unfinished =
             span.source.end.is_none() || (state.unfinished && !self.can_finish_turn(index));
         state.end_time = state.end_time.max(span.source.end);
-        if self.roles[index].can_request() && !span.input_keys.is_empty() {
+        if self.roles[index].can_request() {
             state.history = observation.history;
         }
         if let Some(explicit) = explicit.filter(|_| new_turn || state.explicit.is_none()) {
