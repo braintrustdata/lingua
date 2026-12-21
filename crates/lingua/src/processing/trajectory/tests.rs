@@ -2859,13 +2859,29 @@ fn linked_transcripts_follow_speech_ownership() {
             json!([{"role": "user", "content": "Hello"}]),
         ],
     ));
-    let check = |spans: &[Span], id: &str| {
+    let check = |spans: &[Span]| {
         let result = load_voice(spans, spans).unwrap();
         let turn = &result[0]["turns"][0];
-        assert_eq!(turn["request_id"], id);
+        assert_eq!(turn["request_id"], "user");
         assert_eq!(turn["request"][0]["content"], "Hello");
     };
-    check(&spans, "user");
+    check(&spans);
+
+    let mut ambiguous = spans.clone();
+    let mut other = spans[3].other["metadata"]["links"][0].clone();
+    other["context"]["spanId"] = json::json!("different");
+    ambiguous[3].other["metadata"]["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let result = load_voice(&ambiguous, &ambiguous).unwrap();
+    assert!(result[0]["turns"].as_array().unwrap().is_empty());
+    assert!(
+        result[0]["metadata"]["import_failures"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("transcribes")
+    );
 
     spans[2].other.remove("metadata");
     spans[2].other["span_parents"] = json::json!(["wrapper"]);
@@ -2876,12 +2892,14 @@ fn linked_transcripts_follow_speech_ownership() {
         1,
         [Value::Null, Value::Null, Value::Null],
     ));
-    check(&spans, "user");
+    check(&spans);
 
     spans.pop();
     spans[2].other["span_parents"] = json::json!(["session"]);
     spans.remove(1);
-    check(&spans, "speech");
+    // A transcript cannot create a user turn where none was recorded.
+    let result = load_voice(&spans, &spans).unwrap();
+    assert_eq!(result[0]["turns"][0]["request"], json::json!([]));
 
     spans[2].other["metadata"]["links"][0]["context"] = json::json!({});
     let result = load_voice(&spans, &spans).unwrap();
@@ -2936,58 +2954,6 @@ fn late_caller_text_does_not_split_an_agent_reply() {
         result[0]["turns"][0]["response"]["response"][0]["text"],
         "Hello there"
     );
-}
-
-#[test]
-fn linked_agent_transcripts_follow_playback_order() {
-    let mut spans = voice_sources();
-    spans.truncate(5);
-    spans.push(voice_span(
-        "continued",
-        "session",
-        "agent_turn",
-        5,
-        [
-            json!({"turn.id":"continued","turn.reply_to":"user"}),
-            Value::Null,
-            Value::Null,
-        ],
-    ));
-    spans.push(voice_span(
-        "more",
-        "continued",
-        "agent_speech",
-        6,
-        [Value::Null, Value::Null, Value::Null],
-    ));
-    for (id, speech, start, text) in [
-        ("second", "more", 7, "there"),
-        ("first", "speech", 10, "Hello"),
-    ] {
-        spans.push(voice_span(
-            id,
-            "session",
-            "transcript_received",
-            start,
-            [
-                json!({"links": [{
-                    "attributes": {"braintrust.relationship.type": "transcribes"},
-                    "context": {"traceId": "root", "spanId": speech}
-                }]}),
-                Value::Null,
-                json!([{"role":"assistant","content":text}]),
-            ],
-        ));
-    }
-    let result = load_voice(&spans, &spans).unwrap();
-    let turn = &result[0]["turns"][0];
-    assert_eq!(turn["response"]["response"][0]["text"], "Hello there");
-    assert_eq!(turn["response_id"], "second");
-    let start = import_span(spans[4].clone()).unwrap().header.start;
-    let end = import_span(spans[6].clone()).unwrap().header.end;
-    assert_eq!(turn["response"]["start_time"], json::json!(start));
-    assert_eq!(turn["response"]["end_time"], json::json!(end));
-    assert_eq!(turn["end_time"], json::json!(end));
 }
 
 #[test]

@@ -126,17 +126,21 @@ pub(super) fn parse(
         }
     };
     let transcribes = metadata.links.and_then(|links| {
-        links.as_array()?.iter().find_map(|value| {
-            let link = SpanLink::deserialize(value).ok()?;
-            if link.attributes.relationship != "transcribes" {
-                return None;
-            }
-            metadata_field(
-                Some(link.context),
-                "links.transcribes.context",
-                &mut header_errors,
-            )
-        })
+        let mut targets = links
+            .as_array()?
+            .iter()
+            .filter_map(|value| SpanLink::deserialize(value).ok())
+            .filter(|link| link.attributes.relationship == "transcribes");
+        let target = targets.next()?;
+        if targets.next().is_some() {
+            header_errors.push("Multiple transcribes links".to_string());
+            return None;
+        }
+        metadata_field(
+            Some(target.context),
+            "links.transcribes.context",
+            &mut header_errors,
+        )
     });
     let header = VoiceContext {
         transcribes,

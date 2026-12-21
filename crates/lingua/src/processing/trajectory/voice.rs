@@ -10,8 +10,8 @@
 //!
 //! Duplex frameworks such as Pipecat live log `transcript_received` spans inside the turns and
 //! work and speech beside them. A transcript under a `user_turn` supplies its request when the
-//! turn has no input, and one under an `agent_turn` is agent speech. Late transcripts can
-//! identify their turn through a `transcribes` link to its speech. Work without `turn.id`
+//! turn has no input, and one under an `agent_turn` is agent speech. Late caller transcripts
+//! can follow a `transcribes` link to speech in a user turn. Work without `turn.id`
 //! joins the first agent turn that starts after its delegation ends.
 
 use super::stream::Role;
@@ -25,7 +25,7 @@ pub(super) enum VoiceRole {
     Request,
     Reply,
     Work { kind: StepKind, position: usize },
-    Response { position: usize, playback: usize },
+    Response { position: usize },
 }
 
 pub(super) struct VoiceTurn {
@@ -328,33 +328,19 @@ pub(super) fn plan(
             is_turn(turn).then_some(turn)
         })
     };
-    let user_sessions: HashSet<_> = (0..spans.len())
-        .filter(|index| kinds[*index] == Some(SpanKind::UserTurn))
-        .filter_map(|index| session_of[index])
-        .collect();
-    let standalone_speech = |index: usize| {
-        owners[&index].voice_turn.is_none()
-            && !session_of[index].is_some_and(|session| user_sessions.contains(&session))
-    };
-    let transcribed_speech = |index: usize| {
-        if spans[index].source.name.as_deref() != Some("transcript_received") {
+    let transcribed_turn = |index: usize| {
+        if kinds[index] != Some(SpanKind::Transcript) {
             return None;
         }
         let link = spans[index].source.voice.transcribes.as_ref()?;
         if link.trace_id != spans[index].root_span_id {
             return None;
         }
-        resolve(index, &link.span_id)
-    };
-    let transcribed_turn = |index: usize| {
-        let speech = transcribed_speech(index)?;
-        let expected = match kinds[speech]? {
-            SpanKind::UserSpeech if standalone_speech(speech) => return Some(speech),
-            SpanKind::UserSpeech => SpanKind::UserTurn,
-            SpanKind::AgentSpeech => SpanKind::AgentTurn,
-            _ => return None,
-        };
-        turn_of(speech).filter(|turn| kinds[*turn] == Some(expected))
+        let speech = resolve(index, &link.span_id)?;
+        if kinds[speech] != Some(SpanKind::UserSpeech) {
+            return None;
+        }
+        turn_of(speech).filter(|turn| kinds[*turn] == Some(SpanKind::UserTurn))
     };
     let interrupted_turns: HashSet<usize> = (0..spans.len())
         .filter(|index| spans[*index].source.voice.interrupted == Some(true))
@@ -409,9 +395,16 @@ pub(super) fn plan(
     }
     let head_of = |turn: usize| *head.get(&turn).unwrap_or(&turn);
     let mut origin: HashMap<usize, usize> = HashMap::new();
+    let user_sessions: HashSet<_> = (0..spans.len())
+        .filter(|index| kinds[*index] == Some(SpanKind::UserTurn))
+        .filter_map(|index| session_of[index])
+        .collect();
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in 0..spans.len() {
-        if kinds[index] == Some(SpanKind::UserSpeech) && !standalone_speech(index) {
+        if kinds[index] == Some(SpanKind::UserSpeech)
+            && (owners[&index].voice_turn.is_some()
+                || session_of[index].is_some_and(|session| user_sessions.contains(&session)))
+        {
             plan.ignored.insert(index);
             continue;
         }
@@ -494,10 +487,13 @@ pub(super) fn plan(
                 }
             }
         }
-        // A late transcript does not extend the time spent speaking.
+        // Receiving the caller's text later does not extend the time they spoke.
         let end_time = group
             .iter()
-            .filter(|&&index| transcribed_speech(index).is_none())
+            .filter(|&&index| {
+                kinds[index] != Some(SpanKind::Transcript)
+                    || spans[index].source.voice.transcribes.is_none()
+            })
             .map(|index| spans[*index].source.end)
             .collect::<Option<Vec<_>>>()
             .and_then(|ends| ends.into_iter().max());
@@ -514,12 +510,7 @@ pub(super) fn plan(
                 _ if index == request => VoiceRole::Request,
                 Some(SpanKind::UserTurn | SpanKind::Transcript) => VoiceRole::Request,
                 Some(SpanKind::AgentTurn) => VoiceRole::Reply,
-                _ if responses.contains(&index) => VoiceRole::Response {
-                    position,
-                    playback: transcribed_speech(index)
-                        .filter(|speech| origin.get(speech) == origin.get(&index))
-                        .unwrap_or(index),
-                },
+                _ if responses.contains(&index) => VoiceRole::Response { position },
                 Some(SpanKind::AgentSpeech) => VoiceRole::Work {
                     kind: StepKind::Chat(Role::Conversation),
                     position,
