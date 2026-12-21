@@ -159,7 +159,7 @@ impl TurnState {
             return;
         }
         for input in &span.input {
-            let Message::Tool { content } = &input.message else {
+            let Message::Tool { content } = input.message.as_ref() else {
                 continue;
             };
             for part in content {
@@ -417,7 +417,7 @@ fn observe(
     let mut user_count = 0;
     let mut fresh_user_count = 0;
     for input in span.current_input(initial_request) {
-        if matches!(input.message, Message::User { .. }) && !input.context {
+        if matches!(*input.message, Message::User { .. }) && !input.context {
             user_count += 1;
             if input.history_index.is_some_and(|position| fresh[position]) {
                 fresh_user_count += 1;
@@ -530,6 +530,7 @@ pub struct TrajectoryStream {
     order: Vec<usize>,
     cursor: usize,
     exclude_system: bool,
+    include_input_tool_results: bool,
     finished: bool,
     failures: Vec<ImportFailure>,
     voice: voice::VoicePlan,
@@ -718,6 +719,7 @@ impl TrajectoryStream {
             resumed: HashSet::new(),
             cursor: 0,
             exclude_system,
+            include_input_tool_results: false,
             finished: false,
             voice_states: voice
                 .turns
@@ -795,6 +797,11 @@ impl TrajectoryStream {
             .get(key)
             .map(Vec::as_slice)
             .filter(|tasks| tasks.iter().any(|index| !self.task_resolved[*index]))
+    }
+
+    pub fn with_input_tool_results(mut self) -> Self {
+        self.include_input_tool_results = true;
+        self
     }
 
     pub fn push(&mut self, span: ImportedSpan) -> Result<Vec<TrajectoryEvent>> {
@@ -1135,9 +1142,6 @@ impl TrajectoryStream {
         span.input
             .iter()
             .filter(|input| {
-                if input.history_only {
-                    return initial_request && !matches!(input.message, Message::Tool { .. });
-                }
                 if !(initial_request || input.current || input.context) {
                     return false;
                 }
@@ -1147,15 +1151,18 @@ impl TrajectoryStream {
                 {
                     return false;
                 }
+                if input.history_only {
+                    return initial_request && !matches!(*input.message, Message::Tool { .. });
+                }
                 matches!(
-                    input.message,
+                    *input.message,
                     Message::User { .. }
                         | Message::System { .. }
                         | Message::Developer { .. }
                         | Message::AdditionalTools { .. }
-                ) && (!self.exclude_system || !matches!(input.message, Message::System { .. }))
+                ) && (!self.exclude_system || !matches!(*input.message, Message::System { .. }))
             })
-            .map(|input| input.message.clone())
+            .map(|input| input.message.as_ref().clone())
             .collect()
     }
 
@@ -1183,7 +1190,8 @@ impl TrajectoryStream {
                 work: Some(
                     span.input
                         .iter()
-                        .map(|input| &input.message)
+                        .filter(|input| !input.history_only)
+                        .map(|input| input.message.as_ref())
                         .chain(&span.output)
                         .cloned()
                         .collect(),
@@ -1398,7 +1406,9 @@ impl TrajectoryStream {
                 opaque_request: span.opaque_input.clone(),
             });
         }
-        if span.include_results && matches!(self.roles[index], Role::Conversation | Role::Tool) {
+        if self.include_input_tool_results
+            && matches!(self.roles[index], Role::Conversation | Role::Tool)
+        {
             state.record_results(&scope, span);
         }
         let id = state.id.as_deref().unwrap();
@@ -1421,7 +1431,7 @@ impl TrajectoryStream {
         state.unfinished =
             span.source.end.is_none() || (state.unfinished && !self.can_finish_turn(index));
         state.end_time = state.end_time.max(span.source.end);
-        if self.roles[index].can_request() && !span.input_keys.is_empty() {
+        if self.roles[index].can_request() {
             state.history = observation.history;
         }
         if let Some(explicit) = explicit.filter(|_| new_turn || state.explicit.is_none()) {
@@ -1705,6 +1715,17 @@ pub struct WorkView<'a> {
 }
 
 impl TrajectoryView<'_> {
+    pub fn retain_recorded_work(&mut self) {
+        for turn in &mut self.turns {
+            turn.work.retain_mut(|work| {
+                if let Some(child) = &mut work.sub_agent {
+                    child.retain_recorded_work();
+                }
+                !(work.step.span_type == "llm" && matches!(work.step.work, Work::ToolResult(_)))
+            });
+        }
+    }
+
     pub fn to_trajectory(&self) -> Trajectory {
         let mut trajectory = self.header.clone();
         trajectory

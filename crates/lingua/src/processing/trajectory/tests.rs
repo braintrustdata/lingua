@@ -37,7 +37,7 @@ fn collect(collector: &mut TrajectoryCollector, events: Vec<TrajectoryEvent>) {
     }
 }
 
-fn classify(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
+fn collect_stream(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
     let spans = sources
         .into_iter()
         .map(import_span)
@@ -54,18 +54,26 @@ fn classify(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
         false,
     )
     .unwrap();
+    if tools {
+        stream = stream.with_input_tool_results();
+    }
     let mut collector = TrajectoryCollector::default();
-    for span in spans.into_iter().rev() {
-        let prepared = PreparedSpan::for_classification(span, tools).unwrap();
-        collect(&mut collector, stream.push_prepared(prepared).unwrap());
+    for span in spans.iter().rev() {
+        collect(&mut collector, stream.push(span.clone()).unwrap());
     }
     collect(&mut collector, stream.finish().unwrap());
+    let mut preview = collector.view().unwrap();
+    preview[0].retain_recorded_work();
+    assert_eq!(
+        serde_json::to_value(preview[0].to_trajectory()).unwrap(),
+        serde_json::to_value(&assemble(&spans, &[], false).unwrap()[0]).unwrap()
+    );
     collector.snapshot().unwrap()
 }
 
 // The first recorded LLM call may contain the only copy of the earlier exchange.
 #[test]
-fn classification_keeps_initial_history_without_replaying_it() {
+fn initial_history_is_not_replayed() {
     let input = json!([
         {"role":"user", "content":"Book Friday"},
         {"role":"assistant", "content":"Booked Tuesday"},
@@ -85,7 +93,7 @@ fn classification_keeps_initial_history_without_replaying_it() {
             json!({"role":"assistant","content":"Anytime"}),
         ),
     ];
-    let result = classify(sources.into(), false);
+    let result = collect_stream(sources.into(), false);
     let turns = &result[0].turns;
     assert_eq!(turns.len(), 2);
     assert_eq!(serde_json::to_value(&turns[0].request).unwrap(), input);
@@ -95,9 +103,57 @@ fn classification_keeps_initial_history_without_replaying_it() {
     );
 }
 
+#[test]
+fn assistant_first_history_keeps_the_greeting_once() {
+    let greeting = json!({"role":"assistant","content":"Welcome back!"});
+    let question = json!({"role":"user","content":"Book Friday"});
+    let reply = span(
+        "reply",
+        3,
+        json!([greeting, question]),
+        json!({"role":"assistant","content":"How many?"}),
+    );
+    let prompt_only = collect_stream(vec![reply.clone()], false);
+    assert_eq!(
+        serde_json::to_value(&prompt_only[0].turns[0].request).unwrap(),
+        json!([greeting, question])
+    );
+    for input in [
+        json!([]),
+        json!([{"role":"system","content":"Greet the caller"}]),
+    ] {
+        let first = span("first", 1, input, greeting.clone());
+        let result = collect_stream(vec![first, reply.clone()], false);
+        let turns = &result[0].turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].response_id.as_deref(), Some("first"));
+        assert_eq!(
+            serde_json::to_value(&turns[1].request).unwrap(),
+            json!([question])
+        );
+    }
+}
+
+#[test]
+fn initial_dialogue_can_end_with_an_assistant_message() {
+    let input = json!([
+        {"role":"user", "content":"Book Friday"},
+        {"role":"assistant", "content":"Booked Tuesday"},
+        {"role":"user", "content":"I said Friday"},
+        {"role":"assistant", "content":"Sorry"}
+    ]);
+    let row = trajectory_row(
+        "reply",
+        1,
+        input.clone(),
+        json!({"role":"assistant","content":"Fixed"}),
+    );
+    assert_eq!(import_rows(&[row])[0]["turns"][0]["request"], input);
+}
+
 // A result may exist only in the next request. Replays and a matching tool span must not repeat it.
 #[test]
-fn classification_keeps_unrecorded_tool_results_once() {
+fn unrecorded_tool_results_are_kept_once() {
     let request = json!({"role":"user","content":"Check booking"});
     let call = json!({"role":"assistant","content":"","tool_calls":[
         {"type":"function","id":"lookup","function":{"name":"check","arguments":"{}"}}
@@ -125,7 +181,7 @@ fn classification_keeps_unrecorded_tool_results_once() {
                 .insert("metadata".into(), json::json!({"tool_call_id":"lookup"}));
             sources.push(tool);
         }
-        let result = classify(sources, true);
+        let result = collect_stream(sources, true);
         let work = &result[0].turns[0].work;
         assert_eq!(work.len(), 2);
         assert!(matches!(work[1].work, Work::ToolResult(_)));
@@ -161,7 +217,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
         preserve_unsupported: true,
     };
     let imported = import_span_with_options(source.clone(), options).unwrap();
-    let expected = PreparedSpan::new(imported.clone()).unwrap();
+    let expected = PreparedSpan::new(imported).unwrap();
     let input = source.input.take().unwrap();
     let items = input
         .as_array()
@@ -178,7 +234,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
         PreparedSpan::from_history(stripped.clone(), &[history[0], &unsupported], || &input)
             .is_none()
     );
-    let actual = PreparedSpan::from_history(stripped.clone(), &history, || &input)
+    let actual = PreparedSpan::from_history(stripped, &history, || &input)
         .unwrap()
         .unwrap();
     assert_eq!(actual.input_keys, expected.input_keys);
@@ -187,7 +243,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             .iter()
             .map(|m| {
                 (
-                    serde_json::to_value(&m.message).unwrap(),
+                    serde_json::to_value(m.message.as_ref()).unwrap(),
                     m.current,
                     m.history_index,
                     m.context,
@@ -197,20 +253,6 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             .collect::<Vec<_>>()
     };
     assert_eq!(describe(&actual), describe(&expected));
-    for tools in [false, true] {
-        let expected = PreparedSpan::for_classification(imported.clone(), tools).unwrap();
-        let actual = PreparedSpan::from_history_for_classification(
-            stripped.clone(),
-            &history,
-            || &input,
-            tools,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(describe(&actual), describe(&expected));
-        assert_eq!(actual.input_keys, expected.input_keys);
-        assert_eq!(actual.include_results, tools);
-    }
 }
 
 #[test]
