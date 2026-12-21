@@ -132,6 +132,7 @@ struct TurnState {
     explicit: Option<String>,
     completed: HashMap<String, Vec<CompletedTurn>>,
     request_found: bool,
+    missing_input: bool,
     request_model: Option<String>,
     candidate_model: Option<String>,
     candidate: Option<(usize, usize)>,
@@ -141,6 +142,31 @@ struct TurnState {
 }
 
 impl TurnState {
+    fn recover_request(
+        &self,
+        scope: &TrajectoryScope,
+        span: &PreparedSpan,
+    ) -> Option<TrajectoryEvent> {
+        let id = self.id.as_ref()?;
+        let answer = self.history.first()?;
+        let end = span.input_keys.iter().position(|key| key == answer)?;
+        let request: Vec<_> = span
+            .input
+            .iter()
+            .filter(|input| !input.context)
+            .take_while(|input| input.history_index.is_some_and(|index| index < end))
+            .filter(|input| !matches!(*input.message, Message::Tool { .. }))
+            .map(|input| input.message.as_ref().clone())
+            .collect();
+        (!request.is_empty()).then(|| TrajectoryEvent::Request {
+            scope: scope.clone(),
+            id: id.clone(),
+            request_id: id.clone(),
+            request,
+            opaque_request: Vec::new(),
+        })
+    }
+
     fn record_results(&mut self, scope: &TrajectoryScope, span: &PreparedSpan) {
         fn call_id(part: &ToolContentPart) -> &String {
             match part {
@@ -1335,6 +1361,9 @@ impl TrajectoryStream {
         let initial_request = observation.initial_request;
         let request_filter = observation.request_filter.as_deref();
         if new_turn {
+            if initial_request && state.missing_input {
+                events.extend(state.recover_request(&scope, span));
+            }
             self.end_turn(&key, &mut state, events)?;
             state.previous_id = state.id.take();
             if key.compaction.is_none()
@@ -1348,6 +1377,9 @@ impl TrajectoryStream {
             }
             state.id = Some(span.id.clone());
             state.request_found = observation.conversation.has_request();
+            state.missing_input = span.input.is_empty()
+                && span.opaque_input.is_empty()
+                && matches!(span.output.first(), Some(Message::Assistant { .. }));
             state.request_model = span.source.model.clone();
             state.candidate_model = None;
             state.candidate = None;
