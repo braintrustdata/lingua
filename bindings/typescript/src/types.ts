@@ -41,6 +41,7 @@ export type { TokenBudget } from "./generated/TokenBudget";
 
 export type { UniversalDecisionRequest } from "./generated/UniversalDecisionRequest";
 export type { UniversalDecisionResponse } from "./generated/UniversalDecisionResponse";
+export type { DecisionPriority } from "./generated/DecisionPriority";
 export type { DecisionParams } from "./generated/DecisionParams";
 export type { DecisionExtras } from "./generated/DecisionExtras";
 export type { TypeSafeDecisionOptions } from "./generated/TypeSafeDecisionOptions";
