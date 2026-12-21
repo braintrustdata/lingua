@@ -25,13 +25,21 @@ pub(super) enum VoiceRole {
     Request,
     Reply,
     Work { kind: StepKind, position: usize },
-    Response { position: usize },
+    Speech,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Speech {
+    pub(super) index: usize,
+    pub(super) position: usize,
+    origin: usize,
+    head: usize,
 }
 
 pub(super) struct VoiceTurn {
     pub(super) request: usize,
     pub(super) span_count: usize,
-    pub(super) response: Option<usize>,
+    pub(super) speech: Vec<Speech>,
     pub(super) start_time: DateTime<Utc>,
     pub(super) end_time: Option<DateTime<Utc>>,
     pub(super) model: Option<String>,
@@ -254,7 +262,7 @@ pub(super) fn plan(
             && owner.tool.is_none()
             && owner.compaction.is_none()
     };
-    let mut kinds: Vec<_> = (0..spans.len())
+    let kinds: Vec<_> = (0..spans.len())
         .map(|index| {
             let span = &spans[index];
             let duplicate =
@@ -455,43 +463,15 @@ pub(super) fn plan(
         groups.entry(head_of(request)).or_default().push(index);
     }
     for (request, mut group) in groups {
-        for &index in &group {
-            if kinds[index] == Some(SpanKind::Transcript)
-                && kinds[origin[&index]] == Some(SpanKind::AgentTurn)
-            {
-                kinds[index] = Some(SpanKind::AgentSpeech);
-            }
-        }
         group.sort_by(by_start);
         let turn = plan.turns.len();
-        let response = group
-            .iter()
-            .rev()
-            .copied()
-            .find(|index| kinds[*index] == Some(SpanKind::AgentSpeech));
-        // Speech from earlier turns merged into the response's turn joins the response.
-        let mut responses = HashSet::new();
-        if let Some(last) = response {
-            for &index in group.iter().rev().skip_while(|index| **index != last) {
-                match kinds[index] {
-                    // A late caller transcript can arrive between two parts of one reply.
-                    Some(SpanKind::AgentTurn | SpanKind::Transcript) => {}
-                    Some(SpanKind::AgentSpeech)
-                        if index == last
-                            || (origin[&index] != origin[&last]
-                                && head_of(origin[&index]) == head_of(origin[&last])) =>
-                    {
-                        responses.insert(index);
-                    }
-                    _ => break,
-                }
-            }
-        }
+        let mut speech = Vec::new();
         // Receiving the caller's text later does not extend the time they spoke.
         let end_time = group
             .iter()
             .filter(|&&index| {
                 kinds[index] != Some(SpanKind::Transcript)
+                    || kinds[origin[&index]] == Some(SpanKind::AgentTurn)
                     || spans[index].source.voice.transcribes.is_none()
             })
             .map(|index| spans[*index].source.end)
@@ -508,17 +488,27 @@ pub(super) fn plan(
         for &index in &group {
             let role = match kinds[index] {
                 _ if index == request => VoiceRole::Request,
-                Some(SpanKind::UserTurn | SpanKind::Transcript) => VoiceRole::Request,
+                Some(SpanKind::UserTurn) => VoiceRole::Request,
                 Some(SpanKind::AgentTurn) => VoiceRole::Reply,
-                _ if responses.contains(&index) => VoiceRole::Response { position },
-                Some(SpanKind::AgentSpeech) => VoiceRole::Work {
-                    kind: StepKind::Chat(Role::Conversation),
-                    position,
-                },
+                Some(SpanKind::Transcript)
+                    if kinds[origin[&index]] != Some(SpanKind::AgentTurn) =>
+                {
+                    VoiceRole::Request
+                }
+                Some(SpanKind::AgentSpeech | SpanKind::Transcript) => {
+                    let origin = origin[&index];
+                    speech.push(Speech {
+                        index,
+                        position,
+                        origin,
+                        head: head_of(origin),
+                    });
+                    VoiceRole::Speech
+                }
                 Some(SpanKind::Work(kind)) => VoiceRole::Work { kind, position },
                 Some(SpanKind::UserSpeech) | None => continue,
             };
-            if matches!(role, VoiceRole::Work { .. } | VoiceRole::Response { .. }) {
+            if matches!(role, VoiceRole::Work { .. } | VoiceRole::Speech) {
                 position += 1;
             }
             span_count += 1;
@@ -534,7 +524,7 @@ pub(super) fn plan(
         plan.turns.push(VoiceTurn {
             request,
             span_count,
-            response,
+            speech,
             start_time,
             end_time,
             model,
@@ -559,6 +549,72 @@ pub(super) fn plan(
         }
     }
     plan
+}
+
+/// Only a single transcript and a single playback in the original turn are unambiguous.
+fn duplicate_transcript(indices: &[usize], spans: &[PreparedSpan]) -> Option<usize> {
+    let &[a, b] = indices else { return None };
+    let transcript = match (
+        spans[a].source.name.as_deref(),
+        spans[b].source.name.as_deref(),
+    ) {
+        (Some("transcript_received"), Some("agent_speech")) => a,
+        (Some("agent_speech"), Some("transcript_received")) => b,
+        _ => return None,
+    };
+    for span in [&spans[a], &spans[b]] {
+        if span.source.error.is_some()
+            || !span.opaque_output.is_empty()
+            || !matches!(span.output.as_slice(), [Message::Assistant { .. }])
+        {
+            return None;
+        }
+    }
+    let left = json::to_value(&spans[a].output).ok()?;
+    let right = json::to_value(&spans[b].output).ok()?;
+    (left == right).then_some(transcript)
+}
+
+impl VoiceTurn {
+    pub(super) fn replies(&self, spans: &[PreparedSpan]) -> Vec<(Speech, bool)> {
+        let mut by_turn = HashMap::new();
+        for speech in &self.speech {
+            by_turn
+                .entry(speech.origin)
+                .or_insert_with(Vec::new)
+                .push(speech.index);
+        }
+        let duplicates: HashSet<_> = by_turn
+            .values()
+            .filter_map(|indices| duplicate_transcript(indices, spans))
+            .collect();
+
+        // Choose the response after dropping duplicates so they cannot split a merged reply.
+        let mut replies = Vec::new();
+        let mut last = None;
+        let mut next_position = None;
+        let mut merging = true;
+        for &speech in self.speech.iter().rev() {
+            let index = speech.index;
+            // Gaps in speech positions are real work steps.
+            if last.is_some() && next_position != Some(speech.position + 1) {
+                merging = false;
+            }
+            next_position = Some(speech.position);
+            if duplicates.contains(&index) {
+                continue;
+            }
+            // Only fragments from turns merged into the final speaker turn join its reply.
+            if let Some((origin, head)) = last {
+                merging &= speech.head == head && speech.origin != origin;
+            } else {
+                last = Some((speech.origin, speech.head));
+            }
+            replies.push((speech, merging));
+        }
+        replies.reverse();
+        replies
+    }
 }
 
 /// Joins a later fragment of the same spoken response onto an earlier one.

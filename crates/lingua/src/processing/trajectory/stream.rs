@@ -80,8 +80,6 @@ struct VoiceTurnState {
     remaining: usize,
     /// Keyed by each user turn's start and index, so fragments stay in spoken order.
     fragments: BTreeMap<(DateTime<Utc>, usize), VoiceFragment>,
-    /// The response so far, with the id of the last span that added to it.
-    response: Option<(String, AgentResponse)>,
 }
 
 /// What one user turn said, merged into a voice turn's request.
@@ -754,7 +752,6 @@ impl TrajectoryStream {
                     started: false,
                     remaining: turn.span_count,
                     fragments: BTreeMap::new(),
-                    response: None,
                 })
                 .collect(),
             voice,
@@ -1607,49 +1604,47 @@ impl TrajectoryStream {
                 })
             }
             voice::VoiceRole::Work { .. } => {}
-            voice::VoiceRole::Response { position } => {
-                let failed = loaded && span.source.error.is_some();
-                if failed {
-                    // As in chat, a failed final candidate is work, which keeps its error.
-                    events.extend(self.work(&scope, &id, index, position, Role::Conversation)?);
+            voice::VoiceRole::Speech => {}
+        }
+        // Retain only speech payloads until the last candidate in this exchange.
+        if role != voice::VoiceRole::Speech {
+            self.spans[index].release_payload();
+        }
+        let finish = match voice_turn.speech.last() {
+            Some(last) => last.index == index,
+            None => self.voice_states[turn_index].remaining == 0,
+        };
+        if finish {
+            let mut answer = None;
+            for (slot, response) in voice_turn.replies(&self.spans) {
+                let at = slot.index;
+                if self.voice_failed.contains(&at) {
+                    continue;
                 }
-                let next = if loaded && !failed {
-                    voice::response(span)
-                } else {
-                    None
-                };
-                let state = &mut self.voice_states[turn_index];
-                state.response = match (state.response.take(), next) {
-                    (Some((_, response)), Some(next)) => {
-                        Some((span.id.clone(), voice::fold(response, next)))
-                    }
-                    (None, Some(next)) => Some((span.id.clone(), next)),
-                    (response, None) => response,
-                };
-                if Some(index) == voice_turn.response {
-                    let (response_id, response) = state.response.take().unzip();
-                    events.push(TrajectoryEvent::Response {
-                        scope: scope.clone(),
-                        id: id.clone(),
-                        response_id,
-                        response: response.map(Box::new),
-                        end_time: voice_turn.end_time,
-                        model: voice_turn.model.clone(),
-                    })
+                let speech = &self.spans[at];
+                if !response || speech.source.error.is_some() {
+                    events.extend(self.work(&scope, &id, at, slot.position, Role::Conversation)?);
+                } else if let Some(next) = voice::response(speech) {
+                    let combined = match answer {
+                        Some((_, previous)) => voice::fold(previous, next),
+                        None => next,
+                    };
+                    answer = Some((speech.id.clone(), combined));
                 }
             }
-        }
-        if self.voice_states[turn_index].remaining == 0 && voice_turn.response.is_none() {
+            let (response_id, response) = answer.unzip();
             events.push(TrajectoryEvent::Response {
                 scope,
                 id,
-                response_id: None,
-                response: None,
+                response_id,
+                response: response.map(Box::new),
                 end_time: voice_turn.end_time,
                 model: voice_turn.model.clone(),
             });
+            for speech in &voice_turn.speech {
+                self.spans[speech.index].release_payload();
+            }
         }
-        self.spans[index].release_payload();
         Ok(())
     }
 

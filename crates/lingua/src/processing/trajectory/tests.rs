@@ -3140,7 +3140,7 @@ fn linked_transcripts_follow_speech_ownership() {
 }
 
 #[test]
-fn late_caller_text_does_not_split_an_agent_reply() {
+fn merged_reply_keeps_distinct_speech_and_skips_duplicates() {
     let mut spans = voice_sources();
     spans.truncate(5);
     spans[4].output = Some(json::json!([{"role":"assistant","content":"Hello"}]));
@@ -3182,6 +3182,43 @@ fn late_caller_text_does_not_split_an_agent_reply() {
         result[0]["turns"][0]["response"]["response"][0]["text"],
         "Hello there"
     );
+
+    // A duplicate in the last original turn must not hide the earlier fragment.
+    spans.push(voice_span(
+        "duplicate",
+        "continued",
+        "transcript_received",
+        7,
+        [
+            Value::Null,
+            Value::Null,
+            json!([{"role":"assistant","content":"there"}]),
+        ],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response"]["response"][0]["text"], "Hello there");
+    assert_eq!(turn["response_id"], "more");
+
+    // Different transcripts stay visible without folding both playbacks into the answer.
+    spans[8].output = Some(json::json!([{"role":"assistant","content":"there."}]));
+    spans[8].other["metrics"] = json::json!({"start": 8, "end": 9});
+    spans.push(voice_span(
+        "first-receipt",
+        "agent",
+        "transcript_received",
+        7,
+        [
+            Value::Null,
+            Value::Null,
+            json!([{"role":"assistant","content":"Hello,"}]),
+        ],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response"]["response"][0]["text"], "Hello, there.");
+    assert_eq!(turn["work"][1]["id"], "speech");
+    assert_eq!(turn["work"][2]["id"], "more");
 }
 
 #[test]
@@ -3358,6 +3395,83 @@ fn voice_payloads_must_match_their_root_headers() {
         load_voice(&voice_sources(), &payloads).unwrap_err(),
         "Trajectory structure changed for span stt"
     );
+}
+
+#[test]
+fn livekit_agent_transcript_does_not_repeat_played_speech() {
+    let spans: Vec<Span> =
+        serde_json::from_str(include_str!("fixtures/livekit-agent-transcript.json")).unwrap();
+    let result = load_voice(&spans, &spans).unwrap();
+    let turns = result[0]["turns"].as_array().unwrap();
+    let replies: Vec<_> = turns
+        .iter()
+        .filter(|turn| turn["response_id"].is_string())
+        .collect();
+    let playback: Vec<_> = spans
+        .iter()
+        .filter(|span| span.other["span_attributes"]["name"] == "agent_speech")
+        .collect();
+    assert_eq!(replies.len(), 6);
+    assert_eq!(playback.len(), replies.len());
+    for (turn, speech) in replies.into_iter().zip(playback) {
+        assert_eq!(turn["response_id"], speech.other["id"]);
+        assert_eq!(
+            turn["response"]["response"][0]["text"],
+            speech.output.as_ref().unwrap()[0]["content"]
+        );
+    }
+    let work: Vec<_> = turns
+        .iter()
+        .flat_map(|turn| turn["work"].as_array().unwrap())
+        .collect();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["name"], "lookup_order");
+}
+
+#[test]
+fn only_one_identical_agent_pair_is_redundant() {
+    let mut spans = voice_sources();
+    spans.truncate(5);
+    let message = json!([{"role":"assistant","content":"Hello"}]);
+    spans[4].output = Some(json::json!(message));
+    spans.push(voice_span(
+        "receipt",
+        "agent",
+        "transcript_received",
+        5,
+        [Value::Null, Value::Null, message.clone()],
+    ));
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response_id"], "speech");
+    assert_eq!(turn["work"].as_array().unwrap().len(), 1);
+
+    let mut repeated = spans.clone();
+    repeated.push(voice_span(
+        "earlier",
+        "agent",
+        "transcript_received",
+        3,
+        [Value::Null, Value::Null, message],
+    ));
+    let result = load_voice(&repeated, &repeated).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["response_id"], "receipt");
+    assert_eq!(turn["work"][1]["id"], "earlier");
+    assert_eq!(turn["work"][2]["id"], "speech");
+
+    let mut failed = spans.clone();
+    failed[4]
+        .other
+        .insert("error".into(), json::json!("Failed"));
+    let result = load_voice(&failed, &failed).unwrap();
+    assert_eq!(result[0]["turns"][0]["work"][1]["error"], "Failed");
+
+    spans[5].output = Some(json::json!([{"role":"assistant","content":"Wait."}]));
+    let result = load_voice(&spans, &spans).unwrap();
+    let turn = &result[0]["turns"][0];
+    assert_eq!(turn["work"][1]["id"], "speech");
+    assert_eq!(turn["response"]["response"][0]["text"], "Wait.");
 }
 
 #[test]
