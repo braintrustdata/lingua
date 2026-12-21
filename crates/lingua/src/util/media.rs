@@ -247,6 +247,7 @@ pub fn parse_file_metadata_from_url(url: &str) -> Option<FileMetadata> {
     // Try to extract content type
     let content_type = parsed
         .query_pairs()
+        .filter(|(_, value)| !value.is_empty())
         .find(|(key, _)| matches!(key.as_ref(), "response-content-type" | "rsct"))
         .map(|(_, value)| value.into_owned());
 
@@ -1121,6 +1122,22 @@ mod tests {
             assert_eq!(
                 infer_mime_type_from_reference(None, Some(&url)).as_deref(),
                 Some(mime_type),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn infer_media_type_skips_empty_content_types() {
+        for (query, expected) in [
+            ("rsct=", "audio/ogg"),
+            ("response-content-type=", "audio/ogg"),
+            ("rsct=&rsct=audio%2Fmpeg", "audio/mpeg"),
+        ] {
+            let url = format!("https://example.com/call.ogg?{query}");
+            assert_eq!(
+                infer_mime_type_from_reference(None, Some(&url)).as_deref(),
+                Some(expected),
                 "{query}"
             );
         }
