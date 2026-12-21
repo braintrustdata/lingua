@@ -1509,6 +1509,7 @@ impl TrajectoryStream {
         }
         let voice::VoiceOwnership {
             turn: turn_index,
+            origin,
             role,
         } = self.voice.owners[&index];
         let voice_turn = &self.voice.turns[turn_index];
@@ -1529,12 +1530,7 @@ impl TrajectoryStream {
             (said, span.opaque_output.clone())
         };
         let empty = request.is_empty() && opaque_request.is_empty();
-        let fragment_turn = if own {
-            index
-        } else {
-            self.parents[index].unwrap_or(index)
-        };
-        let key = (self.spans[fragment_turn].start, fragment_turn);
+        let key = (self.spans[origin].start, origin);
         let fragment = VoiceFragment {
             own,
             request,
