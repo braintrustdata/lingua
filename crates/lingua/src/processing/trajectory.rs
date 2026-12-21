@@ -72,7 +72,7 @@ pub struct PreparedSpan {
 
 #[derive(Debug, Clone)]
 struct RequestMessage {
-    message: Message,
+    message: Arc<Message>,
     history_index: Option<usize>,
     context: bool,
     current: bool,
@@ -82,27 +82,13 @@ struct RequestMessage {
 impl PreparedSpan {
     pub fn new(mut span: ImportedSpan) -> Result<Self> {
         let input = std::mem::take(&mut span.input);
-        Self::prepare(span, input, &[], std::convert::identity, false, false)
+        Self::prepare(span, input, &[])
     }
 
-    pub fn for_classification(mut span: ImportedSpan, include_tools: bool) -> Result<Self> {
-        let input = std::mem::take(&mut span.input);
-        Self::prepare(
-            span,
-            input,
-            &[],
-            std::convert::identity,
-            true,
-            include_tools,
-        )
-    }
-
-    pub fn from_history<V: ImportValue>(
-        span: ImportedSpan,
-        entries: &[&HistoryItem],
-        input: impl FnOnce() -> V,
-    ) -> Option<Result<Self>> {
-        Self::prepare_history(span, entries, input, false, false)
+    pub fn for_classification(span: ImportedSpan, include_tools: bool) -> Result<Self> {
+        let mut prepared = Self::new(span)?;
+        prepared.include_results = include_tools;
+        Ok(prepared)
     }
 
     pub fn from_history_for_classification<V: ImportValue>(
@@ -111,15 +97,18 @@ impl PreparedSpan {
         input: impl FnOnce() -> V,
         include_tools: bool,
     ) -> Option<Result<Self>> {
-        Self::prepare_history(span, entries, input, true, include_tools)
+        Some(
+            Self::from_history(span, entries, input)?.map(|mut prepared| {
+                prepared.include_results = include_tools;
+                prepared
+            }),
+        )
     }
 
-    fn prepare_history<V: ImportValue>(
+    pub fn from_history<V: ImportValue>(
         mut span: ImportedSpan,
         entries: &[&HistoryItem],
         input: impl FnOnce() -> V,
-        classification: bool,
-        include_results: bool,
     ) -> Option<Result<Self>> {
         if !span.input.is_empty()
             || span.header.kind != "llm"
@@ -145,7 +134,7 @@ impl PreparedSpan {
                 if *interruption {
                     span.interruption_messages.push(messages.len());
                 }
-                messages.push(msg);
+                messages.push(Arc::clone(msg));
                 keys.push(*key);
             }
         }
@@ -157,23 +146,13 @@ impl PreparedSpan {
         );
         warnings.append(&mut span.warnings);
         span.warnings = warnings;
-        Some(Self::prepare(
-            span,
-            messages,
-            &keys,
-            Message::clone,
-            classification,
-            include_results,
-        ))
+        Some(Self::prepare(span, messages, &keys))
     }
 
-    fn prepare<M: std::borrow::Borrow<Message>>(
+    fn prepare<M: std::borrow::Borrow<Message> + Into<Arc<Message>>>(
         span: ImportedSpan,
         messages: Vec<M>,
         keys: &[u64],
-        into_owned: impl Fn(M) -> Message,
-        classification: bool,
-        include_results: bool,
     ) -> Result<Self> {
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
@@ -202,11 +181,14 @@ impl PreparedSpan {
             .iter()
             .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
+        let resumes_tool = messages[last_user.unwrap_or(0)..]
+            .iter()
+            .any(|message| matches!(message.borrow(), Message::Tool { .. }));
         let standalone_request = messages.iter().all(|message| {
             matches!(message.borrow(), Message::User { .. }) || is_instruction(message.borrow())
         });
-        let mut input_keys = Vec::new();
-        let mut input = Vec::new();
+        let mut input_keys = Vec::with_capacity(messages.len());
+        let mut input = Vec::with_capacity(messages.len());
         let mut interruption_offsets = Vec::new();
         for (index, item) in messages.into_iter().enumerate() {
             let message = item.borrow();
@@ -227,12 +209,11 @@ impl PreparedSpan {
                     && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
                 || is_instruction(message);
             if request
-                || (classification
-                    && source.kind == "llm"
-                    && (include_results || !matches!(message, Message::Tool { .. })))
+                || (source.kind == "llm"
+                    && (!resumes_tool || matches!(message, Message::Tool { .. })))
             {
                 input.push(RequestMessage {
-                    message: into_owned(item),
+                    message: item.into(),
                     history_index: key_index,
                     context,
                     current: index >= history_end,
@@ -258,7 +239,7 @@ impl PreparedSpan {
             opaque_output: span.opaque_output,
             input_keys,
             standalone_request,
-            include_results,
+            include_results: false,
             interruption_offsets,
             usage: span.usage,
             tool_result: span.tool_result,
@@ -290,7 +271,7 @@ impl PreparedSpan {
             !input.history_only
                 && (initial_request || input.current || input.context)
                 && !matches!(
-                    input.message,
+                    *input.message,
                     Message::Tool { .. } | Message::Assistant { .. }
                 )
         })
@@ -298,7 +279,7 @@ impl PreparedSpan {
 
     fn has_request(&self, initial_request: bool) -> bool {
         self.current_input(initial_request)
-            .any(|input| matches!(input.message, Message::User { .. }) && !input.context)
+            .any(|input| matches!(*input.message, Message::User { .. }) && !input.context)
     }
 
     fn kind(&self) -> &str {

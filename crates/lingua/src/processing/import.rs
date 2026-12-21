@@ -364,7 +364,7 @@ pub struct HistoryItem {
     index: Option<usize>,
     role: bool,
     native_opaque: bool,
-    pub(crate) messages: Vec<(Message, bool, bool, u64)>,
+    pub(crate) messages: Vec<(std::sync::Arc<Message>, bool, bool, u64)>,
     pub(crate) opaque: Vec<OpaqueItem>,
     pub(crate) warnings: Vec<String>,
     pub(crate) errors: Vec<String>,
@@ -422,7 +422,7 @@ impl HistoryItem {
             let context = span::is_context(&msg);
             let interruption = span::is_interruption(&msg);
             let key = crate::processing::message_dedup_hash(&msg);
-            (msg, context, interruption, key)
+            (std::sync::Arc::new(msg), context, interruption, key)
         })
         .collect();
         Self {

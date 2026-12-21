@@ -52,12 +52,20 @@ fn classify(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
         false,
     )
     .unwrap();
+    if tools {
+        stream = stream.with_input_tool_results();
+    }
     let mut collector = TrajectoryCollector::default();
-    for span in spans.into_iter().rev() {
-        let prepared = PreparedSpan::for_classification(span, tools).unwrap();
-        collect(&mut collector, stream.push_prepared(prepared).unwrap());
+    for span in spans.iter().rev() {
+        collect(&mut collector, stream.push(span.clone()).unwrap());
     }
     collect(&mut collector, stream.finish().unwrap());
+    let mut preview = collector.view().unwrap();
+    preview[0].retain_recorded_work();
+    assert_eq!(
+        serde_json::to_value(preview[0].to_trajectory()).unwrap(),
+        serde_json::to_value(&assemble(&spans, &[], false).unwrap()[0]).unwrap()
+    );
     collector.snapshot().unwrap()
 }
 
@@ -91,6 +99,23 @@ fn classification_keeps_initial_history_without_replaying_it() {
         serde_json::to_value(&turns[1].request).unwrap(),
         json!([{"role":"user","content":"Thanks"}])
     );
+}
+
+#[test]
+fn initial_dialogue_can_end_with_an_assistant_message() {
+    let input = json!([
+        {"role":"user", "content":"Book Friday"},
+        {"role":"assistant", "content":"Booked Tuesday"},
+        {"role":"user", "content":"I said Friday"},
+        {"role":"assistant", "content":"Sorry"}
+    ]);
+    let row = trajectory_row(
+        "reply",
+        1,
+        input.clone(),
+        json!({"role":"assistant","content":"Fixed"}),
+    );
+    assert_eq!(import_rows(&[row])[0]["turns"][0]["request"], input);
 }
 
 // A result may exist only in the next request. Replays and a matching tool span must not repeat it.
@@ -185,7 +210,7 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
             .iter()
             .map(|m| {
                 (
-                    serde_json::to_value(&m.message).unwrap(),
+                    serde_json::to_value(m.message.as_ref()).unwrap(),
                     m.current,
                     m.history_index,
                     m.context,
