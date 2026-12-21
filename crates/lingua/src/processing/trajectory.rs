@@ -181,9 +181,6 @@ impl PreparedSpan {
             .iter()
             .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let resumes_tool = messages[last_user.unwrap_or(0)..]
-            .iter()
-            .any(|message| matches!(message.borrow(), Message::Tool { .. }));
         let standalone_request = messages.iter().all(|message| {
             matches!(message.borrow(), Message::User { .. }) || is_instruction(message.borrow())
         });
@@ -208,10 +205,7 @@ impl PreparedSpan {
                 || (index >= current_start
                     && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
                 || is_instruction(message);
-            if request
-                || (source.kind == "llm"
-                    && (!resumes_tool || matches!(message, Message::Tool { .. })))
-            {
+            if request || source.kind == "llm" {
                 input.push(RequestMessage {
                     message: item.into(),
                     history_index: key_index,
