@@ -224,6 +224,52 @@ struct OpenAIChatMessagesView {
     messages: Option<Vec<ChatCompletionRequestMessageExt>>,
 }
 
+/// The full Chat Completions parser rejects unknown audio formats before
+/// we can select an adapter. Inspect only user audio parts on that error path.
+pub(crate) fn unsupported_input_audio_format(payload: &Value) -> Option<String> {
+    use super::generated::{ChatCompletionRequestMessageRole, InputAudioFormat, PurpleType};
+    use serde::de::value::{Error, StrDeserializer};
+
+    #[derive(Deserialize)]
+    struct RequestView {
+        messages: Vec<MessageView>,
+    }
+
+    #[serde_as]
+    #[derive(Deserialize)]
+    struct MessageView {
+        role: ChatCompletionRequestMessageRole,
+        #[serde(default)]
+        #[serde_as(as = "DefaultOnError")]
+        content: Vec<PartView>,
+    }
+
+    #[derive(Deserialize)]
+    struct PartView {
+        #[serde(rename = "type")]
+        kind: PurpleType,
+        input_audio: Option<AudioView>,
+    }
+
+    #[derive(Deserialize)]
+    struct AudioView {
+        format: String,
+    }
+
+    let request = RequestView::deserialize(payload).ok()?;
+    request
+        .messages
+        .into_iter()
+        .filter(|message| message.role == ChatCompletionRequestMessageRole::User)
+        .flat_map(|message| message.content)
+        .filter(|part| part.kind == PurpleType::InputAudio)
+        .filter_map(|part| part.input_audio)
+        .map(|audio| audio.format)
+        .find(|format| {
+            InputAudioFormat::deserialize(StrDeserializer::<Error>::new(format)).is_err()
+        })
+}
+
 impl ProviderAdapter for OpenAIAdapter {
     fn format(&self) -> ProviderFormat {
         ProviderFormat::ChatCompletions
