@@ -3095,6 +3095,11 @@ fn linked_transcripts_follow_speech_ownership() {
     };
     check(&spans);
 
+    let mut headers = spans.clone();
+    headers[3].other["metadata"]["links"] = spans[3].other["metadata"]["links"][0].clone();
+    let result = load_voice(&headers, &spans).unwrap();
+    assert_eq!(result[0]["turns"][0]["request"][0]["content"], "Hello");
+
     let mut ambiguous = spans.clone();
     let mut other = spans[3].other["metadata"]["links"][0].clone();
     other["context"]["spanId"] = json::json!("different");
