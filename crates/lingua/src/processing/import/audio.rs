@@ -127,7 +127,8 @@ pub(super) fn parse(
     };
     let transcribes = metadata.links.and_then(|links| {
         let mut targets = links
-            .as_array()?
+            .as_array()
+            .map_or(std::slice::from_ref(&links), Vec::as_slice)
             .iter()
             .filter_map(|value| SpanLink::deserialize(value).ok())
             .filter(|link| link.attributes.relationship == "transcribes");
