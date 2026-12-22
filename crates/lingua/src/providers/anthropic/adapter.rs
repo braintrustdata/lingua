@@ -637,12 +637,10 @@ impl ProviderAdapter for AnthropicAdapter {
                 })
                 .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
             )
+        } else if reasoning_is_disabled && !capabilities::supports_disabling_thinking(model) {
+            None
         } else if use_effort {
-            // These models think by default when `thinking` is omitted, so an explicit
-            // opt-out (effort=none / enabled=false) emits `thinking: {type: "disabled"}`.
-            // Fable 5 / Mythos 5 reject `disabled` (thinking is always on), so for those
-            // models omit `thinking` instead and preserve the always-on adaptive default.
-            if reasoning_is_disabled && capabilities::supports_disabling_thinking(model) {
+            if reasoning_is_disabled {
                 Some(
                     serde_json::to_value(&Thinking {
                         budget_tokens: None,
