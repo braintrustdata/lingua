@@ -1,0 +1,182 @@
+[
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "role": "assistant",
+          "content": "",
+          "refusal": null
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "RIPIS"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "17"
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "ttOLg"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": " ×"
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "CkBOu"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": " "
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "Pe1jja"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "23"
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "u7CW2"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": " ="
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "X5Tj0"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": " "
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "awRRa4"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "391"
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "vKo8"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "."
+        },
+        "finish_reason": null
+      }
+    ],
+    "obfuscation": "by0X2z"
+  },
+  {
+    "id": "chatcmpl-Ey1QtSZOS1sgB99Zcft7z77qLeCtw",
+    "object": "chat.completion.chunk",
+    "created": 1797973895,
+    "model": "gpt-5.2-2025-12-11",
+    "service_tier": "default",
+    "system_fingerprint": null,
+    "choices": [
+      {
+        "index": 0,
+        "delta": {},
+        "finish_reason": "stop"
+      }
+    ],
+    "obfuscation": "4"
+  }
+]

@@ -1456,6 +1456,14 @@
       ]
     },
     {
+      "testCase": "anthropicAlwaysOnOpusOmitsOptOutParam",
+      "source": "ChatCompletions",
+      "target": "*",
+      "fields": [
+        { "pattern": "params.reasoning", "reason": "This opt-out is omitted on targets that do not preserve an explicit disabled reasoning config; always-on Opus uses its adaptive default" }
+      ]
+    },
+    {
       "testCase": "reasoningEffortNoneParam",
       "source": "ChatCompletions",
       "target": "*",

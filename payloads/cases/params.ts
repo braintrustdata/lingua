@@ -132,6 +132,22 @@ const haiku55AdaptiveThinkingRequest = {
 // OpenAI Responses API and Chat Completions API parameter test cases
 // Each test case exercises specific parameters with bidirectional mappings where possible
 // Note: temperature, top_p, and logprobs are not supported with reasoning models (gpt-5-nano)
+export const anthropicMythosAdaptiveEffortRequest = {
+  responses: {
+    model: OPENAI_REASONING_NONE_MODEL,
+    input: [{ role: "user", content: "What is 17 times 23?" }],
+    max_output_tokens: 4096,
+    reasoning: { effort: "xhigh" },
+  },
+  anthropic: {
+    model: "claude-mythos-5-2",
+    max_tokens: 4096,
+    messages: [{ role: "user", content: "What is 17 times 23?" }],
+    thinking: { type: "adaptive" },
+    output_config: { effort: "xhigh" },
+  },
+} satisfies Pick<TestCase, "responses" | "anthropic">;
+
 export const paramsCases: TestCaseCollection = {
   haiku55AdaptiveThinkingParam: {
     "chat-completions": {
@@ -718,6 +734,24 @@ export const paramsCases: TestCaseCollection = {
     },
     google: null,
     bedrock: null,
+  },
+
+  anthropicAlwaysOnOpusOmitsOptOutParam: {
+    "chat-completions": {
+      model: OPENAI_REASONING_NONE_MODEL,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+      max_completion_tokens: 4096,
+      reasoning_effort: "none",
+    },
+    responses: null,
+    anthropic: {
+      model: "claude-opus-5-6",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "What is 17 times 23?" }],
+    },
+    google: null,
+    bedrock: null,
+    transformTargets: ["anthropic"],
   },
 
   anthropicOpus5AdaptiveThinkingMaxEffortParam: {

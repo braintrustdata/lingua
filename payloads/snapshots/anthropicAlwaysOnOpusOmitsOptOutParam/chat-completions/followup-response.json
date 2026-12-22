@@ -1,0 +1,35 @@
+{
+  "id": "chatcmpl-Ey1QukALQd2gBrRBUf76M3dTxLzGj",
+  "object": "chat.completion",
+  "created": 1797973896,
+  "model": "gpt-5.2-2025-12-11",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "It depends on what you’re trying to do.\n\n- If you were just checking the multiplication: you’re done (17 × 23 = 391).\n- If this is part of a larger problem (homework, budgeting, coding, etc.): tell me the full question or what you’re working on, and what you’ve done so far, and I’ll suggest the next step.",
+        "refusal": null,
+        "annotations": []
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 39,
+    "completion_tokens": 81,
+    "total_tokens": 120,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "audio_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "audio_tokens": 0,
+      "accepted_prediction_tokens": 0,
+      "rejected_prediction_tokens": 0
+    }
+  },
+  "service_tier": "default",
+  "system_fingerprint": null
+}

@@ -1,0 +1,292 @@
+[
+  {
+    "type": "message_start",
+    "message": {
+      "model": "claude-opus-5-6",
+      "id": "msg_011CiHT3ZRKh7UKnYBq6Q6ap",
+      "type": "message",
+      "role": "assistant",
+      "content": [],
+      "container": null,
+      "stop_reason": null,
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+        "input_tokens": 38,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 9,
+        "service_tier": "standard",
+        "inference_geo": "global",
+        "speed": "standard"
+      },
+      "diagnostics": null
+    }
+  },
+  {
+    "type": "content_block_start",
+    "index": 0,
+    "content_block": {
+      "type": "thinking",
+      "thinking": "",
+      "signature": ""
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+      "type": "thinking_delta",
+      "thinking": ""
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+      "type": "signature_delta",
+      "signature": "CAQS0AUKEAgkGAI4AUIIdGhpbmtpbmcSDCy1l0XUdf4aLthmAxoMIw+6sjXYjiqNyOdQIjDLc6YY6KQKFq7r+ggqBJXAxs/TPwA5VM56Z7bdHxpTH1MpiVe4ylZhSo0sr4+tYEQq7QRrGeyJQKkXYe2rL+TcGZGmYlNQyjShDgvxsFYEMHO81W5HtDby4uzcfiU1cyp92Ei4pNZiLhbaMT0JbB/X6APy6dvmtU4G256AN+1Rp+NBQt+sl9j7U4ovUNVY4QW8MCttLRdDjLZd4zvYBlbZHXwmTNL1SNcn9FxvNsteSJaRksxS9QsadYMlkqX/zz4nuDr5NWzPQz4dDdY4/CPVNqqd82cYbRxWVuX9hd49rKBO+p/8EKEmACDYSKZj3ZbQNxK8lnw7fB7DNTN8ti3EKu9Pzskt00RoHNjfury+/qXRdZAOumQ1CE03JHv7a4ZZ0qq2SQtSiBsK1a68zOERBBqJNp3Uxol0fgiu0mpVNlJzTyReyF592dPqLjvQzW0pVgy9Gwu5oKRxYMw6uPargelnvanlYDBp7ylceaB6HBjev15HNIRK8u8N66AnTckZh0P8B+b+BLWCMG+tc84M1TrUCZirqPJyj8b9kj42XdOimha4nPu2PyiXhl2xOtOkycwFOjInGdS2xXvtn+zoptq9BbNcFsMShelpJxzIc5NUmuXcZ6vnPZl00NUzAoJ8scvwvMiNGcDlqqHIGipA+cN36UBgrj757N3yZ8hgo3MBSkAXNJXwGHfpFWf1b0c+gSXx5VkG63LFRqRia+3wlUqdcU6rBSdPxBAlsc98dgK9Np16pDPqrkHaMolB15E4igjBKTsDtYob6UcitTK9EeR88pBanW4uXpTy5FIG4GcC8e8vivVV/q7IghiTiUAInf9KLr3P5Zv8PFEMEOelNVaazK6WYBqO+AFguz2ahK9SvlmSeC4puIxXcsirbw0YAQ=="
+    }
+  },
+  {
+    "type": "content_block_stop",
+    "index": 0
+  },
+  {
+    "type": "content_block_start",
+    "index": 1,
+    "content_block": {
+      "type": "text",
+      "text": ""
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "That depends on"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " what you're working on."
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " If 17 × 23 "
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "was part of a"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " lar"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "ger problem, share"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " the rest and I can"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " help with the next step."
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "\n\nIf you're practicing m"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "ental math, here's"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " a handy tr"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "ick for that"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " one: 17 and 23"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " are both"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " 3 away from 20,"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " so 17 × 23 "
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "= 20² − 3²"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " = 400 − 9 "
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "= 391. Try the same"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " approach on 18 × "
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "22 or 27"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " × 33.\n\nIf you"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " meant something else,"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": " what are you trying to get done"
+    }
+  },
+  {
+    "type": "content_block_delta",
+    "index": 1,
+    "delta": {
+      "type": "text_delta",
+      "text": "?"
+    }
+  },
+  {
+    "type": "content_block_stop",
+    "index": 1
+  },
+  {
+    "type": "message_delta",
+    "delta": {
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "stop_details": null,
+      "container": null
+    },
+    "usage": {
+      "input_tokens": 38,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 170,
+      "output_tokens_details": {
+        "thinking_tokens": 22
+      }
+    }
+  },
+  {
+    "type": "message_stop"
+  }
+]
