@@ -1926,17 +1926,28 @@ fn create_essential_google_schemas(spec: &serde_json::Value) -> Result<serde_jso
 
     // Discovery schema ids can include internal protobuf package prefixes. Keep those
     // prefixes out of Lingua's public Rust and TypeScript APIs while preserving references.
+    // The document can publish the same schema under both its prefixed and unprefixed id; when
+    // the two definitions are identical they describe one type and collapse onto one public
+    // name. Only genuinely conflicting definitions remain an error.
     let mut public_names = std::collections::HashMap::new();
-    let mut source_names_by_public_name = std::collections::HashMap::new();
+    let mut source_names_by_public_name: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for source_name in essential_schemas.keys() {
         let public_name = google_public_schema_name(source_name)?;
-        if let Some(existing_source_name) =
-            source_names_by_public_name.insert(public_name.clone(), source_name.clone())
-        {
-            return Err(format!(
-                "Google schema name normalization collision: '{existing_source_name}' and \
-                 '{source_name}' both map to public name '{public_name}'"
-            ));
+        if let Some(existing_source_name) = source_names_by_public_name.get(&public_name) {
+            if essential_schemas[existing_source_name] != essential_schemas[source_name] {
+                return Err(format!(
+                    "Google schema name normalization collision: '{existing_source_name}' and \
+                     '{source_name}' both map to public name '{public_name}'"
+                ));
+            }
+            // Identical definitions: keep the id that already carries the public name so the
+            // chosen definition does not depend on which ids the root closure happens to reach.
+            if *source_name == public_name {
+                source_names_by_public_name.insert(public_name.clone(), source_name.clone());
+            }
+        } else {
+            source_names_by_public_name.insert(public_name.clone(), source_name.clone());
         }
         public_names.insert(source_name.clone(), public_name);
     }
@@ -1944,11 +1955,14 @@ fn create_essential_google_schemas(spec: &serde_json::Value) -> Result<serde_jso
     // Convert all Discovery-format schemas to JSON Schema format.
     let mut fixed_schemas = serde_json::Map::new();
     for (source_name, mut schema) in essential_schemas {
-        rewrite_google_schema_refs(&mut schema, &public_names);
         let public_name = public_names
             .get(&source_name)
             .expect("all essential Google schemas should have a public name")
             .clone();
+        if source_names_by_public_name[&public_name] != source_name {
+            continue;
+        }
+        rewrite_google_schema_refs(&mut schema, &public_names);
         fixed_schemas.insert(
             public_name,
             convert_discovery_schema_to_json_schema(&schema),
@@ -2674,17 +2688,118 @@ mod google_post_process_tests {
     }
 
     #[test]
-    fn rejects_google_public_schema_name_collisions() {
+    fn resolves_identical_google_schema_prefix_duplicates() {
+        // The Discovery document publishes the same schema under both its prefixed and
+        // unprefixed id. Identical definitions describe one type and must collapse onto one
+        // deterministic public name instead of failing generation.
         let spec = discovery_spec_with_media_resolution_refs(&[
             "MediaResolution",
             "V1mainMediaResolution",
         ]);
+
+        let generated = create_essential_google_schemas(&spec).unwrap();
+        let definitions = generated["definitions"].as_object().unwrap();
+
+        assert!(definitions.contains_key("MediaResolution"));
+        assert!(!definitions.contains_key("V1mainMediaResolution"));
+        let request_properties = generated["definitions"]["GenerateContentRequest"]["properties"]
+            .as_object()
+            .unwrap();
+        for property in request_properties.values() {
+            assert_eq!(property["$ref"], "#/definitions/MediaResolution");
+        }
+    }
+
+    #[test]
+    fn resolves_google_schema_prefix_duplicates_independently_of_reference_order() {
+        let forward = discovery_spec_with_media_resolution_refs(&[
+            "MediaResolution",
+            "V1mainMediaResolution",
+        ]);
+        let reversed = discovery_spec_with_media_resolution_refs(&[
+            "V1mainMediaResolution",
+            "MediaResolution",
+        ]);
+
+        let forward_definitions = create_essential_google_schemas(&forward).unwrap()["definitions"]
+            .as_object()
+            .unwrap()
+            .clone();
+        let reversed_definitions =
+            create_essential_google_schemas(&reversed).unwrap()["definitions"]
+                .as_object()
+                .unwrap()
+                .clone();
+
+        assert_eq!(
+            forward_definitions.keys().collect::<Vec<_>>(),
+            reversed_definitions.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            forward_definitions["MediaResolution"],
+            reversed_definitions["MediaResolution"]
+        );
+    }
+
+    #[test]
+    fn rejects_google_public_schema_name_collisions() {
+        // Definitions that genuinely conflict must still fail rather than silently picking one.
+        let mut spec = discovery_spec_with_media_resolution_refs(&[
+            "MediaResolution",
+            "V1mainMediaResolution",
+        ]);
+        spec["schemas"]["V1mainMediaResolution"] = serde_json::json!({
+            "type": "object",
+            "properties": { "level": { "type": "integer" } }
+        });
 
         let error = create_essential_google_schemas(&spec).unwrap_err();
 
         assert!(error.contains("Google schema name normalization collision"));
         assert!(error.contains("MediaResolution"));
         assert!(error.contains("V1mainMediaResolution"));
+    }
+
+    #[test]
+    fn google_inline_property_enums_derive_from_normalized_parent_names() {
+        // Inline property enums (ImageConfig.background, SpeechConfig.textNormalization,
+        // DocumentMetadata.contentLayers, ...) are named after their enclosing public schema
+        // and property. Normalization must therefore hand quicktype the normalized parent name
+        // with the inline enum preserved verbatim, so an internal id prefix can never leak into
+        // a generated enum name.
+        let spec = serde_json::json!({
+            "schemas": {
+                "GenerateContentRequest": {
+                    "type": "object",
+                    "properties": { "imageConfig": { "$ref": "V1mainImageConfig" } }
+                },
+                "GenerateContentResponse": { "type": "object" },
+                "V1mainImageConfig": {
+                    "type": "object",
+                    "properties": {
+                        "background": {
+                            "type": "string",
+                            "enum": ["BACKGROUND_UNSPECIFIED", "TRANSPARENT"],
+                            "enumDescriptions": ["unset", "transparent"]
+                        }
+                    }
+                }
+            }
+        });
+
+        let generated = create_essential_google_schemas(&spec).unwrap();
+        let definitions = generated["definitions"].as_object().unwrap();
+
+        assert!(definitions.contains_key("ImageConfig"));
+        assert!(!definitions.contains_key("V1mainImageConfig"));
+        assert_eq!(
+            definitions["GenerateContentRequest"]["properties"]["imageConfig"]["$ref"],
+            "#/definitions/ImageConfig"
+        );
+        assert_eq!(
+            definitions["ImageConfig"]["properties"]["background"]["enum"],
+            serde_json::json!(["BACKGROUND_UNSPECIFIED", "TRANSPARENT"])
+        );
     }
 
     #[test]

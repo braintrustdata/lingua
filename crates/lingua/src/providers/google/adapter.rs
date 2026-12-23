@@ -88,6 +88,9 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
     if params.labels.is_some() {
         return Err(unsupported_google_field("labels", TARGET));
     }
+    if params.cache_control.is_some() {
+        return Err(unsupported_google_field("cacheControl", TARGET));
+    }
     if let Some(config) = &params.generation_config {
         if config.audio_transcription_config.is_some() {
             return Err(unsupported_google_field(
@@ -96,6 +99,12 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
             ));
         }
         if let Some(speech) = &config.speech_config {
+            if speech.text_normalization.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig textNormalization",
+                    TARGET,
+                ));
+            }
             let speaker_voices = speech
                 .multi_speaker_voice_config
                 .iter()
@@ -1302,6 +1311,7 @@ fn add_dummy_thought_signatures_for_transferred_function_call_history(messages: 
 mod tests {
     use super::*;
     use crate::providers::google::GenerateContentRequest;
+    use crate::providers::google::generated::MediaProcessing;
     use crate::serde_json::json;
     use crate::universal::ReasoningEffort;
     use crate::universal::request::ToolChoiceMode;
@@ -2672,6 +2682,31 @@ mod tests {
         }
     }
 
+    /// Asserts that a cross-provider transform of a native Google payload fails through the
+    /// public entry point instead of converting with the provider-only semantic erased.
+    fn assert_google_cross_provider_request_rejected(request: Value, field: &str) {
+        use crate::processing::transform::transform_request;
+        use bytes::Bytes;
+
+        let bytes = Bytes::from(serde_json::to_vec(&request).unwrap());
+        let error = transform_request(bytes, ProviderFormat::Anthropic, None)
+            .expect_err("cross-provider transform must reject provider-only Google state");
+        assert_unsupported_mapping(error, field);
+    }
+
+    fn assert_google_cross_provider_response_rejected(response: Value, field: &str) {
+        use crate::processing::transform::{transform_response, transform_stream_chunk};
+        use bytes::Bytes;
+
+        let bytes = Bytes::from(serde_json::to_vec(&response).unwrap());
+        let error = transform_response(bytes.clone(), ProviderFormat::Anthropic)
+            .expect_err("cross-provider transform must reject provider-only Google state");
+        assert_unsupported_mapping(error, field);
+        let error = transform_stream_chunk(bytes, ProviderFormat::Anthropic)
+            .expect_err("cross-provider transform must reject provider-only Google state");
+        assert_unsupported_mapping(error, field);
+    }
+
     #[test]
     fn test_google_continuation_token_native_passthrough() {
         assert_google_provider_only_passthrough(
@@ -2732,18 +2767,49 @@ mod tests {
             Some(json!({
                 "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {
                     "role": "model",
-                    "parts": [{"audioTranscription": {"text": "Hello"}}]
+                    "parts": [{"audioTranscription": {"text": "Hello", "languageCode": "es"}}]
                 }]
             })),
-            Some(json!({
-                "candidates": [{
-                    "index": 0,
-                    "content": {
-                        "role": "model",
-                        "parts": [{"audioTranscription": {"text": "Hello"}}]
-                    }
-                }]
-            })),
+            Some(google_audio_transcription_response()),
+            "audioTranscription",
+        );
+    }
+
+    fn google_audio_transcription_response() -> Value {
+        json!({
+            "candidates": [{
+                "index": 0,
+                "content": {
+                    "role": "model",
+                    "parts": [{"audioTranscription": {"text": "Hello", "languageCode": "es"}}]
+                }
+            }]
+        })
+    }
+
+    #[test]
+    fn test_google_audio_transcription_language_code_is_typed() {
+        let response: GenerateContentResponse =
+            serde_json::from_value(google_audio_transcription_response())
+                .expect("languageCode must be accepted by the generated Google response type");
+        let part = &response.candidates.unwrap()[0]
+            .content
+            .clone()
+            .unwrap()
+            .parts
+            .unwrap()[0];
+        assert_eq!(
+            part.audio_transcription
+                .as_ref()
+                .and_then(|transcription| transcription.language_code.clone()),
+            Some("es".to_string())
+        );
+    }
+
+    #[test]
+    fn test_google_audio_transcription_language_code_cross_provider_rejected() {
+        assert_google_cross_provider_response_rejected(
+            google_audio_transcription_response(),
             "audioTranscription",
         );
     }
@@ -2772,6 +2838,51 @@ mod tests {
                     }
                 }]
             })),
+            "mediaProcessing",
+        );
+        assert_google_provider_only_passthrough(
+            Some(google_media_processing_request("AUTO")),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "video/mp4", "data": "AAAA"},
+                            "mediaProcessing": "AUTO"
+                        }]
+                    }
+                }]
+            })),
+            "mediaProcessing",
+        );
+    }
+
+    fn google_media_processing_request(mode: &str) -> Value {
+        json!({
+            "contents": [{
+                "role": "user",
+                "parts": [{
+                    "fileData": {"fileUri": "gs://b/v.mp4", "mimeType": "video/mp4"},
+                    "mediaProcessing": mode
+                }]
+            }]
+        })
+    }
+
+    #[test]
+    fn test_google_media_processing_auto_deserializes_to_typed_variant() {
+        let request: GenerateContentRequest =
+            serde_json::from_value(google_media_processing_request("AUTO"))
+                .expect("AUTO must be accepted by the generated Google request type");
+        let part = &request.contents.unwrap()[0].parts.clone().unwrap()[0];
+        assert_eq!(part.media_processing, Some(MediaProcessing::Auto));
+    }
+
+    #[test]
+    fn test_google_media_processing_auto_cross_provider_rejected() {
+        assert_google_cross_provider_request_rejected(
+            google_media_processing_request("AUTO"),
             "mediaProcessing",
         );
     }
@@ -2805,6 +2916,52 @@ mod tests {
                 }]
             })),
             "speechMetadata",
+        );
+        assert_google_provider_only_passthrough(
+            Some(google_text_normalization_request()),
+            None,
+            "textNormalization",
+        );
+    }
+
+    fn google_text_normalization_request() -> Value {
+        json!({
+            "contents": [{"role": "user", "parts": [{"text": "Read aloud"}]}],
+            "generationConfig": {
+                "speechConfig": {"textNormalization": "DISABLED"}
+            }
+        })
+    }
+
+    #[test]
+    fn test_google_speech_text_normalization_cross_provider_rejected() {
+        assert_google_cross_provider_request_rejected(
+            google_text_normalization_request(),
+            "textNormalization",
+        );
+    }
+
+    fn google_cache_control_request() -> Value {
+        json!({
+            "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+            "cacheControl": {"mode": "OFF"}
+        })
+    }
+
+    #[test]
+    fn test_google_cache_control_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(google_cache_control_request()),
+            None,
+            "cacheControl",
+        );
+    }
+
+    #[test]
+    fn test_google_cache_control_cross_provider_rejected() {
+        assert_google_cross_provider_request_rejected(
+            google_cache_control_request(),
+            "cacheControl",
         );
     }
 
