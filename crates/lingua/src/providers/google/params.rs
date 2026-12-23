@@ -6,7 +6,7 @@ eliminating the need for explicit KNOWN_KEYS arrays.
 */
 
 use crate::providers::google::generated::{
-    Content, GenerationConfig, ServiceTier, Tool, ToolConfig,
+    Content, GenerationConfig, RequestCacheControl, ServiceTier, Tool, ToolConfig,
 };
 use crate::serde_json::Value;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,9 @@ pub struct GoogleParams {
 
     // === Caching ===
     pub cached_content: Option<String>,
+    /// Request-level prefix caching mode. Google-hosted cache state with no
+    /// provider-neutral meaning; typed here so it crosses a typed boundary.
+    pub cache_control: Option<RequestCacheControl>,
 
     // === Service tier ===
     pub service_tier: Option<ServiceTier>,
