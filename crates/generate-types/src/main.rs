@@ -670,6 +670,7 @@ fn generate_anthropic_types_with_quicktype(
 
     // Post-process the quicktype output
     let mut processed_output = post_process_quicktype_output_for_anthropic(&quicktype_output);
+    verify_anthropic_post_processing(&processed_output)?;
 
     // Quicktype generates a flat `pub struct Tool` with all fields optional, but the
     // OpenAPI spec defines Tool as a discriminated union (oneOf with a "type" tag).
@@ -1032,7 +1033,9 @@ fn ensure_serde_json_imports(content: &str) -> String {
 }
 
 fn post_process_quicktype_output_for_anthropic(quicktype_output: &str) -> String {
-    let mut processed = quicktype_output.to_string();
+    // Pin quicktype's structurally-derived names back to their schema names before
+    // anything below looks a type up by name.
+    let mut processed = stabilize_anthropic_type_names(quicktype_output);
 
     // Add ts-rs import
     let lines: Vec<&str> = processed.lines().collect();
@@ -1641,6 +1644,208 @@ fn find_struct_field_type(source: &str, struct_name: &str, field_name: &str) -> 
 fn rust_field_type<'a>(line: &'a str, field_name: &str) -> Option<&'a str> {
     line.strip_prefix(&format!("pub {field_name}: "))
         .and_then(|field_type| field_type.strip_suffix(','))
+}
+
+/// Quicktype derives type names structurally: when several schemas resolve to the
+/// same shape it unifies them and synthesizes a name from their common prefix or
+/// suffix. That makes the names unstable across provider spec revisions even when
+/// the wire format is unchanged — e.g. once `ResponseTextBlock` became shape-
+/// compatible with `RequestTextBlock` the pair collapsed to the common suffix
+/// `TBlock`, and `BrowserTypeConfig`/`ComputerTypeConfig` collapsed to `ErTypeConfig`.
+///
+/// These names are Lingua's API surface: the hand-written adapters, converters and
+/// the TypeScript bindings all refer to them. Pin the ones we depend on back to the
+/// schema name they are generated from. Every entry is wire-identical to its target
+/// — only the Rust identifier differs.
+const ANTHROPIC_TYPE_NAME_PINS: &[(&str, &str)] = &[
+    // `RequestTextBlock` unified with `ResponseTextBlock` (common suffix `tBlock`).
+    ("TBlock", "RequestTextBlock"),
+    // The spec renamed `InputMessage` -> `InputMessageUnion`, so quicktype derived
+    // the nested content/role enum names from the new parent.
+    ("InputMessageContent", "MessageContent"),
+    ("InputMessageRole", "MessageRole"),
+    // `InputContentBlock` lost its name to the shorter inferred `Block`, which in turn
+    // displaced the previous `Block` onto `ContentElement`. Renaming both in one pass
+    // keeps `Block` meaning what it has always meant.
+    ("Block", "InputContentBlock"),
+    ("BlockType", "InputContentBlockType"),
+    ("BlockContent", "InputContentBlockContent"),
+    ("ContentElement", "Block"),
+    // `Container` lost to quicktype's `Class` collision suffix.
+    ("ContainerClass", "Container"),
+    // The spec wraps `RefusalStopDetails` in a single-member `oneOf` named
+    // `StopDetails`; quicktype collapses the wrapper and keeps the wrapper's name.
+    ("StopDetails", "RefusalStopDetails"),
+    ("StopDetailsType", "RefusalStopDetailsType"),
+    // `Base64ImageSourceContent` unified with other `*Content` shapes.
+    ("Content", "Base64ImageSourceContent"),
+];
+
+/// Struct-scoped field renames that follow from [`ANTHROPIC_TYPE_NAME_PINS`].
+/// Quicktype derives the `type` field's Rust name from the struct name, so pinning
+/// the struct name has to pin the field too. Keyed by the *quicktype* struct name
+/// because these run before the type rename.
+const ANTHROPIC_FIELD_NAME_PINS: &[(&str, &str, &str)] = &[
+    ("Block", "block_type", "input_content_block_type"),
+    ("TBlock", "t_block_type", "request_text_block_type"),
+];
+
+/// Variant renames that follow from [`ANTHROPIC_TYPE_NAME_PINS`]. Quicktype names an
+/// untagged variant after its payload type, so pinning the payload has to pin the
+/// variant. Keyed by the *pinned* enum name because these run after the type rename.
+/// All three enums are `#[serde(untagged)]`, so variant identifiers never reach the wire.
+const ANTHROPIC_VARIANT_NAME_PINS: &[(&str, &str, &str)] = &[
+    ("MessageContent", "BlockArray", "InputContentBlockArray"),
+    (
+        "InputContentBlockContent",
+        "ContentElementArray",
+        "BlockArray",
+    ),
+    ("System", "TBlockArray", "RequestTextBlockArray"),
+];
+
+/// Fail generation when a pinned type name is missing from the post-processed output.
+///
+/// The pins in [`ANTHROPIC_TYPE_NAME_PINS`] only fire when quicktype emits the exact
+/// structurally-derived name they key off. If a future spec revision shifts that name
+/// again the rename silently becomes a no-op, and the mismatch would otherwise only
+/// surface as a wall of unrelated errors when `lingua` is compiled against the
+/// regenerated file. Check the names we promised to keep are actually declared.
+fn verify_anthropic_post_processing(processed: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let missing: Vec<&str> = ANTHROPIC_TYPE_NAME_PINS
+        .iter()
+        .map(|(_, pinned)| *pinned)
+        .filter(|pinned| !declares_type(processed, pinned))
+        .collect();
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    Err(format!(
+        "Anthropic type name pins did not apply: {} is not declared in the generated output. \
+         Quicktype likely derived a different name for it; update ANTHROPIC_TYPE_NAME_PINS.",
+        missing.join(", ")
+    )
+    .into())
+}
+
+fn declares_type(source: &str, type_name: &str) -> bool {
+    source.lines().any(|line| {
+        let trimmed = line.trim();
+        [
+            format!("pub struct {type_name} "),
+            format!("pub enum {type_name} "),
+            format!("pub type {type_name} "),
+        ]
+        .iter()
+        .any(|declaration| trimmed.starts_with(declaration.as_str()))
+    })
+}
+
+fn stabilize_anthropic_type_names(source: &str) -> String {
+    let mut processed = source.to_string();
+    for (struct_name, current_field, pinned_field) in ANTHROPIC_FIELD_NAME_PINS {
+        processed = rename_struct_field(&processed, struct_name, current_field, pinned_field);
+    }
+    processed = rename_identifiers(&processed, ANTHROPIC_TYPE_NAME_PINS);
+    for (enum_name, current_variant, pinned_variant) in ANTHROPIC_VARIANT_NAME_PINS {
+        processed = rename_enum_variant(&processed, enum_name, current_variant, pinned_variant);
+    }
+    processed
+}
+
+/// Replace whole-word identifiers using a single simultaneous pass.
+///
+/// A sequential pass would be wrong for swaps such as `Block -> InputContentBlock`
+/// combined with `ContentElement -> Block`: the second rename would collide with the
+/// output of the first. Matching longest-first also keeps `BlockType` from being
+/// rewritten as `InputContentBlockType` by the shorter `Block` entry.
+///
+/// Doc comments are left alone so prose is not mangled.
+fn rename_identifiers(source: &str, pins: &[(&str, &str)]) -> String {
+    let mut ordered: Vec<(&str, &str)> = pins.to_vec();
+    ordered.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+
+    source
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("//") {
+                return line.to_string();
+            }
+
+            let bytes = line.as_bytes();
+            let mut output = String::with_capacity(line.len());
+            let mut index = 0usize;
+
+            'outer: while index < line.len() {
+                if !line.is_char_boundary(index) {
+                    index += 1;
+                    continue;
+                }
+                let preceded_by_word = index > 0 && is_word(bytes[index - 1] as char);
+                if !preceded_by_word {
+                    for (from, to) in &ordered {
+                        if line[index..].starts_with(from) {
+                            let end = index + from.len();
+                            let followed_by_word = line[end..].chars().next().is_some_and(is_word);
+                            if !followed_by_word {
+                                output.push_str(to);
+                                index = end;
+                                continue 'outer;
+                            }
+                        }
+                    }
+                }
+                let character = line[index..].chars().next().unwrap();
+                output.push(character);
+                index += character.len_utf8();
+            }
+
+            output
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Rename a single field inside one struct, leaving identically named fields in
+/// other structs untouched (`block_type` legitimately exists in two structs here).
+fn rename_struct_field(
+    source: &str,
+    struct_name: &str,
+    current_field: &str,
+    pinned_field: &str,
+) -> String {
+    let mut output = Vec::new();
+    let mut in_target_struct = false;
+
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(&format!("pub struct {struct_name} ")) {
+            in_target_struct = true;
+            output.push(line.to_string());
+            continue;
+        }
+
+        if in_target_struct {
+            if trimmed == "}" {
+                in_target_struct = false;
+                output.push(line.to_string());
+                continue;
+            }
+            output.push(line.replacen(
+                &format!("pub {current_field}:"),
+                &format!("pub {pinned_field}:"),
+                1,
+            ));
+        } else {
+            output.push(line.to_string());
+        }
+    }
+
+    output.join("\n")
 }
 
 fn strip_option_type(field_type: &str) -> &str {
