@@ -95,7 +95,29 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
                 TARGET,
             ));
         }
+        if let Some(image) = &config.image_config {
+            // Directives that select behavior inside Google's hosted image
+            // generation pipeline rather than describing portable output.
+            if image.background.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig background",
+                    TARGET,
+                ));
+            }
+            if image.task.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig task",
+                    TARGET,
+                ));
+            }
+        }
         if let Some(speech) = &config.speech_config {
+            if speech.text_normalization.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig textNormalization",
+                    TARGET,
+                ));
+            }
             let speaker_voices = speech
                 .multi_speaker_voice_config
                 .iter()
@@ -1302,6 +1324,7 @@ fn add_dummy_thought_signatures_for_transferred_function_call_history(messages: 
 mod tests {
     use super::*;
     use crate::providers::google::GenerateContentRequest;
+    use crate::providers::google::generated::{MediaProcessing, Part};
     use crate::serde_json::json;
     use crate::universal::ReasoningEffort;
     use crate::universal::request::ToolChoiceMode;
@@ -2746,6 +2769,34 @@ mod tests {
             })),
             "audioTranscription",
         );
+        // Verbatim transcription adds a detected language code per speaker part.
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "model",
+                    "parts": [{
+                        "audioTranscription": {
+                            "text": "Hello",
+                            "speakerLabel": "spk_1",
+                            "languageCode": "en"
+                        }
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"audioTranscription": {"text": "Hola", "languageCode": "es"}},
+                            {"audioTranscription": {"text": "Hello", "languageCode": "en"}}
+                        ]
+                    }
+                }]
+            })),
+            "audioTranscription",
+        );
     }
 
     #[test]
@@ -2773,6 +2824,38 @@ mod tests {
                 }]
             })),
             "mediaProcessing",
+        );
+        // AUTO is a newer mode and must reach the same rejection as AGENTIC and
+        // STATIC rather than failing the typed boundary as an unknown value.
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/v.mp4", "mimeType": "video/mp4"},
+                        "mediaProcessing": "AUTO"
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "video/mp4", "data": "AAAA"},
+                            "mediaProcessing": "AUTO"
+                        }]
+                    }
+                }]
+            })),
+            "mediaProcessing",
+        );
+        assert_eq!(
+            serde_json::from_value::<Part>(json!({"mediaProcessing": "AUTO"}))
+                .expect("AUTO must deserialize")
+                .media_processing,
+            Some(MediaProcessing::Auto)
         );
     }
 
@@ -2805,6 +2888,138 @@ mod tests {
                 }]
             })),
             "speechMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_speech_text_normalization_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Read 42 aloud"}]}],
+                "generationConfig": {
+                    "speechConfig": {
+                        "languageCode": "en-US",
+                        "textNormalization": "DISABLED"
+                    }
+                }
+            })),
+            None,
+            "textNormalization",
+        );
+        // A speech config without the directive keeps converting normally.
+        let adapter = GoogleAdapter;
+        adapter
+            .request_to_universal(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Read aloud"}]}],
+                "generationConfig": {"speechConfig": {"languageCode": "en-US"}}
+            }))
+            .expect("speech config without provider-only directives converts");
+    }
+
+    #[test]
+    fn test_google_image_generation_directives_native_passthrough() {
+        for (field, image_config) in [
+            (
+                "background",
+                json!({"aspectRatio": "1:1", "background": "TRANSPARENT"}),
+            ),
+            ("task", json!({"aspectRatio": "1:1", "task": "UPSCALE"})),
+        ] {
+            assert_google_provider_only_passthrough(
+                Some(json!({
+                    "contents": [{"role": "user", "parts": [{"text": "A cat"}]}],
+                    "generationConfig": {
+                        "responseModalities": ["IMAGE"],
+                        "imageConfig": image_config
+                    }
+                })),
+                None,
+                field,
+            );
+        }
+        // Image generation config without the pipeline directives still converts,
+        // and the new IMAGE_PNG output type is accepted at the typed boundary.
+        let adapter = GoogleAdapter;
+        adapter
+            .request_to_universal(json!({
+                "contents": [{"role": "user", "parts": [{"text": "A cat"}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"aspectRatio": "1:1"},
+                    "responseFormat": {"image": {"mimeType": "IMAGE_PNG"}}
+                }
+            }))
+            .expect("image config without provider-only directives converts");
+    }
+
+    #[test]
+    fn test_google_part_modality_metadata_native_passthrough() {
+        let cases = [
+            (
+                "audioMetadata",
+                json!({"startOffset": "1s", "endOffset": "9s"}),
+            ),
+            (
+                "documentMetadata",
+                json!({"startPage": 1, "endPage": 4, "contentLayers": ["PAGE_TEXT"]}),
+            ),
+            ("imageMetadata", json!({"referenceType": "MASK"})),
+            (
+                "spreadsheetMetadata",
+                json!({"sheetIndex": 1, "visibleCells": "A1:D10", "contentLayers": ["FORMULAS"]}),
+            ),
+            (
+                "videoMetadata",
+                json!({"contentLayers": ["TRANSCRIPT"], "fps": 2.0}),
+            ),
+            (
+                "mediaResolution",
+                json!({"level": "MEDIA_RESOLUTION_ULTRA_HIGH"}),
+            ),
+        ];
+
+        for (field, metadata) in cases {
+            let mut part = json!({
+                "fileData": {"fileUri": "gs://b/input", "mimeType": "application/pdf"}
+            });
+            part[field] = metadata.clone();
+            assert_google_provider_only_passthrough(
+                Some(json!({"contents": [{"role": "user", "parts": [part.clone()]}]})),
+                Some(json!({
+                    "candidates": [{
+                        "index": 0,
+                        "content": {"role": "model", "parts": [part]}
+                    }]
+                })),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn test_google_function_response_part_modality_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "name": "read_sheet",
+                            "response": {"output": {"$ref": "sheet"}},
+                            "parts": [{
+                                "inlineData": {
+                                    "mimeType": "application/vnd.ms-excel",
+                                    "data": "AAAA",
+                                    "displayName": "sheet"
+                                },
+                                "spreadsheetMetadata": {"sheetIndex": 2}
+                            }]
+                        }
+                    }]
+                }]
+            })),
+            None,
+            "spreadsheetMetadata",
         );
     }
 

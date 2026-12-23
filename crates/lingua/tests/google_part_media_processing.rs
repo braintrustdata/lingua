@@ -40,6 +40,21 @@ fn google_response_with_media_processing() -> Bytes {
     }))
 }
 
+fn google_request_with_media_processing_auto() -> Bytes {
+    to_bytes(json!({
+        "contents": [{
+            "role": "user",
+            "parts": [{
+                "fileData": {
+                    "fileUri": "https://example.com/video.mp4",
+                    "mimeType": "video/mp4"
+                },
+                "mediaProcessing": "AUTO"
+            }]
+        }]
+    }))
+}
+
 fn assert_unsupported(error: &TransformError) {
     let TransformError::ToUniversalFailed(reason) = error else {
         panic!("expected a to-universal conversion failure, got {error:?}");
@@ -69,6 +84,28 @@ fn google_media_processing_cross_provider_transform_is_unsupported() {
             .expect_err("provider media processing has no cross-provider stream mapping");
         assert_unsupported(&error);
     }
+}
+
+#[test]
+fn google_media_processing_auto_cross_provider_transform_is_unsupported() {
+    for target in [ProviderFormat::Anthropic, ProviderFormat::ChatCompletions] {
+        let error =
+            lingua::transform_request(google_request_with_media_processing_auto(), target, None)
+                .expect_err("AUTO media processing has no cross-provider mapping");
+        // AUTO must reach the provider-only rejection, not a parse failure.
+        assert_unsupported(&error);
+    }
+}
+
+#[test]
+fn google_media_processing_auto_survives_native_passthrough() {
+    let request = google_request_with_media_processing_auto();
+    let result = lingua::transform_request(request.clone(), ProviderFormat::Google, None)
+        .expect("a native Google request must pass through");
+    let TransformResult::PassThrough(actual) = result.result else {
+        panic!("native Google requests must not be re-serialized");
+    };
+    assert_eq!(actual, request);
 }
 
 #[test]

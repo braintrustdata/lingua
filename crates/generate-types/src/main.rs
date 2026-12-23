@@ -1884,6 +1884,7 @@ fn generate_google_types_with_quicktype(
     let _ = std::fs::remove_file(&temp_schema_path);
 
     let processed_output = post_process_quicktype_output_for_google(&quicktype_output);
+    verify_google_public_type_names_are_unique(&processed_output)?;
 
     let dest_path = "crates/lingua/src/providers/google/generated.rs";
 
@@ -1972,6 +1973,46 @@ fn create_essential_google_schemas(spec: &serde_json::Value) -> Result<serde_jso
     });
 
     Ok(root_schema)
+}
+
+/// Collects every public Rust type name emitted for Google.
+///
+/// Unlike the schema-id guard in `create_essential_google_schemas`, this sees the
+/// inline nested enums quicktype names after a parent property, which never reach
+/// the Discovery schema map.
+fn google_public_type_names(generated: &str) -> Vec<String> {
+    generated
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            let rest = trimmed
+                .strip_prefix("pub struct ")
+                .or_else(|| trimmed.strip_prefix("pub enum "))?;
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .filter(|name| !name.is_empty())?;
+            Some(name.to_string())
+        })
+        .collect()
+}
+
+/// Fails when two schema sources would map to one public Rust type name.
+///
+/// Without this, a future spec refresh could silently rename an established
+/// public type (for example by parent-prefixing a nested enum) to dodge a
+/// duplicate, changing Lingua's exported Rust and TypeScript API.
+fn verify_google_public_type_names_are_unique(generated: &str) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for name in google_public_type_names(generated) {
+        if !seen.insert(name.clone()) {
+            return Err(format!(
+                "Google generated type name collision: '{name}' is emitted by more than one \
+                 schema source"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn google_public_schema_name(source_name: &str) -> Result<String, String> {
@@ -2600,9 +2641,17 @@ pub struct Status {}
 #[cfg(test)]
 mod google_post_process_tests {
     use super::{
-        add_type_enum_lowercase_aliases, create_essential_google_schemas,
-        extract_type_name_from_ref, preserve_google_public_enum_variant_names, serde_json,
+        add_enum_lowercase_aliases, add_type_enum_lowercase_aliases,
+        create_essential_google_schemas, extract_type_name_from_ref, google_public_schema_name,
+        google_public_type_names, preserve_google_public_enum_variant_names, serde_json,
+        verify_google_public_type_names_are_unique,
     };
+
+    fn repository_path(relative: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(relative)
+    }
 
     fn discovery_spec_with_media_resolution_refs(refs: &[&str]) -> serde_json::Value {
         let properties = refs
@@ -2699,6 +2748,95 @@ mod google_post_process_tests {
 
         assert!(output.contains("#[serde(rename = \"STRING\", alias = \"string\")]\n    String,"));
         assert!(!output.contains("TypeString"));
+    }
+
+    #[test]
+    fn google_public_type_names_are_unique_including_nested_enums() {
+        let generated = std::fs::read_to_string(repository_path(
+            "crates/lingua/src/providers/google/generated.rs",
+        ))
+        .expect("generated Google types are committed");
+        let spec: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repository_path("specs/google/discovery.json"))
+                .expect("the Google Discovery spec is committed"),
+        )
+        .expect("the Google Discovery spec is valid JSON");
+
+        let schema_ids = spec["schemas"]
+            .as_object()
+            .expect("the Discovery spec has a schemas section")
+            .keys()
+            .map(|id| google_public_schema_name(id).unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+
+        let names = google_public_type_names(&generated);
+        assert!(
+            names.iter().any(|name| !schema_ids.contains(name)),
+            "inline nested enum names must be collected, not just Discovery schema ids"
+        );
+        verify_google_public_type_names_are_unique(&generated)
+            .expect("every emitted Google public type name must be unique");
+    }
+
+    #[test]
+    fn google_nested_enum_name_collision_is_reported_not_silently_renamed() {
+        let generated = r#"pub struct DocumentMetadata {
+    pub content_layers: Option<Vec<ContentLayer>>,
+}
+
+pub enum ContentLayer {
+    PageText,
+}
+
+pub struct VideoMetadata {
+    pub content_layers: Option<Vec<ContentLayer>>,
+}
+
+pub enum ContentLayer {
+    Frames,
+}
+"#;
+
+        let error = verify_google_public_type_names_are_unique(generated)
+            .expect_err("a duplicate public type name must fail generation");
+
+        assert!(
+            error.contains("Google generated type name collision"),
+            "{error}"
+        );
+        assert!(error.contains("ContentLayer"), "{error}");
+    }
+
+    #[test]
+    fn add_enum_lowercase_aliases_covers_every_bare_variant() {
+        let input = r#"pub enum ThinkingLevel {
+    High,
+    Low,
+    Medium,
+    Minimal,
+    #[serde(rename = "THINKING_LEVEL_UNSPECIFIED")]
+    ThinkingLevelUnspecified,
+    Xhigh,
+}"#;
+
+        let output = add_enum_lowercase_aliases(input, "ThinkingLevel");
+
+        for variant in ["High", "Low", "Medium", "Minimal", "Xhigh"] {
+            assert!(
+                output.contains(&format!(
+                    "#[serde(alias = \"{}\")]\n    {variant},",
+                    variant.to_lowercase()
+                )),
+                "{variant} must accept its lowercase form: {output}"
+            );
+        }
+        // Composite wire names keep their rename and gain no lowercase alias.
+        assert!(
+            output.contains(
+                "#[serde(rename = \"THINKING_LEVEL_UNSPECIFIED\")]\n    ThinkingLevelUnspecified,"
+            ),
+            "{output}"
+        );
     }
 
     #[test]
