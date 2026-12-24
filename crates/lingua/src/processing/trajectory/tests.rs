@@ -2291,14 +2291,15 @@ fn failed_payload_does_not_block_later_turns() {
     assert_eq!(result[0].turns.len(), 1);
     assert_eq!(result[0].turns[0].request_id, "healthy");
     assert_eq!(
+        result[0].metadata["import_warnings"],
+        crate::serde_json::json!([{
+            "span_id": "broken",
+            "message": "Invalid metadata.model: invalid type: map, expected a string"
+        }])
+    );
+    assert_eq!(
         result[0].metadata["import_failures"],
-        crate::serde_json::json!([
-            {
-                "span_id": "broken",
-                "message": "Invalid metadata.model: invalid type: map, expected a string"
-            },
-            {"span_id": "broken", "message": "Invalid payload"}
-        ])
+        crate::serde_json::json!([{"span_id": "broken", "message": "Invalid payload"}])
     );
 }
 
@@ -2715,8 +2716,9 @@ fn trajectory_keeps_payloads_and_valid_hints_when_metadata_is_malformed() {
             result[0]["turns"][0]["response"]["response"][0]["text"],
             "Answer"
         );
+        assert!(result[0]["metadata"]["import_failures"].is_null());
         assert_eq!(
-            result[0]["metadata"]["import_failures"][0]["span_id"],
+            result[0]["metadata"]["import_warnings"][0]["span_id"],
             "valid"
         );
     }

@@ -38,7 +38,7 @@
     }
   ],
   "compactions": [],
-  "import_failures": [
+  "import_warnings": [
     {
       "span_id": "parent",
       "message": "Invalid metadata.compaction: data did not match any variant of untagged enum CompactionHint"
