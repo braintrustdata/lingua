@@ -255,7 +255,7 @@
       ]
     }
   ],
-  "import_failures": [
+  "import_warnings": [
     {
       "span_id": "array",
       "message": "Invalid metadata.turn_id: invalid type: sequence, expected a string"

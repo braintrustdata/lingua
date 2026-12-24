@@ -75,7 +75,7 @@
       ]
     }
   ],
-  "import_failures": [
+  "import_warnings": [
     {
       "span_id": "llm",
       "message": "Invalid metadata.turn_id: invalid type: map, expected a string"

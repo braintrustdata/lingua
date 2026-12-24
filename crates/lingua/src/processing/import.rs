@@ -1421,8 +1421,9 @@ mod tests {
         for span in &imported {
             assert_eq!(span.header.turn.as_deref(), Some("turn"));
             assert_eq!(span.header.model.as_deref(), Some("example-model"));
-            assert_eq!(span.errors.len(), 1);
-            assert!(span.errors[0].starts_with("Invalid metadata.tool_call_id:"));
+            assert!(span.errors.is_empty());
+            assert_eq!(span.warnings.len(), 1);
+            assert!(span.warnings[0].starts_with("Invalid metadata.tool_call_id:"));
         }
         let compaction = imported[0].header.compaction.as_ref().unwrap();
         assert_eq!(compaction.id, "compact");

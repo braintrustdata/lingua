@@ -153,12 +153,12 @@ struct Metadata {
 pub(super) fn metadata_field<T: serde::de::DeserializeOwned>(
     value: Option<json::Value>,
     field: &str,
-    errors: &mut Vec<String>,
+    diagnostics: &mut Vec<String>,
 ) -> Option<T> {
     match value.map(T::deserialize).transpose() {
         Ok(value) => value,
         Err(error) => {
-            errors.push(format!("Invalid metadata.{field}: {error}"));
+            diagnostics.push(format!("Invalid metadata.{field}: {error}"));
             None
         }
     }
@@ -196,24 +196,26 @@ impl SpanFields {
 }
 
 fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions) -> ImportedSpan {
-    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     let metadata: Metadata = source
         .metadata
         .as_ref()
         .map_or_else(|| Ok(Metadata::default()), Metadata::deserialize)
         .unwrap_or_else(|err| {
-            errors.push(format!("Invalid span metadata: {err}"));
+            warnings.push(format!("Invalid span metadata: {err}"));
             Metadata::default()
         });
-    let tool_call_id = metadata_field::<String>(metadata.tool_call_id, "tool_call_id", &mut errors);
-    let model = metadata_field::<String>(metadata.model, "model", &mut errors);
+    let tool_call_id =
+        metadata_field::<String>(metadata.tool_call_id, "tool_call_id", &mut warnings);
+    let model = metadata_field::<String>(metadata.model, "model", &mut warnings);
     let trajectory_role =
-        metadata_field::<String>(metadata.trajectory_role, "trajectory_role", &mut errors);
-    let request_kind = metadata_field::<String>(metadata.request_kind, "request_kind", &mut errors);
+        metadata_field::<String>(metadata.trajectory_role, "trajectory_role", &mut warnings);
+    let request_kind =
+        metadata_field::<String>(metadata.request_kind, "request_kind", &mut warnings);
     let analysis = trajectory_role.as_deref() == Some("analysis")
         || request_kind.as_deref() == Some("reviewer");
     let compaction =
-        metadata_field::<CompactionHint>(metadata.compaction, "compaction", &mut errors);
+        metadata_field::<CompactionHint>(metadata.compaction, "compaction", &mut warnings);
     let (voice_header, voice) = audio::parse(
         source.header.id.as_deref(),
         span.input.as_ref(),
@@ -264,8 +266,8 @@ fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions)
         output,
         mut opaque_input,
         mut opaque_output,
-        errors: message_errors,
-        warnings,
+        errors,
+        warnings: message_warnings,
     } = import_span_messages(
         span.input,
         span.output,
@@ -285,7 +287,7 @@ fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions)
         value,
         is_metadata: false,
     }));
-    errors.extend(message_errors);
+    warnings.extend(message_warnings);
     let context_messages = input
         .iter()
         .enumerate()
@@ -296,7 +298,7 @@ fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions)
         .enumerate()
         .filter_map(|(index, message)| is_interruption(message).then_some(index))
         .collect();
-    let turn = metadata_field::<String>(metadata.turn_id, "turn_id", &mut errors)
+    let turn = metadata_field::<String>(metadata.turn_id, "turn_id", &mut warnings)
         .filter(|value| !value.is_empty())
         .or_else(|| {
             (source.span_attributes.kind.as_deref() == Some("task")
