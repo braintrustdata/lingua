@@ -140,7 +140,7 @@ fn generate_openai_decisions_types(
     let schemas = decisions_schema_closure(&spec)?;
     let definitions: serde_json::Map<String, serde_json::Value> = schemas
         .into_iter()
-        .map(|(name, schema)| (name, fix_openai_schema_refs(&schema)))
+        .map(|(name, schema)| (name, preprocess_openai_decisions_schema(&schema)))
         .collect();
     let root_schema = serde_json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -532,6 +532,42 @@ fn add_openai_schema_with_dependencies(
                 processed,
             );
         }
+    }
+}
+
+/// Prepare a decisions schema for quicktype: point `$ref` at `definitions` and
+/// rewrite single-value assertions into the `enum` spelling.
+fn preprocess_openai_decisions_schema(schema: &serde_json::Value) -> serde_json::Value {
+    normalize_const_to_single_value_enum(fix_openai_schema_refs(schema))
+}
+
+/// Rewrite `const: x` into `enum: [x]` and drop the `x-stainless-const` hint that
+/// upstream used to mark the same assertion, so both spellings of a single-value
+/// property produce identical input for quicktype.
+///
+/// quicktype's `const` branch does not propagate the sibling `description`, so
+/// without this the spec descriptions never reach the generated types.
+fn normalize_const_to_single_value_enum(schema: serde_json::Value) -> serde_json::Value {
+    match schema {
+        serde_json::Value::Object(mut object) => {
+            object.remove("x-stainless-const");
+            if let Some(value) = object.remove("const") {
+                object.insert("enum".to_string(), serde_json::Value::Array(vec![value]));
+            }
+            serde_json::Value::Object(
+                object
+                    .into_iter()
+                    .map(|(key, value)| (key, normalize_const_to_single_value_enum(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(normalize_const_to_single_value_enum)
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -2571,6 +2607,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    // Disambiguate the crate-root `big_serde_json as serde_json` alias from the
+    // `serde_json` crate that is also an `--extern` of this bin target.
+    use super::serde_json;
     use super::*;
 
     #[test]
@@ -2594,6 +2633,85 @@ pub struct Status {}
         assert!(!processed.contains("pub type InputItemContentListType ="));
         assert!(processed.contains("pub type InputContent = ContentOutputContentList;"));
         assert!(processed.contains("pub type FunctionCallItemStatus = Status;"));
+    }
+
+    #[test]
+    fn openai_decisions_schema_normalizes_const_to_single_element_enum() {
+        let schema = serde_json::json!({
+            "type": "string",
+            "const": "explicit",
+            "default": "explicit",
+            "description": "The breakpoint mode. Always `explicit`."
+        });
+
+        let preprocessed = preprocess_openai_decisions_schema(&schema);
+
+        assert_eq!(
+            preprocessed,
+            serde_json::json!({
+                "type": "string",
+                "enum": ["explicit"],
+                "default": "explicit",
+                "description": "The breakpoint mode. Always `explicit`."
+            })
+        );
+    }
+
+    #[test]
+    fn openai_decisions_const_and_enum_schemas_preprocess_identically() {
+        let stainless_const = serde_json::json!({
+            "properties": {
+                "ttl": {
+                    "type": "string",
+                    "enum": ["30m"],
+                    "default": "30m",
+                    "description": "The minimum lifetime applied to every cache breakpoint.",
+                    "x-stainless-const": true
+                },
+                "breakpoint": {"$ref": "#/components/schemas/PromptCacheBreakpoint"}
+            }
+        });
+        let bare_const = serde_json::json!({
+            "properties": {
+                "ttl": {
+                    "type": "string",
+                    "const": "30m",
+                    "default": "30m",
+                    "description": "The minimum lifetime applied to every cache breakpoint."
+                },
+                "breakpoint": {"$ref": "#/components/schemas/PromptCacheBreakpoint"}
+            }
+        });
+
+        let from_stainless_const = preprocess_openai_decisions_schema(&stainless_const);
+
+        assert_eq!(
+            from_stainless_const,
+            preprocess_openai_decisions_schema(&bare_const)
+        );
+        assert_eq!(
+            from_stainless_const["properties"]["breakpoint"]["$ref"],
+            serde_json::json!("#/definitions/PromptCacheBreakpoint")
+        );
+    }
+
+    #[test]
+    fn openai_decisions_const_normalization_leaves_plain_enum_schemas_untouched() {
+        let schema = serde_json::json!({
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "explicit"],
+                    "description": "The breakpoint mode."
+                }
+            }
+        });
+
+        assert_eq!(preprocess_openai_decisions_schema(&schema), schema);
+        // The shared OpenAI path keeps its existing behaviour: it rewrites `$ref`
+        // only and never touches a single-value assertion.
+        let single_value = serde_json::json!({"type": "string", "const": "server_vad"});
+        assert_eq!(fix_openai_schema_refs(&single_value), single_value);
     }
 }
 
