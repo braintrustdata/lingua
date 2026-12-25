@@ -146,6 +146,70 @@ fn choice_criteria_keep_caller_order() {
     );
 }
 
+/// A System One body that omits `model`, which the operation now accepts in the
+/// query string instead.
+fn model_less_request() -> Value {
+    json!({"state":"s","questions":{"q":{"type":"noul","instructions":"?"}}})
+}
+
+#[test]
+fn system_one_request_without_model_round_trips() {
+    let request: SystemOneRequest = serde_json::from_value(model_less_request()).unwrap();
+    assert!(request.model.is_none());
+    // The key is omitted rather than serialized as `"model": null`.
+    assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        r#"{"questions":{"q":{"type":"noul","instructions":"?"}},"state":"s"}"#
+    );
+}
+
+#[test]
+fn request_to_universal_preserves_absent_model() {
+    let request = TypeSafeAdapter
+        .request_to_universal(model_less_request())
+        .unwrap();
+    assert_eq!(request.model, None);
+    let request = TypeSafeAdapter
+        .request_to_universal(
+            json!({"model":"jev-latest","state":"s","questions":{"q":{"type":"noul","instructions":"?"}}}),
+        )
+        .unwrap();
+    assert_eq!(request.model.as_deref(), Some("jev-latest"));
+}
+
+#[test]
+fn universal_requests_without_a_model_emit_a_model_less_body() {
+    let mut request: UniversalDecisionRequest = serde_json::from_value(json!({
+        "input": "s",
+        "questions": [{"name": "q", "type": "predicate", "instructions": "?"}]
+    }))
+    .unwrap();
+    assert_eq!(request.model, None);
+    let native: SystemOneRequest = TryFromLLM::try_from(request.clone()).unwrap();
+    assert!(native.model.is_none());
+    assert_eq!(
+        serde_json::to_value(&native).unwrap(),
+        model_less_request(),
+        "an absent universal model emits no model key"
+    );
+
+    request.model = Some("jev-latest".into());
+    let native: SystemOneRequest = TryFromLLM::try_from(request).unwrap();
+    assert_eq!(native.model.as_deref(), Some("jev-latest"));
+}
+
+#[test]
+fn model_less_requests_pass_native_validation() {
+    TypeSafeAdapter
+        .validate_request(model_less_request())
+        .unwrap();
+    let questions = TypeSafeAdapter
+        .request_questions(model_less_request())
+        .unwrap();
+    assert_eq!(questions.questions[0].name.as_deref(), Some("q"));
+    assert!(questions.skipped.is_empty());
+}
+
 fn to_universal(request: Value) -> Result<UniversalDecisionRequest, ConvertError> {
     let request: DecisionRequest =
         serde_json::from_value(request).expect("decision request parses");
