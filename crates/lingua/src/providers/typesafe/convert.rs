@@ -213,7 +213,9 @@ impl TryFromLLM<UniversalDecisionRequest> for SystemOneRequest {
             ));
         }
         let mut assets = ImageAssets::new(&request)?;
-        let model = request.model.ok_or_else(|| missing("model"))?;
+        // System One accepts the model in the query string, so an absent universal
+        // model stays absent instead of being rejected as a missing body field.
+        let model = request.model;
         let state = match request.input {
             DecisionInput::Content(UserContent::String(text)) => TypeSafeEntry::Text(text),
             DecisionInput::Content(content) => TypeSafeEntry::Json(
@@ -594,7 +596,7 @@ impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
             }
         }
         Ok(Self {
-            model: Some(request.model),
+            model: request.model,
             input,
             questions,
             params: Default::default(),

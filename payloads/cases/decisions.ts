@@ -441,4 +441,20 @@ export const decisionCases: TestCaseCollection = {
       },
     },
   },
+
+  // System One takes the model as a query parameter too, so the body may omit it.
+  // OpenAI Decisions requires `model`, so this shape has no cross-format source.
+  decisionModelLessTypeSafeRequest: {
+    ...NO_CHAT_PROVIDERS,
+    decisions: null,
+    typesafe: {
+      state: "I was charged twice for order 4417.",
+      questions: {
+        billing: {
+          type: "noul",
+          instructions: "Is this ticket about billing?",
+        },
+      },
+    },
+  },
 };

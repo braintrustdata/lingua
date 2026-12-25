@@ -209,7 +209,8 @@ export type SystemOneQuestion =
     };
 
 export interface SystemOneRequest {
-  model: string;
+  // Optional in the body because System One also accepts it as a query parameter.
+  model?: string;
   state: SystemOneEntry;
   assets?: Record<
     string,

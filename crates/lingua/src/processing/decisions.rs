@@ -368,6 +368,28 @@ mod tests {
         );
     }
 
+    // System One now accepts the model in the query string, so a body may omit it.
+    #[cfg(feature = "typesafe")]
+    #[test]
+    fn typesafe_requests_without_a_model_pass_through_unchanged() {
+        let body = Bytes::from_static(
+            br#"{"state":"x","questions":{"q":{"type":"noul","instructions":"?"}}}"#,
+        );
+        let transformed = transform_decision_request(
+            body.clone(),
+            ProviderFormat::TypeSafe,
+            ProviderFormat::TypeSafe,
+        )
+        .unwrap();
+        assert_eq!(transformed.payload, body);
+        assert!(matches!(
+            transformed.response_context,
+            DecisionResponseContext::PassThrough {
+                format: ProviderFormat::TypeSafe
+            }
+        ));
+    }
+
     #[test]
     fn validates_openai_answers_against_every_question() {
         use crate::serde_json::json;
