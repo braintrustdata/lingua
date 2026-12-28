@@ -2,14 +2,18 @@
 
 use super::decisions_generated as native;
 use crate::capabilities::ProviderFormat;
-use crate::processing::adapters::{DecisionAdapter, parse_payload, serialize_payload};
+use crate::processing::adapters::{
+    DecisionAdapter, DecisionRequestQuestions, SkippedDecisionQuestion, parse_payload,
+    serialize_payload,
+};
 use crate::processing::transform::TransformError;
-use crate::serde_json::Value;
+use crate::serde_json::{self, Value};
 use crate::universal::message::{AudioFormat, TextContentPart, UserContent, UserContentPart};
 use crate::universal::response::{InputTokenDetails, ModalityTokenCount, TokenModality};
 use crate::universal::*;
 use bytes::Bytes;
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 
 pub struct GoogleDecisionsAdapter;
 
@@ -177,8 +181,23 @@ fn request_to_universal(
             )
         }
     };
-    let mut questions = Vec::with_capacity(request.questions.len());
-    for (name, question) in request.questions {
+    Ok(UniversalDecisionRequest {
+        model: Some(request.model),
+        input: DecisionInput::Content(content),
+        questions: request
+            .questions
+            .into_iter()
+            .map(|(name, question)| GoogleDecisionsAdapter::convert_question(name, question))
+            .collect::<Result<_, _>>()?,
+        params: Default::default(),
+    })
+}
+
+impl GoogleDecisionsAdapter {
+    fn convert_question(
+        name: String,
+        question: native::Question,
+    ) -> Result<DecisionQuestion, TransformError> {
         if name.is_empty() {
             return Err(invalid("question names must not be empty"));
         }
@@ -236,18 +255,12 @@ fn request_to_universal(
                 (instructions, DecisionQuestionKind::Score { levels })
             }
         };
-        questions.push(DecisionQuestion {
+        Ok(DecisionQuestion {
             name: Some(name),
             instructions: instructions_to_universal(instructions)?,
             kind,
-        });
+        })
     }
-    Ok(UniversalDecisionRequest {
-        model: Some(request.model),
-        input: DecisionInput::Content(content),
-        questions,
-        params: Default::default(),
-    })
 }
 
 fn instructions_from_universal(
@@ -395,6 +408,47 @@ impl DecisionAdapter for GoogleDecisionsAdapter {
         }
         Ok(())
     }
+
+    fn request_questions(
+        &self,
+        payload: Value,
+    ) -> Result<DecisionRequestQuestions, TransformError> {
+        #[derive(Deserialize)]
+        struct QuestionRequest {
+            questions: IndexMap<String, Value>,
+        }
+        #[derive(Deserialize)]
+        struct QuestionHeader {
+            #[serde(rename = "type")]
+            question_type: String,
+        }
+        let request: QuestionRequest = parse_payload(payload)?;
+        if request.questions.is_empty() || request.questions.contains_key("") {
+            return Err(invalid("questions and their names must not be empty"));
+        }
+        let mut result = DecisionRequestQuestions::default();
+        for (index, (name, payload)) in request.questions.into_iter().enumerate() {
+            let header: QuestionHeader = parse_payload(payload.clone())?;
+            let question = parse_payload::<native::Question>(payload).and_then(|mut question| {
+                // Criteria guide the native model but do not change the answer type.
+                if let native::Question::Noul { criteria, .. } = &mut question {
+                    *criteria = None;
+                }
+                Self::convert_question(name.clone(), question)
+            });
+            match question {
+                Ok(question) => result.questions.push(question),
+                Err(error) => result.skipped.push(SkippedDecisionQuestion {
+                    index,
+                    name: Some(name),
+                    question_type: header.question_type,
+                    reason: error.to_string(),
+                }),
+            }
+        }
+        Ok(result)
+    }
+
     fn request_to_universal(
         &self,
         payload: Value,
@@ -481,6 +535,31 @@ impl DecisionAdapter for GoogleDecisionsAdapter {
         request_to_universal(request.clone())?;
         serialize_payload(&request)
     }
+
+    fn response_to_universal_projected(
+        &self,
+        mut payload: Value,
+        projection: &DecisionRequestQuestions,
+    ) -> Result<UniversalDecisionResponse, TransformError> {
+        if !projection.skipped.is_empty() {
+            // Remove only skipped answers before the generated answer enum is parsed.
+            #[derive(Deserialize, Serialize)]
+            struct ResponseEnvelope {
+                #[serde(default)]
+                answers: IndexMap<String, Value>,
+                #[serde(flatten)]
+                metadata: Value,
+            }
+            let mut response: ResponseEnvelope = parse_payload(payload)?;
+            for name in projection.skipped.iter().filter_map(|q| q.name.as_ref()) {
+                response.answers.swap_remove(name);
+            }
+            payload = serde_json::to_value(response)
+                .map_err(|error| TransformError::SerializationFailed(error.to_string()))?;
+        }
+        self.response_to_universal(payload, &projection.questions)
+    }
+
     fn response_to_universal(
         &self,
         payload: Value,

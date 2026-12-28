@@ -82,7 +82,11 @@ impl DecisionAdapter for TypeSafeAdapter {
         let mut result = DecisionRequestQuestions::default();
         for (index, (name, payload)) in request.questions.into_iter().enumerate() {
             let header: QuestionHeader = parse_payload(payload.clone())?;
-            let question = parse_payload::<Question>(payload).and_then(|question| {
+            let question = parse_payload::<Question>(payload).and_then(|mut question| {
+                // Criteria guide the native model but do not change the answer type.
+                if let Question::Noul { criteria, .. } = &mut question {
+                    *criteria = None;
+                }
                 question_without_assets(name.clone(), question)
                     .map_err(|error| TransformError::ToUniversalFailed(error.to_string()))
             });

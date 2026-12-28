@@ -123,6 +123,14 @@ fn google_decisions_native_passthrough_preserves_bytes_and_criteria() {
         .payload,
         body
     );
+    let projection = adapter()
+        .request_questions(json!({"questions":payload["questions"]}))
+        .unwrap();
+    assert!(projection.skipped.is_empty());
+    assert_eq!(
+        serde_json::to_value(projection.questions).unwrap(),
+        serde_json::to_value(adapter().request_to_universal(request()).unwrap().questions).unwrap()
+    );
     let error = adapter().request_to_universal(payload).unwrap_err();
     assert!(error.to_string().contains("true_description"), "{error}");
     assert_eq!(
@@ -133,6 +141,33 @@ fn google_decisions_native_passthrough_preserves_bytes_and_criteria() {
         serde_json::to_value(ProviderFormat::GoogleDecisions).unwrap(),
         json!("google-decisions")
     );
+}
+
+#[test]
+fn google_decisions_projects_supported_questions_and_answers_in_order() {
+    let mut payload = request();
+    payload["questions"]["next_action"] = json!({"type":"unknown"});
+    payload["questions"]["bad"] = json!({"type":"score","instructions":"?","criteria":["one"]});
+    let projection = adapter().request_questions(payload).unwrap();
+    assert_eq!(projection.skipped.len(), 2);
+    let unknown = &projection.skipped[0];
+    assert_eq!(unknown.index, 1);
+    assert_eq!(unknown.name.as_deref(), Some("next_action"));
+    assert_eq!(unknown.question_type, "unknown");
+    assert!(!unknown.reason.is_empty());
+    assert_eq!(projection.skipped[1].index, 3);
+    assert!(projection.skipped[1].reason.contains("levels"));
+
+    let mut response: Value = serde_json::from_str(RESPONSE).unwrap();
+    response["answers"]["next_action"] = json!({"type":"unknown"});
+    response["answers"]["bad"] = json!({"type":"score"});
+    let response = adapter()
+        .response_to_universal_projected(response, &projection)
+        .unwrap();
+    assert_eq!(response.answers.len(), 2);
+    assert_eq!(response.answers[0].name.as_deref(), Some("is_defect"));
+    assert_eq!(response.answers[1].name.as_deref(), Some("churn_risk"));
+    assert_eq!(response.usage.unwrap().prompt_tokens, Some(324));
 }
 
 #[test]
@@ -192,6 +227,9 @@ fn google_decisions_media_roundtrips_and_rejects_unsupported_parts() {
         let mut payload = request();
         payload["input"] = input;
         adapter().validate_request(payload.clone()).unwrap();
+        let projection = adapter().request_questions(payload.clone()).unwrap();
+        assert!(projection.skipped.is_empty());
+        assert_eq!(projection.questions.len(), 3);
         let error = adapter().request_to_universal(payload).unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
@@ -256,6 +294,15 @@ fn google_decisions_answer_validation_and_block_feedback() {
 
 #[test]
 fn google_decisions_rejects_invalid_questions_and_universal_options() {
+    for malformed in [
+        json!({}),
+        json!({"questions":{}}),
+        json!({"questions":{"":{"type":"noul","instructions":"?"}}}),
+        json!({"questions":{"q":{}}}),
+        json!({"questions":{"q":{"type":3}}}),
+    ] {
+        assert!(adapter().request_questions(malformed).is_err());
+    }
     for question in [
         json!({"type":"choice","instructions":"?","criteria":{"only":"x"}}),
         json!({"type":"score","instructions":"?","criteria":["one"]}),
