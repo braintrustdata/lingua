@@ -2,6 +2,7 @@ import { describe, test, expect } from "vitest";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { allTestCases, getCaseForProvider } from "../../cases";
+import { anthropicMythosAdaptiveEffortRequest } from "../../cases/params";
 import {
   TRANSFORM_PAIRS,
   TRANSFORMS_DIR,
@@ -74,3 +75,15 @@ for (const pair of TRANSFORM_PAIRS) {
     }
   });
 }
+
+test("translates Responses effort to a native Mythos adaptive request", () => {
+  const { responses, anthropic } = anthropicMythosAdaptiveEffortRequest;
+  expect(
+    transformAndValidateRequest(
+      responses,
+      "Anthropic",
+      "anthropic",
+      anthropic.model
+    )
+  ).toEqual(anthropic);
+});

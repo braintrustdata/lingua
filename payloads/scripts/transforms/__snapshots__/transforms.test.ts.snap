@@ -9254,6 +9254,47 @@ exports[`anthropic → responses > webSearchUserLocationParam > response 1`] = `
 }
 `;
 
+exports[`chat-completions → anthropic > anthropicAlwaysOnOpusOmitsOptOutParam > request 1`] = `
+{
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "content": "What is 17 times 23?",
+      "role": "user",
+    },
+  ],
+  "model": "claude-opus-5-6",
+}
+`;
+
+exports[`chat-completions → anthropic > anthropicAlwaysOnOpusOmitsOptOutParam > response 1`] = `
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "annotations": [],
+        "content": "17 × 23 = 391",
+        "role": "assistant",
+      },
+    },
+  ],
+  "created": 0,
+  "id": "chatcmpl-011CiHTBWcNefVFZfaHroTbV",
+  "model": "claude-opus-5-6",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 11,
+    "prompt_tokens": 17,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+    },
+    "total_tokens": 28,
+  },
+}
+`;
+
 exports[`chat-completions → anthropic > bedrockAnthropicOpus48SamplingParam > request 1`] = `
 {
   "max_tokens": 4096,

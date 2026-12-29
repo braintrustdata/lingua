@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 const OUTPUT_CONFIG_EFFORT_MODEL_PREFIXES: &[&str] = &["claude-opus-4-5", "claude-opus-4-6"];
 static ADAPTIVE_THINKING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?|fable-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
+        r"(^|[./:@])claude-(opus-(4[-.]([7-9]|[1-9]\d)|([5-9]|[1-9]\d)([-.]\d{1,2})?)|sonnet-([5-9]|[1-9]\d)([-.]\d{1,2})?)($|[-./:@])",
     )
     .expect("valid adaptive thinking model regex")
 });
@@ -30,11 +30,10 @@ static UNSUPPORTED_MID_CONVERSATION_SYSTEM_RE: LazyLock<Regex> = LazyLock::new(|
     .expect("valid unsupported mid-conversation system model regex")
 });
 
-// Fable 5 and Mythos 5 keep adaptive thinking always on; `thinking: {type: "disabled"}`
-// is rejected, so a reasoning opt-out must omit `thinking` instead of emitting disabled.
+// Always-on Claude models reject `thinking: {type: "disabled"}`.
 static ALWAYS_ON_THINKING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(^|[./:@])claude-(fable-[a-z0-9][a-z0-9.-]*|mythos-[a-z0-9][a-z0-9.-]*)($|[-./:@])",
+        r"(^|[./:@])claude-(fable-[a-z0-9][a-z0-9.-]*|mythos-[a-z0-9][a-z0-9.-]*|opus-5[-.][56]|sonnet-5[-.]6)($|[-/:@])",
     )
     .expect("valid always-on thinking model regex")
 });
@@ -65,7 +64,9 @@ pub fn supports_adaptive_thinking(model: &str) -> bool {
 }
 
 fn is_adaptive_thinking_model(model: &str) -> bool {
-    ADAPTIVE_THINKING_RE.is_match(model) || HAIKU_5_5_RE.is_match(model)
+    ADAPTIVE_THINKING_RE.is_match(model)
+        || HAIKU_5_5_RE.is_match(model)
+        || is_always_on_thinking(model)
 }
 
 pub(crate) fn is_haiku_5_5_model(model: &str) -> bool {
@@ -78,8 +79,7 @@ pub(crate) fn supports_between_tools(model: &str) -> bool {
 
 /// Check if a model accepts `thinking: {type: "disabled"}`.
 ///
-/// Fable 5 / Mythos 5 keep adaptive thinking always on and reject `disabled`, so an
-/// explicit reasoning opt-out on those models must omit `thinking` instead of emitting it.
+/// Always-on Claude models reject `disabled`; omitting `thinking` preserves their default.
 pub fn supports_disabling_thinking(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     !is_always_on_thinking(&lower)

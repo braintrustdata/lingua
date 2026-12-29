@@ -1,0 +1,11 @@
+{
+  "model": "gpt-5.2",
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is 17 times 23?"
+    }
+  ],
+  "max_completion_tokens": 4096,
+  "reasoning_effort": "none"
+}

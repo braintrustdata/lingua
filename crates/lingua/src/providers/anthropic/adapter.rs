@@ -562,6 +562,8 @@ impl ProviderAdapter for AnthropicAdapter {
         // Both branches use output_config.format for structured output (never output_format).
         let reasoning_config = req.params.reasoning.as_ref();
         let reasoning_is_disabled = reasoning_config.is_some_and(reasoning_is_disabled);
+        let omit_disabled_thinking =
+            reasoning_is_disabled && !capabilities::supports_disabling_thinking(model);
         if reasoning_is_disabled
             && reasoning_config.is_some_and(|config| {
                 matches!(
@@ -637,12 +639,10 @@ impl ProviderAdapter for AnthropicAdapter {
                 })
                 .map_err(|e| TransformError::SerializationFailed(e.to_string()))?,
             )
+        } else if omit_disabled_thinking {
+            None
         } else if use_effort {
-            // These models think by default when `thinking` is omitted, so an explicit
-            // opt-out (effort=none / enabled=false) emits `thinking: {type: "disabled"}`.
-            // Fable 5 / Mythos 5 reject `disabled` (thinking is always on), so for those
-            // models omit `thinking` instead and preserve the always-on adaptive default.
-            if reasoning_is_disabled && capabilities::supports_disabling_thinking(model) {
+            if reasoning_is_disabled {
                 Some(
                     serde_json::to_value(&Thinking {
                         budget_tokens: None,
@@ -899,6 +899,9 @@ impl ProviderAdapter for AnthropicAdapter {
             }
         }
 
+        if omit_disabled_thinking {
+            obj.remove("thinking");
+        }
         // Enforce sampling policy after extras so they cannot restore removed parameters.
         capabilities::apply_model_transforms(model, &mut obj);
 
