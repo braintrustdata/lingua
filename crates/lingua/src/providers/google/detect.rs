@@ -78,6 +78,25 @@ mod tests {
     }
 
     #[test]
+    fn test_google_detect_accepts_image_png() {
+        let payload = json!({
+            "contents": [{"role": "user", "parts": [{"text": "Draw a cat"}]}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "responseFormat": {"image": {"mimeType": "IMAGE_PNG"}}
+            }
+        });
+
+        let parsed = try_parse_google(&payload).expect("IMAGE_PNG must be accepted");
+        let mime_type = parsed
+            .generation_config
+            .and_then(|config| config.response_format)
+            .and_then(|format| format.image)
+            .and_then(|image| image.mime_type);
+        assert_eq!(mime_type, Some(generated::ImageMimeType::ImagePng));
+    }
+
+    #[test]
     fn test_try_parse_google_accepts_numeric_schema_int64_fields() {
         let payload = json!({
             "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],

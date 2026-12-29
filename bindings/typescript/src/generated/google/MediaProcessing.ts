@@ -5,4 +5,4 @@
  * for video parts (`inline_data` or `file_data` with video mime). Non-video parts ignore
  * this field.
  */
-export type MediaProcessing = "AGENTIC" | "MEDIA_PROCESSING_UNSPECIFIED" | "STATIC";
+export type MediaProcessing = "AGENTIC" | "AUTO" | "MEDIA_PROCESSING_UNSPECIFIED" | "STATIC";

@@ -6,7 +6,7 @@ eliminating the need for explicit KNOWN_KEYS arrays.
 */
 
 use crate::providers::google::generated::{
-    Content, GenerationConfig, ServiceTier, Tool, ToolConfig,
+    Content, GenerationConfig, RequestCacheControl, ServiceTier, Tool, ToolConfig,
 };
 use crate::serde_json::Value;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,10 @@ pub struct GoogleParams {
 
     // === Caching ===
     pub cached_content: Option<String>,
+    /// Request-level control over Google's server-managed prefix cache. Provider-only state:
+    /// it is validity-coupled to `cached_content`, so it is typed here rather than laundered
+    /// through `extras`.
+    pub cache_control: Option<RequestCacheControl>,
 
     // === Service tier ===
     pub service_tier: Option<ServiceTier>,
@@ -55,6 +59,7 @@ pub struct GoogleParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::google::generated::CacheControlMode;
     use crate::serde_json;
     use crate::serde_json::json;
 
@@ -73,6 +78,24 @@ mod tests {
         assert_eq!(params.model, Some("gemini-pro".to_string()));
         assert!(params.generation_config.is_some());
         assert!(params.extras.is_empty());
+    }
+
+    #[test]
+    fn test_google_params_cache_control_is_typed() {
+        let json = json!({
+            "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+            "cacheControl": {"mode": "OFF"}
+        });
+
+        let params: GoogleParams = serde_json::from_value(json).unwrap();
+        let cache_control = params
+            .cache_control
+            .expect("cacheControl should deserialize into the typed field");
+        assert_eq!(cache_control.mode, Some(CacheControlMode::Off));
+        assert!(
+            params.extras.is_empty(),
+            "cacheControl must not be laundered through extras"
+        );
     }
 
     #[test]
