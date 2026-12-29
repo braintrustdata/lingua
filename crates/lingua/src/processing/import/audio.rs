@@ -16,6 +16,8 @@ use std::num::NonZeroU32;
 pub struct VoiceContext {
     /// Kept even when invalid, because any version marks the span as a voice session.
     pub schema_version: Option<Result<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     pub turn_id: Option<String>,
     pub reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +69,8 @@ struct Metadata {
     links: Option<json::Value>,
     #[serde(rename = "audio.schema.version")]
     schema_version: Option<json::Value>,
+    #[serde(rename = "audio.source_id")]
+    source_id: Option<json::Value>,
     #[serde(rename = "turn.id")]
     turn_id: Option<json::Value>,
     #[serde(rename = "turn.reply_to")]
@@ -149,6 +153,7 @@ pub(super) fn parse(
             String::deserialize(value)
                 .map_err(|error| format!("Invalid metadata.audio.schema.version: {error}"))
         }),
+        source_id: metadata_field(metadata.source_id, "audio.source_id", &mut header_errors),
         turn_id: metadata_field(metadata.turn_id, "turn.id", &mut header_errors),
         reply_to: metadata_field(metadata.reply_to, "turn.reply_to", &mut header_errors),
         interrupted: metadata_field(

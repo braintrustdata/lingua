@@ -3227,6 +3227,87 @@ fn merged_reply_keeps_distinct_speech_and_skips_duplicates() {
 }
 
 #[test]
+fn prefer_agent_turns_only_in_the_same_simulated_call() {
+    let mut spans = voice_sources();
+    spans.truncate(5);
+    spans[0]
+        .other
+        .insert("span_parents".into(), json::json!(["wrapper"]));
+    spans[4].output = Some(json::json!([{"role":"assistant","content":"Welcome"}]));
+    let empty = || [Value::Null, Value::Null, Value::Null];
+    spans.extend([
+        voice_span("call", "root", "Conversation", 0, empty()),
+        voice_span("wrapper", "call", "LiveKit agent", 0, empty()),
+        voice_span(
+            "sim",
+            "call",
+            "session",
+            0,
+            [
+                json!({"audio.schema.version":"3.0.0", "audio.timeline":{"origin_unix_ms":0}}),
+                Value::Null,
+                Value::Null,
+            ],
+        ),
+        voice_span(
+            "caller",
+            "sim",
+            "user_turn",
+            1,
+            [
+                json!({"turn.id":"caller"}),
+                json!([{"role":"user","content":"Hello!"}]),
+                Value::Null,
+            ],
+        ),
+        voice_span(
+            "mic",
+            "caller",
+            "user_speech",
+            1,
+            [
+                json!({"audio.source_id":"simulated-user"}),
+                Value::Null,
+                Value::Null,
+            ],
+        ),
+        voice_span("reply", "sim", "agent_turn", 3, empty()),
+        voice_span(
+            "heard",
+            "reply",
+            "agent_speech",
+            4,
+            [
+                Value::Null,
+                Value::Null,
+                json!([{"role":"assistant","content":"Welcome!"}]),
+            ],
+        ),
+    ]);
+
+    let result = load_voice(&spans, &spans).unwrap();
+    let turns = result[0]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["request_id"], "user");
+    assert_eq!(turns[0]["response_id"], "speech");
+    assert_eq!(turns[0]["work"][0]["id"], "stt");
+    assert_eq!(result[0]["recordings"].as_array().unwrap().len(), 2);
+
+    // Neither an empty agent session nor an agent in another call replaces the simulator.
+    let mut empty_agent = spans.clone();
+    empty_agent.drain(1..5);
+    spans[0]
+        .other
+        .insert("span_parents".into(), json::json!(["root"]));
+    for sources in [empty_agent, spans] {
+        let result = load_voice(&sources, &sources).unwrap();
+        let turns = result[0]["turns"].as_array().unwrap();
+        assert!(turns.iter().any(|turn| turn["request_id"] == "caller"));
+        assert!(turns.iter().any(|turn| turn["response_id"] == "heard"));
+    }
+}
+
+#[test]
 fn transcript_cannot_claim_another_sessions_turn() {
     let mut spans = voice_sources();
     spans.push(voice_span(

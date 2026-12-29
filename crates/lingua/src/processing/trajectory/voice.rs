@@ -262,7 +262,7 @@ pub(super) fn plan(
             && owner.tool.is_none()
             && owner.compaction.is_none()
     };
-    let kinds: Vec<_> = (0..spans.len())
+    let mut kinds: Vec<_> = (0..spans.len())
         .map(|index| {
             let span = &spans[index];
             let duplicate =
@@ -275,6 +275,39 @@ pub(super) fn plan(
                 })
         })
         .collect();
+    // A simulation and the agent SDK can both report both speakers. Keep the
+    // session spans for playback, but prefer the SDK's turns and attached work.
+    let simulators: HashSet<_> = (0..spans.len())
+        .filter(|&i| {
+            kinds[i] == Some(SpanKind::UserSpeech)
+                && spans[i].source.voice.source_id.as_deref() == Some("simulated-user")
+        })
+        .filter_map(|i| session_of[i])
+        .collect();
+    if !simulators.is_empty() {
+        // The agent may wrap its session in another span under the call.
+        let calls: HashSet<_> = simulators.iter().filter_map(|&s| parents[s]).collect();
+        let agent_calls: HashSet<_> = (0..spans.len())
+            .filter(|&i| kinds[i] == Some(SpanKind::AgentTurn))
+            .filter_map(|i| session_of[i])
+            .filter(|s| !simulators.contains(s))
+            .filter_map(|s| {
+                std::iter::successors(parents[s], |&i| parents[i])
+                    .take(spans.len())
+                    .find(|i| calls.contains(i))
+            })
+            .collect();
+        for (i, session) in session_of.iter().enumerate() {
+            if let Some(s) = *session
+                && i != s
+                && simulators.contains(&s)
+                && parents[s].is_some_and(|call| agent_calls.contains(&call))
+            {
+                kinds[i] = None;
+                plan.ignored.insert(i);
+            }
+        }
+    }
     let is_turn =
         |index: usize| matches!(kinds[index], Some(SpanKind::UserTurn | SpanKind::AgentTurn));
     let by_start = |a: &usize, b: &usize| {
