@@ -116,7 +116,7 @@ pub fn supports_chat_input_audio(model: &str) -> bool {
     let model = normalize_openai_model_name(model);
     CHAT_INPUT_AUDIO_MODELS.iter().any(|family| {
         model
-            .strip_prefix(family.as_str())
+            .strip_prefix(family)
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
     })
 }
