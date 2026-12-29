@@ -5,8 +5,9 @@ use crate::providers::openai::convert::{
     ChatCompletionRequestMessageContentExt, ChatCompletionRequestMessageExt,
 };
 use crate::providers::openai::generated::{InputItemContent, InputParam, Prompt, PromptVariable};
-use crate::serde_json::{Map, Value};
+use crate::serde_json::{self, Map, Value};
 use crate::universal::ReasoningEffort;
+use std::sync::LazyLock;
 
 /// Transforms required for specific model families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,16 +103,20 @@ pub fn supports_prompt_cache_breakpoint(model: &str) -> bool {
     )
 }
 
+static CHAT_INPUT_AUDIO_MODELS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("chat-input-audio-models.json"))
+        .expect("invalid chat-input-audio-models.json")
+});
+
 /// Whether a Chat Completions model is explicitly known to accept `input_audio` content.
 ///
 /// Keep this allowlist narrow: model schemas accept the content shape broadly, but most Chat
 /// Completions models reject audio input at request validation time.
 pub fn supports_chat_input_audio(model: &str) -> bool {
-    const FAMILIES: &[&str] = &include!("chat-input-audio-models.json");
     let model = normalize_openai_model_name(model);
-    FAMILIES.iter().any(|family| {
+    CHAT_INPUT_AUDIO_MODELS.iter().any(|family| {
         model
-            .strip_prefix(*family)
+            .strip_prefix(family.as_str())
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
     })
 }
