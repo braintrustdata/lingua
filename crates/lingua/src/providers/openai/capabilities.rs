@@ -107,13 +107,13 @@ pub fn supports_prompt_cache_breakpoint(model: &str) -> bool {
 /// Keep this allowlist narrow: model schemas accept the content shape broadly, but most Chat
 /// Completions models reject audio input at request validation time.
 pub fn supports_chat_input_audio(model: &str) -> bool {
+    const FAMILIES: &[&str] = &include!("chat-input-audio-models.json");
     let model = normalize_openai_model_name(model);
-    model == "gpt-4o-audio-preview"
-        || model.starts_with("gpt-4o-audio-preview-")
-        || model == "gpt-4o-mini-audio-preview"
-        || model.starts_with("gpt-4o-mini-audio-preview-")
-        || model == "gpt-audio"
-        || model.starts_with("gpt-audio-")
+    FAMILIES.iter().any(|family| {
+        model
+            .strip_prefix(*family)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,7 +403,7 @@ mod tests {
             assert!(supports_chat_input_audio(model), "model: {model}");
         }
 
-        for model in ["gpt-5-nano", "gpt-4o", "gpt-4.1"] {
+        for model in ["gpt-5-nano", "gpt-4o", "gpt-4.1", "gpt-audiobook"] {
             assert!(!supports_chat_input_audio(model), "model: {model}");
         }
     }
