@@ -76,6 +76,18 @@ fn root_schema(spec: &Value) -> Result<Value, Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("TypeSafe {name} has no required fields"))?;
         required.retain(|field| field.as_str() != Some("confidence"));
     }
+    definitions
+        .get_mut("Usage")
+        .and_then(|schema| schema.pointer_mut("/properties"))
+        .and_then(Value::as_object_mut)
+        .ok_or("TypeSafe Usage has no properties")?
+        .insert(
+            "output_tokens_details".into(),
+            serde_json::json!({
+                "type": "object",
+                "properties": {"reasoning_tokens": {"type": "integer"}}
+            }),
+        );
     definitions.insert(
         "RefusalAnswer".into(),
         serde_json::json!({

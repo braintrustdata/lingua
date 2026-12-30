@@ -826,6 +826,9 @@ pub fn system_one_response_to_universal(
         usage: Some(UniversalUsage {
             prompt_tokens: Some(usage.input_tokens),
             completion_tokens: Some(usage.output_tokens),
+            completion_reasoning_tokens: usage
+                .output_tokens_details
+                .and_then(|details| details.reasoning_tokens),
             total_tokens: Some(usage.input_tokens + usage.output_tokens),
             ..UniversalUsage::default()
         }),
