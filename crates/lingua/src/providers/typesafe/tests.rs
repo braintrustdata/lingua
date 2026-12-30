@@ -853,7 +853,7 @@ fn standardizes_supported_answers_next_to_skipped_vendor_answers() {
         let extracted = TypeSafeAdapter
             .request_questions(json!({"questions":{
                 "skipped":{"type":question_type,"instructions":"Unsupported?"},
-                "supported":{"type":"noul","instructions":"Supported?"}
+                "supported":{"type":"noul","instructions":"Is it present?","criteria":{"true":"Visible"}}
             }}))
             .unwrap();
         assert_eq!(extracted.skipped.len(), 1);
