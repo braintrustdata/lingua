@@ -2600,8 +2600,9 @@ pub struct Status {}
 #[cfg(test)]
 mod google_post_process_tests {
     use super::{
-        add_type_enum_lowercase_aliases, create_essential_google_schemas,
-        extract_type_name_from_ref, preserve_google_public_enum_variant_names, serde_json,
+        add_enum_lowercase_aliases, add_type_enum_lowercase_aliases,
+        create_essential_google_schemas, extract_type_name_from_ref,
+        preserve_google_public_enum_variant_names, serde_json,
     };
 
     fn discovery_spec_with_media_resolution_refs(refs: &[&str]) -> serde_json::Value {
@@ -2699,6 +2700,37 @@ mod google_post_process_tests {
 
         assert!(output.contains("#[serde(rename = \"STRING\", alias = \"string\")]\n    String,"));
         assert!(!output.contains("TypeString"));
+    }
+
+    /// Pins the alias pass for `ThinkingLevel` so a stale committed
+    /// `generated.rs` fails CI instead of silently narrowing wire acceptance.
+    #[test]
+    fn adds_lowercase_alias_to_every_thinking_level_bare_variant() {
+        let input = r#"pub enum ThinkingLevel {
+    High,
+    Low,
+    Medium,
+    Minimal,
+    #[serde(rename = "THINKING_LEVEL_UNSPECIFIED")]
+    ThinkingLevelUnspecified,
+    Xhigh,
+}"#;
+
+        let output = add_enum_lowercase_aliases(input, "ThinkingLevel");
+
+        for variant in ["High", "Low", "Medium", "Minimal", "Xhigh"] {
+            assert!(
+                output.contains(&format!(
+                    "#[serde(alias = \"{}\")]\n    {variant},",
+                    variant.to_lowercase()
+                )),
+                "{variant} should gain a lowercase alias:\n{output}"
+            );
+        }
+        assert!(output.contains(
+            "#[serde(rename = \"THINKING_LEVEL_UNSPECIFIED\")]\n    ThinkingLevelUnspecified,"
+        ));
+        assert!(!output.contains("alias = \"thinkinglevelunspecified\""));
     }
 
     #[test]

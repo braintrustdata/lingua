@@ -58,20 +58,65 @@ struct GoogleAssistantPartProviderOptions {
 /// Rejects Google part fields whose semantics depend on provider-owned
 /// execution or resources and therefore have no universal representation.
 pub(super) fn reject_google_provider_only_part(part: &GooglePart) -> Result<(), ConvertError> {
-    let field = if part.audio_transcription.is_some() {
+    let field = if part.audio_metadata.is_some() {
+        "audioMetadata"
+    } else if part.audio_transcription.is_some() {
         "audioTranscription"
+    } else if part.document_metadata.is_some() {
+        "documentMetadata"
+    } else if part.image_metadata.is_some() {
+        "imageMetadata"
     } else if part.media_processing.is_some() {
         "mediaProcessing"
     } else if part.speech_metadata.is_some() {
         "speechMetadata"
+    } else if part.spreadsheet_metadata.is_some() {
+        "spreadsheetMetadata"
+    } else if part
+        .video_metadata
+        .as_ref()
+        .is_some_and(|video| video.content_layers.is_some())
+    {
+        "videoMetadata.contentLayers"
     } else if part.tool_call.is_some() {
         "toolCall"
+    } else if let Some(nested) = part
+        .function_response
+        .as_ref()
+        .and_then(google_provider_only_function_response_part_field)
+    {
+        nested
     } else {
         return Ok(());
     };
     Err(ConvertError::UnsupportedMapping {
         from: format!("Google part {field}"),
         to: "Lingua universal message",
+    })
+}
+
+/// Reports the first media-ingestion directive carried by a `functionResponse`
+/// part. These parts are referenced from `functionResponse.response` by display
+/// name, so dropping them would forward a dangling `$ref` to the target.
+fn google_provider_only_function_response_part_field(
+    response: &GoogleFunctionResponse,
+) -> Option<&'static str> {
+    response.parts.iter().flatten().find_map(|part| {
+        if part.audio_metadata.is_some() {
+            Some("functionResponse.parts audioMetadata")
+        } else if part.document_metadata.is_some() {
+            Some("functionResponse.parts documentMetadata")
+        } else if part.media_processing.is_some() {
+            Some("functionResponse.parts mediaProcessing")
+        } else if part.media_resolution.is_some() {
+            Some("functionResponse.parts mediaResolution")
+        } else if part.spreadsheet_metadata.is_some() {
+            Some("functionResponse.parts spreadsheetMetadata")
+        } else if part.video_metadata.is_some() {
+            Some("functionResponse.parts videoMetadata")
+        } else {
+            None
+        }
     })
 }
 

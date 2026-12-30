@@ -8,6 +8,6 @@ import type { Level } from "./Level";
  */
 export type MediaResolution = { 
 /**
- * The tokenization quality used for given media. for Gemini API support .
+ * The tokenization quality used for given media.
  */
 level: Level | null, };
