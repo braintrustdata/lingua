@@ -95,6 +95,22 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
                 TARGET,
             ));
         }
+        if let Some(image) = &config.image_config {
+            // aspectRatio and imageSize describe the requested output geometry.
+            // background and task instead select a Google-hosted image pipeline.
+            if image.background.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig background",
+                    TARGET,
+                ));
+            }
+            if image.task.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.imageConfig task",
+                    TARGET,
+                ));
+            }
+        }
         if let Some(speech) = &config.speech_config {
             let speaker_voices = speech
                 .multi_speaker_voice_config
@@ -109,6 +125,12 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
             {
                 return Err(unsupported_google_field(
                     "generationConfig.speechConfig voiceConfig.voice",
+                    TARGET,
+                ));
+            }
+            if speech.text_normalization.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig textNormalization",
                     TARGET,
                 ));
             }
@@ -1301,10 +1323,15 @@ fn add_dummy_thought_signatures_for_transferred_function_call_history(messages: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processing::transform::{
+        TransformResult, transform_request, transform_response, transform_stream_chunk,
+    };
     use crate::providers::google::GenerateContentRequest;
+    use crate::providers::google::generated::{ImageMimeType, MediaProcessing};
     use crate::serde_json::json;
     use crate::universal::ReasoningEffort;
     use crate::universal::request::ToolChoiceMode;
+    use bytes::Bytes;
 
     #[test]
     fn test_google_detect_request() {
@@ -2646,11 +2673,6 @@ mod tests {
         response: Option<Value>,
         field: &str,
     ) {
-        use crate::processing::transform::{
-            TransformResult, transform_request, transform_response, transform_stream_chunk,
-        };
-        use bytes::Bytes;
-
         let adapter = GoogleAdapter;
         if let Some(request) = request {
             let bytes = Bytes::from(serde_json::to_vec(&request).unwrap());
@@ -2728,24 +2750,45 @@ mod tests {
             None,
             "audioTranscriptionConfig",
         );
+        let transcription = json!({
+            "audioTranscription": {
+                "speakerLabel": "spk_1",
+                "languageCode": "es-ES",
+                "text": "Hola"
+            }
+        });
+        let request = json!({
+            "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {
+                "role": "model",
+                "parts": [transcription.clone()]
+            }]
+        });
+        let response = json!({
+            "candidates": [{
+                "index": 0,
+                "content": {"role": "model", "parts": [transcription]}
+            }]
+        });
         assert_google_provider_only_passthrough(
-            Some(json!({
-                "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {
-                    "role": "model",
-                    "parts": [{"audioTranscription": {"text": "Hello"}}]
-                }]
-            })),
-            Some(json!({
-                "candidates": [{
-                    "index": 0,
-                    "content": {
-                        "role": "model",
-                        "parts": [{"audioTranscription": {"text": "Hello"}}]
-                    }
-                }]
-            })),
+            Some(request.clone()),
+            Some(response),
             "audioTranscription",
         );
+
+        // The passthrough above compares bytes, which unknown fields would also
+        // survive. Pin that the generated type actually models `languageCode`.
+        let typed: GenerateContentRequest =
+            serde_json::from_value(request).expect("request should deserialize");
+        let parts = typed.contents.expect("contents")[1]
+            .parts
+            .clone()
+            .expect("parts");
+        let transcription = parts[0]
+            .audio_transcription
+            .clone()
+            .expect("audioTranscription");
+        assert_eq!(transcription.language_code.as_deref(), Some("es-ES"));
+        assert_eq!(transcription.speaker_label.as_deref(), Some("spk_1"));
     }
 
     #[test]
@@ -2832,6 +2875,222 @@ mod tests {
                 }]
             })),
             "toolCall",
+        );
+    }
+
+    /// Wraps a single media part in the request, response and stream payloads so
+    /// each directive is checked on its own. The reject chain short-circuits on
+    /// the first matching field, so a shared fixture could mask an unguarded one.
+    fn assert_google_media_part_is_provider_only(part: Value, field: &str) {
+        assert_google_provider_only_passthrough(
+            Some(json!({"contents": [{"role": "user", "parts": [part.clone()]}]})),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {"role": "model", "parts": [part]}
+                }]
+            })),
+            field,
+        );
+    }
+
+    #[test]
+    fn test_google_part_media_metadata_native_passthrough() {
+        assert_google_media_part_is_provider_only(
+            json!({
+                "fileData": {"fileUri": "gs://b/a.mp3", "mimeType": "audio/mpeg"},
+                "audioMetadata": {"startOffset": "1.5s", "endOffset": "9s"}
+            }),
+            "audioMetadata",
+        );
+        assert_google_media_part_is_provider_only(
+            json!({
+                "fileData": {"fileUri": "gs://b/d.pdf", "mimeType": "application/pdf"},
+                "documentMetadata": {
+                    "startPage": 2,
+                    "endPage": 7,
+                    "contentLayers": ["PAGE_TEXT"]
+                }
+            }),
+            "documentMetadata",
+        );
+        assert_google_media_part_is_provider_only(
+            json!({
+                "inlineData": {"mimeType": "image/png", "data": "AAAA"},
+                "imageMetadata": {"referenceType": "MASK"}
+            }),
+            "imageMetadata",
+        );
+        assert_google_media_part_is_provider_only(
+            json!({
+                "fileData": {
+                    "fileUri": "gs://b/s.xlsx",
+                    "mimeType": "application/vnd.ms-excel"
+                },
+                "spreadsheetMetadata": {
+                    "sheetIndex": 1,
+                    "visibleCells": "A1:D10",
+                    "contentLayers": ["FORMULAS"]
+                }
+            }),
+            "spreadsheetMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_video_metadata_content_layers_native_passthrough() {
+        assert_google_media_part_is_provider_only(
+            json!({
+                "fileData": {"fileUri": "gs://b/v.mp4", "mimeType": "video/mp4"},
+                "videoMetadata": {"contentLayers": ["TRANSCRIPT"]}
+            }),
+            "videoMetadata.contentLayers",
+        );
+    }
+
+    #[test]
+    fn test_google_function_response_part_media_metadata_native_passthrough() {
+        for (name, metadata) in [
+            ("audioMetadata", json!({"startOffset": "0s"})),
+            ("documentMetadata", json!({"startPage": 1})),
+            ("mediaProcessing", json!("AUTO")),
+            ("mediaResolution", json!({"level": "MEDIA_RESOLUTION_LOW"})),
+            ("spreadsheetMetadata", json!({"sheetIndex": 1})),
+            ("videoMetadata", json!({"contentLayers": ["FRAMES"]})),
+        ] {
+            // The response references the part by display name, so a silent drop
+            // would forward a dangling $ref to the target provider.
+            assert_google_media_part_is_provider_only(
+                json!({
+                    "functionResponse": {
+                        "id": "call_1",
+                        "name": "render_chart",
+                        "response": {"image": {"$ref": "chart"}},
+                        "parts": [{
+                            "inlineData": {
+                                "mimeType": "image/png",
+                                "data": "AAAA",
+                                "displayName": "chart"
+                            },
+                            name: metadata
+                        }]
+                    }
+                }),
+                &format!("functionResponse.parts {name}"),
+            );
+        }
+    }
+
+    #[test]
+    fn test_google_media_processing_auto_native_passthrough() {
+        assert_google_media_part_is_provider_only(
+            json!({
+                "fileData": {"fileUri": "gs://b/v.mp4", "mimeType": "video/mp4"},
+                "mediaProcessing": "AUTO"
+            }),
+            "mediaProcessing",
+        );
+
+        let typed: GenerateContentRequest = serde_json::from_value(json!({
+            "contents": [{
+                "role": "user",
+                "parts": [{"text": "Hi", "mediaProcessing": "AUTO"}]
+            }]
+        }))
+        .expect("AUTO is a native MediaProcessing value");
+        let parts = typed.contents.expect("contents")[0]
+            .parts
+            .clone()
+            .expect("parts");
+        assert_eq!(parts[0].media_processing, Some(MediaProcessing::Auto));
+    }
+
+    #[test]
+    fn test_google_image_config_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "A red dot"}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"background": "TRANSPARENT"}
+                }
+            })),
+            None,
+            "imageConfig",
+        );
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Sharpen this"}]}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"task": "UPSCALE"}
+                }
+            })),
+            None,
+            "imageConfig",
+        );
+    }
+
+    #[test]
+    fn test_google_image_png_response_mime_type_native_passthrough() {
+        // IMAGE_PNG only widens an output-format enum: it stays natively
+        // accepted and must not become a cross-provider rejection.
+        let request = json!({
+            "contents": [{"role": "user", "parts": [{"text": "A red dot"}]}],
+            "generationConfig": {
+                "responseFormat": {"image": {"mimeType": "IMAGE_PNG"}}
+            }
+        });
+        let typed: GenerateContentRequest =
+            serde_json::from_value(request.clone()).expect("IMAGE_PNG is a native mime variant");
+        let image = typed
+            .generation_config
+            .and_then(|config| config.response_format)
+            .and_then(|format| format.image)
+            .expect("image response format");
+        assert_eq!(image.mime_type, Some(ImageMimeType::ImagePng));
+
+        let bytes = Bytes::from(serde_json::to_vec(&request).unwrap());
+        let result = transform_request(bytes.clone(), ProviderFormat::Google, None).unwrap();
+        assert!(matches!(result.result, TransformResult::PassThrough(ref b) if *b == bytes));
+    }
+
+    #[test]
+    fn test_google_speech_text_normalization_native_passthrough() {
+        // No voiceConfig.voice here: the guard must no longer be voice-only.
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Read aloud"}]}],
+                "generationConfig": {
+                    "speechConfig": {
+                        "languageCode": "en-US",
+                        "textNormalization": "DISABLED"
+                    }
+                }
+            })),
+            None,
+            "textNormalization",
+        );
+    }
+
+    #[test]
+    fn test_google_thinking_level_accepts_canonical_and_lowercase_xhigh() {
+        for wire in ["XHIGH", "xhigh"] {
+            let typed: GenerateContentRequest = serde_json::from_value(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Hi"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": wire}}
+            }))
+            .unwrap_or_else(|e| panic!("thinkingLevel {wire} should deserialize: {e}"));
+            let level = typed
+                .generation_config
+                .and_then(|config| config.thinking_config)
+                .and_then(|thinking| thinking.thinking_level);
+            assert_eq!(level, Some(ThinkingLevel::Xhigh));
+        }
+
+        assert_eq!(
+            serde_json::to_value(ThinkingLevel::Xhigh).unwrap(),
+            json!("XHIGH")
         );
     }
 }
