@@ -400,7 +400,11 @@ fn converts_system_one_answers_in_question_order() {
                 "0": {"type": "choice", "choice": "true", "confidence": 0.5,
                     "probabilities": {"unsure": 0.125, "true": 0.75, "false": 0.125}}
             },
-            "usage": {"input_tokens": 120, "output_tokens": 3}
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 10,
+                "output_tokens_details": {"reasoning_tokens": 7}
+            }
         }),
     )
     .unwrap();
@@ -425,9 +429,9 @@ fn converts_system_one_answers_in_question_order() {
             "usage": {
                 "input_tokens": 120,
                 "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
-                "output_tokens": 3,
-                "output_tokens_details": {"reasoning_tokens": 0},
-                "total_tokens": 123
+                "output_tokens": 10,
+                "output_tokens_details": {"reasoning_tokens": 7},
+                "total_tokens": 130
             }
         })
     );

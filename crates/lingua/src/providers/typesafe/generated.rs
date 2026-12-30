@@ -385,9 +385,29 @@ pub struct Usage {
     pub input_tokens: i64,
     ///Number of output tokens used to answer the questions. Output tokens are currently free of charge.
     pub output_tokens: i64,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub output_tokens_details: ::std::option::Option<UsageOutputTokensDetails>,
 }
 impl ::std::convert::From<&Usage> for Usage {
     fn from(value: &Usage) -> Self {
         value.clone()
+    }
+}
+///`UsageOutputTokensDetails`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct UsageOutputTokensDetails {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reasoning_tokens: ::std::option::Option<i64>,
+}
+impl ::std::convert::From<&UsageOutputTokensDetails> for UsageOutputTokensDetails {
+    fn from(value: &UsageOutputTokensDetails) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for UsageOutputTokensDetails {
+    fn default() -> Self {
+        Self {
+            reasoning_tokens: Default::default(),
+        }
     }
 }
