@@ -184,7 +184,6 @@ pub struct PromptCacheBreakpoint {
     pub mode: PromptCacheBreakpointMode,
 }
 
-/// The breakpoint mode. Always `explicit`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "openai/")]
@@ -302,9 +301,6 @@ pub enum PromptCacheOptionsMode {
     Implicit,
 }
 
-/// The minimum lifetime applied to every implicit and explicit cache breakpoint written by
-/// the request. Defaults to `30m`, which is currently the only supported value. The backend
-/// may retain cache entries for longer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "openai/")]
 pub enum Ttl {
@@ -408,11 +404,6 @@ pub struct ScoreLevelParam {
     pub label: String,
 }
 
-/// The type of the object. Always `predicate`.
-///
-/// The type of the object. Always `choice`.
-///
-/// The type of the object. Always `score`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "openai/")]
@@ -464,13 +455,6 @@ pub struct AnswerResource {
     pub score: Option<f64>,
 }
 
-/// The type of the object. Always `predicate`.
-///
-/// The type of the object. Always `choice`.
-///
-/// The type of the object. Always `score`.
-///
-/// The type of the object. Always `refusal`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "openai/")]
