@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::vec::Vec;
 use ts_rs::TS;
 
@@ -295,7 +296,7 @@ pub struct OpaqueItem {
     /// Position in the source array, or None when the payload itself is opaque.
     pub index: Option<usize>,
     #[ts(type = "unknown")]
-    pub value: Value,
+    pub value: Arc<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<OpaqueItemKind>,

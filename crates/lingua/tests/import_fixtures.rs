@@ -170,7 +170,7 @@ fn namespaced_tool_output_keeps_adjacent_messages_and_opaque_position() {
             [Message::User { .. }, Message::Assistant { .. }]
         ));
         assert!(
-            matches!(parsed.opaque_input.as_slice(), [OpaqueItem { index: Some(1), value, .. }] if value == &result)
+            matches!(parsed.opaque_input.as_slice(), [OpaqueItem { index: Some(1), value, .. }] if **value == result)
         );
     }
 }
