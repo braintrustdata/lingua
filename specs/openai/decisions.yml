@@ -38,12 +38,10 @@ components:
           minItems: 0
           type: array
         type:
+          const: choice
           default: choice
           description: The type of the object. Always `choice`.
-          enum:
-          - choice
           type: string
-          x-stainless-const: true
       required:
       - type
       - name
@@ -62,12 +60,10 @@ components:
         probability:
           type: number
         type:
+          const: predicate
           default: predicate
           description: The type of the object. Always `predicate`.
-          enum:
-          - predicate
           type: string
-          x-stainless-const: true
       required:
       - type
       - name
@@ -83,12 +79,10 @@ components:
           - string
           - 'null'
         type:
+          const: refusal
           default: refusal
           description: The type of the object. Always `refusal`.
-          enum:
-          - refusal
           type: string
-          x-stainless-const: true
       required:
       - type
       - name
@@ -112,12 +106,10 @@ components:
         score:
           type: number
         type:
+          const: score
           default: score
           description: The type of the object. Always `score`.
-          enum:
-          - score
           type: string
-          x-stainless-const: true
       required:
       - type
       - name
@@ -228,17 +220,13 @@ components:
           - type: 'null'
           description: The phase of an assistant message.
         role:
+          const: assistant
           default: assistant
-          enum:
-          - assistant
           type: string
-          x-stainless-const: true
         type:
+          const: message
           default: message
-          enum:
-          - message
           type: string
-          x-stainless-const: true
       required:
       - role
       - content
@@ -304,11 +292,9 @@ components:
           - $ref: '#/components/schemas/FunctionCallStatusParam'
           - type: 'null'
         type:
+          const: custom_tool_call
           default: custom_tool_call
-          enum:
-          - custom_tool_call
           type: string
-          x-stainless-const: true
       required:
       - call_id
       - name
@@ -335,11 +321,9 @@ components:
           - $ref: '#/components/schemas/FunctionCallStatusParam'
           - type: 'null'
         type:
+          const: custom_tool_call_output
           default: custom_tool_call_output
-          enum:
-          - custom_tool_call_output
           type: string
-          x-stainless-const: true
       required:
       - call_id
       - output
@@ -366,17 +350,13 @@ components:
         content:
           $ref: '#/components/schemas/DecisionInputDeveloperContent'
         role:
+          const: developer
           default: developer
-          enum:
-          - developer
           type: string
-          x-stainless-const: true
         type:
+          const: message
           default: message
-          enum:
-          - message
           type: string
-          x-stainless-const: true
       required:
       - role
       - content
@@ -404,7 +384,7 @@ components:
           pattern: ^[a-zA-Z0-9_.-]+$
           type: string
         namespace:
-          maxLength: 64
+          maxLength: 128
           minLength: 1
           pattern: ^[a-zA-Z0-9_-]+$
           type:
@@ -415,11 +395,9 @@ components:
           - $ref: '#/components/schemas/FunctionCallStatusParam'
           - type: 'null'
         type:
+          const: function_call
           default: function_call
-          enum:
-          - function_call
           type: string
-          x-stainless-const: true
       required:
       - call_id
       - name
@@ -446,11 +424,9 @@ components:
           - $ref: '#/components/schemas/FunctionCallStatusParam'
           - type: 'null'
         type:
+          const: function_call_output
           default: function_call_output
-          enum:
-          - function_call_output
           type: string
-          x-stainless-const: true
       required:
       - call_id
       - output
@@ -477,12 +453,10 @@ components:
           description: Marks the exact end of a reusable prompt prefix. The breakpoint inherits its TTL from the request's `prompt_cache_options.ttl`; the boundary is not rounded to a token block.
           properties:
             mode:
+              const: explicit
               default: explicit
               description: The breakpoint mode. Always `explicit`.
-              enum:
-              - explicit
               type: string
-              x-stainless-const: true
           required:
           - mode
           title: Prompt cache breakpoint
@@ -490,11 +464,9 @@ components:
           - object
           - 'null'
         type:
+          const: input_image
           default: input_image
-          enum:
-          - input_image
           type: string
-          x-stainless-const: true
       required:
       - image_url
       - type
@@ -527,11 +499,9 @@ components:
             minItems: 0
             type: array
         type:
+          const: input_json
           default: input_json
-          enum:
-          - input_json
           type: string
-          x-stainless-const: true
       required:
       - type
       - data
@@ -563,11 +533,9 @@ components:
           minLength: 0
           type: string
         type:
+          const: output_text
           default: output_text
-          enum:
-          - output_text
           type: string
-          x-stainless-const: true
       required:
       - type
       - text
@@ -580,11 +548,9 @@ components:
           minLength: 0
           type: string
         type:
+          const: refusal
           default: refusal
-          enum:
-          - refusal
           type: string
-          x-stainless-const: true
       required:
       - type
       - refusal
@@ -596,17 +562,13 @@ components:
         content:
           $ref: '#/components/schemas/DecisionInputDeveloperContent'
         role:
+          const: system
           default: system
-          enum:
-          - system
           type: string
-          x-stainless-const: true
         type:
+          const: message
           default: message
-          enum:
-          - message
           type: string
-          x-stainless-const: true
       required:
       - role
       - content
@@ -619,12 +581,10 @@ components:
           description: Marks the exact end of a reusable prompt prefix. The breakpoint inherits its TTL from the request's `prompt_cache_options.ttl`; the boundary is not rounded to a token block.
           properties:
             mode:
+              const: explicit
               default: explicit
               description: The breakpoint mode. Always `explicit`.
-              enum:
-              - explicit
               type: string
-              x-stainless-const: true
           required:
           - mode
           title: Prompt cache breakpoint
@@ -636,11 +596,9 @@ components:
           minLength: 0
           type: string
         type:
+          const: input_text
           default: input_text
-          enum:
-          - input_text
           type: string
-          x-stainless-const: true
       required:
       - type
       - text
@@ -676,17 +634,13 @@ components:
         content:
           $ref: '#/components/schemas/DecisionInputContent'
         role:
+          const: user
           default: user
-          enum:
-          - user
           type: string
-          x-stainless-const: true
         type:
+          const: message
           default: message
-          enum:
-          - message
           type: string
-          x-stainless-const: true
       required:
       - role
       - content
@@ -708,11 +662,9 @@ components:
           pattern: ^(data:|https?://)
           type: string
         type:
+          const: input_image
           default: input_image
-          enum:
-          - input_image
           type: string
-          x-stainless-const: true
       required:
       - image_url
       - type
@@ -741,11 +693,9 @@ components:
           minLength: 0
           type: string
         type:
+          const: input_text
           default: input_text
-          enum:
-          - input_text
           type: string
-          x-stainless-const: true
       required:
       - type
       - text
@@ -781,12 +731,10 @@ components:
               - string
               - 'null'
             ttl:
+              const: 30m
               default: 30m
               description: The minimum lifetime applied to every implicit and explicit cache breakpoint written by the request. Defaults to `30m`, which is currently the only supported value. The backend may retain cache entries for longer.
-              enum:
-              - 30m
               type: string
-              x-stainless-const: true
           title: Prompt cache options
           type:
           - object
@@ -920,12 +868,10 @@ components:
           minLength: 0
           type: string
         type:
+          const: choice
           default: choice
           description: The type of the object. Always `choice`.
-          enum:
-          - choice
           type: string
-          x-stainless-const: true
       required:
       - type
       - instructions
@@ -950,12 +896,10 @@ components:
           minLength: 0
           type: string
         type:
+          const: predicate
           default: predicate
           description: The type of the object. Always `predicate`.
-          enum:
-          - predicate
           type: string
-          x-stainless-const: true
       required:
       - type
       - instructions
@@ -985,12 +929,10 @@ components:
           minLength: 0
           type: string
         type:
+          const: score
           default: score
           description: The type of the object. Always `score`.
-          enum:
-          - score
           type: string
-          x-stainless-const: true
       required:
       - type
       - instructions
