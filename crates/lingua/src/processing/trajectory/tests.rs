@@ -207,6 +207,12 @@ fn unrecorded_tool_results_are_kept_once() {
     }
 }
 
+impl SharedHistory for Vec<HistoryItem> {
+    fn item(&self, id: u32) -> &HistoryItem {
+        &self[id as usize]
+    }
+}
+
 #[test]
 fn prepared_history_preserves_turn_boundaries_and_message_keys() {
     let mut source = span(
@@ -227,24 +233,35 @@ fn prepared_history_preserves_turn_boundaries_and_message_keys() {
     let imported = import_span_with_options(source.clone(), options).unwrap();
     let expected = PreparedSpan::new(imported).unwrap();
     let input = source.input.take().unwrap();
-    let items = input
+    let mut items = input
         .as_array()
         .unwrap()
         .iter()
         .enumerate()
         .map(|(index, item)| HistoryItem::prepare(item, index))
         .collect::<Vec<_>>();
-    let history: Vec<_> = items.iter().collect();
+    let ids: Vec<_> = (0..items.len() as u32).collect();
+    items.push(HistoryItem::prepare(
+        &json::json!({"role":"unknown","content":"?"}),
+        0,
+    ));
+    let unsupported = ids.len() as u32;
+    let history: Arc<dyn SharedHistory> = Arc::new(items);
 
     let stripped = import_span_with_options(source, options).unwrap();
-    let unsupported = HistoryItem::prepare(&json::json!({"role":"unknown","content":"?"}), 0);
     assert!(
-        PreparedSpan::from_history(stripped.clone(), &[history[0], &unsupported], || &input)
+        PreparedSpan::from_history(stripped.clone(), &history, &[0, unsupported], || &input)
             .is_none()
     );
-    let actual = PreparedSpan::from_history(stripped, &history, || &input)
+    let mut actual = PreparedSpan::from_history(stripped, &history, &ids, || &input)
         .unwrap()
         .unwrap();
+    // Messages that are only history stay in the shared copy until a request has to show them.
+    assert_eq!(
+        actual.input.len(),
+        expected.input.iter().filter(|m| !m.history_only).count()
+    );
+    actual.load_history();
     assert_eq!(actual.input_keys, expected.input_keys);
     let describe = |s: &PreparedSpan| {
         s.input

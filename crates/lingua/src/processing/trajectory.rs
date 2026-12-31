@@ -8,7 +8,8 @@ pub use stream::{
 
 use crate::UniversalUsage;
 use crate::processing::import::{
-    HistoryItem, ImportValue, ImportedSpan, OpaqueItem, SpanContext, VoicePayload, is_instruction,
+    HistoryItem, HistoryMessage, HistoryRole, ImportValue, ImportedSpan, OpaqueItem, SharedHistory,
+    SpanContext, VoicePayload, is_instruction,
 };
 use crate::processing::message_dedup_hash;
 use crate::serde_json as json;
@@ -55,7 +56,10 @@ pub struct PreparedSpan {
     span_id: String,
     start: DateTime<Utc>,
     source: SpanContext,
+    /// Without the messages that are only history if they are in `shared`.
     input: Vec<RequestMessage>,
+    shared: Option<SharedInput>,
+    bounds: InputBounds,
     input_keys: Vec<u64>,
     standalone_request: bool,
     output: Vec<Message>,
@@ -78,22 +82,86 @@ struct RequestMessage {
     history_only: bool,
 }
 
+/// A request whose messages are stored outside of it.
+#[derive(Clone)]
+struct SharedInput {
+    history: Arc<dyn SharedHistory>,
+    ids: Box<[u32]>,
+}
+
+impl std::fmt::Debug for SharedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedInput")
+            .field("ids", &self.ids)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InputBounds {
+    /// Index after the last assistant message.
+    history_end: usize,
+    /// Index after the last assistant message before the last user message.
+    current_start: usize,
+}
+
+impl InputBounds {
+    fn input<'a>(
+        self,
+        messages: impl Iterator<Item = &'a HistoryMessage>,
+        analysis: bool,
+        include_history: bool,
+    ) -> Vec<RequestMessage> {
+        let mut input = Vec::new();
+        let mut keys = 0;
+        for (index, item) in messages.enumerate() {
+            let context = item.is_context();
+            let request = analysis
+                || (index >= self.current_start
+                    && !matches!(item.role, HistoryRole::Tool | HistoryRole::Assistant))
+                || item.role == HistoryRole::Instruction;
+            if request || include_history {
+                input.push(RequestMessage {
+                    message: item.message.clone(),
+                    history_index: (!context).then_some(keys),
+                    context,
+                    current: index >= self.history_end,
+                    history_only: !request,
+                });
+            }
+            keys += usize::from(!context);
+        }
+        input
+    }
+}
+
 impl PreparedSpan {
     pub fn new(mut span: ImportedSpan) -> Result<Self> {
-        let input = std::mem::take(&mut span.input);
-        Self::prepare(span, input, &[])
+        let context: HashSet<_> = span.context_messages.iter().copied().collect();
+        let messages: Vec<_> = std::mem::take(&mut span.input)
+            .into_iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let context = context.contains(&index);
+                let interruption = span.interruption_messages.contains(&index);
+                HistoryMessage::new(message, context, interruption)
+            })
+            .collect();
+        Self::prepare(span, &messages.iter().collect::<Vec<_>>(), None)
     }
 
     pub fn from_history<V: ImportValue>(
         mut span: ImportedSpan,
-        entries: &[&HistoryItem],
+        history: &Arc<dyn SharedHistory>,
+        ids: &[u32],
         input: impl FnOnce() -> V,
     ) -> Option<Result<Self>> {
+        let entries: Vec<_> = ids.iter().map(|&id| history.item(id)).collect();
         if !span.input.is_empty()
             || span.header.kind != "llm"
             || span.header.compaction.is_some()
             || span.header.voice.schema_version.is_some()
-            || !HistoryItem::can_reuse(entries, input)
+            || !HistoryItem::can_reuse(&entries, input)
             || !entries.iter().any(|x| !x.messages.is_empty())
             || (entries.iter().any(|x| !x.errors.is_empty())
                 && entries.iter().all(|x| x.opaque.is_empty()))
@@ -101,21 +169,11 @@ impl PreparedSpan {
             return None;
         }
         let mut messages = Vec::with_capacity(entries.len());
-        let mut keys = Vec::with_capacity(entries.len());
         let mut warnings = Vec::new();
-        for item in entries {
+        for item in &entries {
             span.opaque_input.extend_from_slice(&item.opaque);
             warnings.extend(item.warnings.iter().map(|s| format!("input: {s}")));
-            for (msg, context, interruption, key) in &item.messages {
-                if *context {
-                    span.context_messages.push(messages.len());
-                }
-                if *interruption {
-                    span.interruption_messages.push(messages.len());
-                }
-                messages.push(Arc::clone(msg));
-                keys.push(*key);
-            }
+            messages.extend(&item.messages);
         }
         warnings.extend(
             entries
@@ -125,13 +183,17 @@ impl PreparedSpan {
         );
         warnings.append(&mut span.warnings);
         span.warnings = warnings;
-        Some(Self::prepare(span, messages, &keys))
+        let shared = SharedInput {
+            history: history.clone(),
+            ids: ids.into(),
+        };
+        Some(Self::prepare(span, &messages, Some(shared)))
     }
 
-    fn prepare<M: std::borrow::Borrow<Message> + Into<Arc<Message>>>(
+    fn prepare(
         span: ImportedSpan,
-        messages: Vec<M>,
-        keys: &[u64],
+        messages: &[&HistoryMessage],
+        shared: Option<SharedInput>,
     ) -> Result<Self> {
         let mut source = span.header;
         let id = source.id.take().ok_or("Missing trajectory span id")?;
@@ -144,56 +206,38 @@ impl PreparedSpan {
             .start
             .take()
             .ok_or_else(|| format!("Missing or invalid timestamp for trajectory span {id}"))?;
-        let source_context: HashSet<_> = span.context_messages.into_iter().collect();
-        let history_end = messages
-            .iter()
-            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
-            .map_or(0, |index| index + 1);
+        let assistant = |message: &&HistoryMessage| message.role == HistoryRole::Assistant;
         let last_user = messages
             .iter()
-            .enumerate()
-            .rfind(|(index, message)| {
-                matches!(message.borrow(), Message::User { .. }) && !source_context.contains(index)
-            })
-            .map(|(index, _)| index);
-        let current_start = messages[..last_user.unwrap_or(messages.len())]
+            .rposition(|message| message.role == HistoryRole::User && !message.context);
+        let bounds = InputBounds {
+            history_end: messages
+                .iter()
+                .rposition(assistant)
+                .map_or(0, |index| index + 1),
+            current_start: messages[..last_user.unwrap_or(messages.len())]
+                .iter()
+                .rposition(assistant)
+                .map_or(0, |index| index + 1),
+        };
+        let standalone_request = messages
             .iter()
-            .rposition(|message| matches!(message.borrow(), Message::Assistant { .. }))
-            .map_or(0, |index| index + 1);
-        let standalone_request = messages.iter().all(|message| {
-            matches!(message.borrow(), Message::User { .. }) || is_instruction(message.borrow())
-        });
+            .all(|message| matches!(message.role, HistoryRole::User | HistoryRole::Instruction));
         let mut input_keys = Vec::with_capacity(messages.len());
-        let mut input = Vec::with_capacity(messages.len());
         let mut interruption_offsets = Vec::new();
-        for (index, item) in messages.into_iter().enumerate() {
-            let message = item.borrow();
-            if index >= current_start && span.interruption_messages.contains(&index) {
+        for (index, message) in messages.iter().enumerate() {
+            if index >= bounds.current_start && message.interruption {
                 interruption_offsets.push(input_keys.len());
             }
-            let context = source_context.contains(&index) || is_instruction(message);
-            let key_index = (!context).then_some(input_keys.len());
-            if !context {
-                input_keys.push(
-                    keys.get(index)
-                        .copied()
-                        .unwrap_or_else(|| message_dedup_hash(message)),
-                );
-            }
-            let request = source.analysis
-                || (index >= current_start
-                    && !matches!(message, Message::Tool { .. } | Message::Assistant { .. }))
-                || is_instruction(message);
-            if request || source.kind == "llm" {
-                input.push(RequestMessage {
-                    message: item.into(),
-                    history_index: key_index,
-                    context,
-                    current: index >= history_end,
-                    history_only: !request,
-                });
+            if !message.is_context() {
+                input_keys.push(message.key);
             }
         }
+        let input = bounds.input(
+            messages.iter().copied(),
+            source.analysis,
+            source.kind == "llm" && shared.is_none(),
+        );
         let failure = (!span.errors.is_empty()).then(|| ImportFailure {
             root_span_id: root_span_id.clone(),
             span_id: id.clone(),
@@ -207,6 +251,8 @@ impl PreparedSpan {
             start,
             source,
             input,
+            shared,
+            bounds,
             output: span.output,
             opaque_input: span.opaque_input,
             opaque_output: span.opaque_output,
@@ -221,8 +267,17 @@ impl PreparedSpan {
         })
     }
 
+    /// Adds the messages that are only history to the input.
+    fn load_history(&mut self) {
+        if let Some(SharedInput { history, ids }) = self.shared.take() {
+            let messages = ids.iter().flat_map(|&id| &history.item(id).messages);
+            self.input = self.bounds.input(messages, self.source.analysis, true);
+        }
+    }
+
     fn release_payload(&mut self) {
         self.input = Vec::new();
+        self.shared = None;
         self.input_keys = Vec::new();
         self.output = Vec::new();
         self.interruption_offsets = Vec::new();
