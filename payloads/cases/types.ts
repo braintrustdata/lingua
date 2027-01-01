@@ -209,7 +209,8 @@ export type SystemOneQuestion =
     };
 
 export interface SystemOneRequest {
-  model: string;
+  // Optional in the spec: the model may instead be supplied out of band.
+  model?: string;
   state: SystemOneEntry;
   assets?: Record<
     string,
