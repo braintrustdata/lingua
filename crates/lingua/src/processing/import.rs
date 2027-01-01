@@ -46,6 +46,7 @@ pub use span::{
     ImportedSpan, SpanContext, SpanFields, TRAJECTORY_METADATA_FIELDS, import_span,
     import_span_with_options,
 };
+use std::sync::Arc;
 
 pub(crate) fn is_instruction(message: &Message) -> bool {
     matches!(
@@ -371,7 +372,7 @@ pub(crate) enum HistoryRole {
 
 /// A request message with what a trajectory checks in every request that repeats it.
 pub(crate) struct HistoryMessage {
-    pub message: std::sync::Arc<Message>,
+    pub message: Arc<Message>,
     pub role: HistoryRole,
     pub context: bool,
     pub interruption: bool,
@@ -395,7 +396,7 @@ impl HistoryMessage {
             role,
             context,
             interruption,
-            message: std::sync::Arc::new(message),
+            message: Arc::new(message),
         }
     }
 
@@ -505,7 +506,7 @@ fn import_mixed_message_item<V: ImportValue>(
         if !import.discard_opaque {
             import.opaque.push(OpaqueItem {
                 index: Some(index),
-                value: item.to_value().into_owned(),
+                value: Arc::new(item.to_value().into_owned()),
                 kind,
                 is_metadata: false,
             });
@@ -562,7 +563,7 @@ fn import_mixed_message_item<V: ImportValue>(
         if !import.discard_opaque {
             import.opaque.push(OpaqueItem {
                 index: Some(index),
-                value: item.to_value().into_owned(),
+                value: Arc::new(item.to_value().into_owned()),
                 kind: None,
                 is_metadata: true,
             });
@@ -576,7 +577,7 @@ fn import_mixed_message_item<V: ImportValue>(
         if import.options.preserve_unsupported && !import.discard_opaque {
             import.opaque.push(OpaqueItem {
                 index: Some(index),
-                value: item.to_value().into_owned(),
+                value: Arc::new(item.to_value().into_owned()),
                 kind: None,
                 is_metadata: false,
             });
@@ -1220,7 +1221,7 @@ fn import_span_messages(
         if kind.is_some() {
             import.opaque.push(OpaqueItem {
                 index: None,
-                value,
+                value: Arc::new(value),
                 kind,
                 is_metadata: false,
             });
@@ -1238,7 +1239,7 @@ fn import_span_messages(
             if options.preserve_unsupported {
                 import.opaque.push(OpaqueItem {
                     index: None,
-                    value,
+                    value: Arc::new(value),
                     kind: None,
                     is_metadata: false,
                 });

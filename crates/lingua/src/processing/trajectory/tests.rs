@@ -1272,11 +1272,11 @@ fn preserves_opaque_items_without_weakening_strict_imports() {
     assert!(matches!(imported.input.as_slice(), [Message::User { .. }]));
     assert_eq!(imported.opaque_input.len(), 1);
     assert_eq!(imported.opaque_input[0].index, Some(0));
-    assert_eq!(imported.opaque_input[0].value, source.input.unwrap()[0]);
-    assert_eq!(imported.opaque_output[0].value, source.output.unwrap()[0]);
+    assert_eq!(*imported.opaque_input[0].value, source.input.unwrap()[0]);
+    assert_eq!(*imported.opaque_output[0].value, source.output.unwrap()[0]);
     assert!(imported.header_only().opaque_input.is_empty());
     let item = crate::providers::openai::generated::InputItem::deserialize(
-        &imported.opaque_input[0].value,
+        imported.opaque_input[0].value.as_ref(),
     )
     .unwrap();
     assert!(
@@ -1344,7 +1344,7 @@ fn check_preserved_metadata_fixture(fixture: &str) {
     assert!(matches!(imported.input.as_slice(), [Message::User { .. }]));
     assert_eq!(imported.opaque_input.len(), 1);
     assert_eq!(imported.opaque_input[0].index, Some(0));
-    assert_eq!(imported.opaque_input[0].value, source.input.unwrap()[0]);
+    assert_eq!(*imported.opaque_input[0].value, source.input.unwrap()[0]);
     assert!(imported.opaque_input[0].is_metadata);
     check_fixture(&fixture);
     let trajectories = run_fixture(&fixture, 1, false, &[]);
@@ -1402,11 +1402,11 @@ fn preserves_compaction_payloads_as_opaque_data() {
     assert!(imported.errors.is_empty());
     assert_eq!(imported.opaque_output.len(), 1);
     assert_eq!(imported.opaque_output[0].index, None);
-    assert_eq!(imported.opaque_output[0].value, original_output);
+    assert_eq!(*imported.opaque_output[0].value, original_output);
     assert!(imported.input.is_empty());
     assert_eq!(imported.opaque_input.len(), 1);
     assert_eq!(imported.opaque_input[0].index, None);
-    assert_eq!(imported.opaque_input[0].value, original_input);
+    assert_eq!(*imported.opaque_input[0].value, original_input);
 }
 
 #[test]
@@ -1429,9 +1429,9 @@ fn preserves_custom_content_without_inventing_messages() {
     assert_eq!(imported.opaque_input.len(), 3);
     for (index, item) in imported.opaque_input.iter().enumerate() {
         assert_eq!(item.index, Some(index));
-        assert_eq!(item.value, original_input["messages"][index]);
+        assert_eq!(*item.value, original_input["messages"][index]);
     }
-    assert_eq!(imported.opaque_output[0].value, original_output);
+    assert_eq!(*imported.opaque_output[0].value, original_output);
     let trajectories = assemble(&[imported], &[], false).unwrap();
     let turn = &trajectories[0].turns[0];
     assert!(turn.request.as_ref().unwrap().is_empty());
@@ -1439,7 +1439,7 @@ fn preserves_custom_content_without_inventing_messages() {
     let Work::AgentResponse(response) = &turn.work[0].work else {
         panic!("Expected agent response");
     };
-    assert_eq!(response.opaque_output[0].value, original_output);
+    assert_eq!(*response.opaque_output[0].value, original_output);
     assert!(!trajectories[0].metadata.contains_key("import_failures"));
 }
 
@@ -1461,7 +1461,7 @@ fn structured_json_survives_trajectory_streaming() {
         let trajectories = run_fixture(&fixture, batch_size, false, &[]);
         let turn = &trajectories[0].turns[0];
         assert_eq!(
-            turn.opaque_request[0].value,
+            *turn.opaque_request[0].value,
             *fixture.spans[0].input.as_ref().unwrap()
         );
         assert_eq!(turn.opaque_request[0].index, None);
@@ -1475,15 +1475,15 @@ fn structured_json_survives_trajectory_streaming() {
             panic!("Expected analysis")
         };
         assert_eq!(
-            analysis.opaque_input[0].value,
+            *analysis.opaque_input[0].value,
             *fixture.spans[1].input.as_ref().unwrap()
         );
         assert_eq!(
-            analysis.opaque_output[0].value,
+            *analysis.opaque_output[0].value,
             *fixture.spans[1].output.as_ref().unwrap()
         );
         assert_eq!(
-            turn.response.as_ref().unwrap().opaque_input[0].value,
+            *turn.response.as_ref().unwrap().opaque_input[0].value,
             *fixture.spans[2].input.as_ref().unwrap()
         );
     }

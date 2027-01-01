@@ -50,7 +50,7 @@ fn trajectory_preserves_json_values_and_provider_params() {
     );
     let original_turn = &original.turns[0];
     let decoded_turn = &decoded.turns[0];
-    assert_eq!(decoded_turn.opaque_request[0].value, expected);
+    assert_eq!(*decoded_turn.opaque_request[0].value, expected);
     assert_eq!(
         decoded_turn.params.as_ref().unwrap().extras,
         original_turn.params.as_ref().unwrap().extras

@@ -10,6 +10,7 @@ use crate::util::number::deserialize_optional_integer;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -278,13 +279,13 @@ fn finish_import(mut source: SpanFields, mut span: Span, options: ImportOptions)
     opaque_input.extend(compaction_input.map(|value| OpaqueItem {
         index: None,
         kind: super::opaque_item_kind(&value),
-        value,
+        value: Arc::new(value),
         is_metadata: false,
     }));
     opaque_output.extend(compaction_output.map(|value| OpaqueItem {
         index: None,
         kind: super::opaque_item_kind(&value),
-        value,
+        value: Arc::new(value),
         is_metadata: false,
     }));
     warnings.extend(message_warnings);
