@@ -8245,6 +8245,21 @@ mod tests {
         assert_eq!(caller.caller_id.as_deref(), Some("call_prog_123"));
     }
 
+    // An item that is only readable once normalized must not reject the rest of the history.
+    #[test]
+    fn responses_history_with_object_output_imports() {
+        let import = |output| {
+            try_parse_responses_items_for_import(&json!([
+                {"type": "message", "role": "user", "content": "weather?"},
+                {"type": "function_call_output", "call_id": "call_1", "output": output}
+            ]))
+            .map(|messages| json!(messages))
+        };
+        let messages = import(json!({"degrees": 72}));
+        assert!(messages.is_some());
+        assert_eq!(messages, import(json!("{\"degrees\":72}")));
+    }
+
     #[test]
     fn responses_program_import_preserves_mixed_message_items() {
         let messages = try_parse_responses_items_for_import(&json!([
