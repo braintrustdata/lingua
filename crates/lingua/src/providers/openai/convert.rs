@@ -1416,8 +1416,25 @@ pub(crate) fn try_parse_responses_items_for_import<V: ImportValue>(
         return Some(messages);
     }
 
+    // The retry fails if one item is still unreadable once normalized, so try the first unreadable
+    // item by itself before normalizing all of them.
+    if let Some(item) = data
+        .array()
+        .and_then(|mut items| items.find(|item| !is_responses_item(item)))
+        && !try_parse::<ResponsesImportCompatItem>(&item)
+            .and_then(|item| serde_json::to_value(item).ok())
+            .is_some_and(|item| is_responses_item(&item))
+    {
+        return None;
+    }
+
     let normalized = normalize_responses_items_for_import(data)?;
     try_from_responses_items_candidate(&normalized)
+}
+
+fn is_responses_item(item: &impl ImportValue) -> bool {
+    try_parse::<openai::InputItem>(item).is_some()
+        || try_parse::<openai::OutputItem>(item).is_some()
 }
 
 pub(crate) fn opaque_item_kind_for_import<V: ImportValue>(data: &V) -> Option<OpaqueItemKind> {
