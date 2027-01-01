@@ -229,9 +229,7 @@ impl PreparedSpan {
             if index >= bounds.current_start && message.interruption {
                 interruption_offsets.push(input_keys.len());
             }
-            if !message.is_context() {
-                input_keys.push(message.key);
-            }
+            input_keys.extend(message.key);
         }
         let input = bounds.input(
             messages.iter().copied(),

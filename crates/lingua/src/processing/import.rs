@@ -375,29 +375,32 @@ pub(crate) struct HistoryMessage {
     pub role: HistoryRole,
     pub context: bool,
     pub interruption: bool,
-    pub key: u64,
+    /// Identifies the message in later requests. Context has none.
+    pub key: Option<u64>,
 }
 
 impl HistoryMessage {
     pub fn new(message: Message, context: bool, interruption: bool) -> Self {
+        let role = match &message {
+            Message::User { .. } => HistoryRole::User,
+            Message::Assistant { .. } => HistoryRole::Assistant,
+            Message::Tool { .. } => HistoryRole::Tool,
+            Message::System { .. }
+            | Message::Developer { .. }
+            | Message::AdditionalTools { .. } => HistoryRole::Instruction,
+        };
         Self {
-            role: match &message {
-                Message::User { .. } => HistoryRole::User,
-                Message::Assistant { .. } => HistoryRole::Assistant,
-                Message::Tool { .. } => HistoryRole::Tool,
-                Message::System { .. }
-                | Message::Developer { .. }
-                | Message::AdditionalTools { .. } => HistoryRole::Instruction,
-            },
+            key: (!context && role != HistoryRole::Instruction)
+                .then(|| crate::processing::message_dedup_hash(&message)),
+            role,
             context,
             interruption,
-            key: crate::processing::message_dedup_hash(&message),
             message: std::sync::Arc::new(message),
         }
     }
 
     pub fn is_context(&self) -> bool {
-        self.context || self.role == HistoryRole::Instruction
+        self.key.is_none()
     }
 }
 
