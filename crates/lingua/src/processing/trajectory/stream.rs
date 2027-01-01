@@ -600,13 +600,17 @@ impl TrajectoryStream {
         let mut failures = failures;
         let mut spans = Vec::with_capacity(headers.len());
         for header in headers {
-            let context = header.header.clone();
+            let context = SpanContext {
+                id: header.header.id.clone(),
+                root_span_id: header.header.root_span_id.clone(),
+                ..Default::default()
+            };
             match PreparedSpan::new(header) {
                 Ok(span) => spans.push(span),
                 Err(error) => failures.push(ImportFailure::from_context(&context, error)?),
             }
         }
-        let mut by_id = HashMap::new();
+        let mut by_id = HashMap::with_capacity(spans.len());
         for (index, span) in spans.iter().enumerate() {
             if by_id.insert(span.id.clone(), index).is_some() {
                 return Err(format!("Duplicate trajectory span {}", span.id));
@@ -639,7 +643,7 @@ impl TrajectoryStream {
         } else {
             Vec::new()
         };
-        let mut owners = HashMap::new();
+        let mut owners = HashMap::with_capacity(spans.len());
         for index in 0..spans.len() {
             let mut visiting = HashSet::new();
             if let Err(message) = ownership(index, &spans, &parents, &mut owners, &mut visiting) {
@@ -989,7 +993,7 @@ impl TrajectoryStream {
             let key = ScopeKey::new(span, owner);
             scope_indices.entry(key).or_default().push(index);
         }
-        let mut order_times = HashMap::new();
+        let mut order_times: Vec<_> = self.spans.iter().map(|span| span.start).collect();
         for indices in scope_indices.values() {
             let mut llms: Vec<_> = indices
                 .iter()
@@ -1003,7 +1007,7 @@ impl TrajectoryStream {
                     if let Some(end) = self.spans[index].source.end
                         && earliest_end.is_some_and(|other| other < end)
                     {
-                        order_times.insert(index, end);
+                        order_times[index] = end;
                         self.resumed.insert(index);
                     }
                 }
@@ -1016,17 +1020,10 @@ impl TrajectoryStream {
         }
         self.order = scope_indices.values().flatten().copied().collect();
         self.order.sort_by(|a, b| {
-            order_times
-                .get(a)
-                .unwrap_or(&self.spans[*a].start)
-                .cmp(order_times.get(b).unwrap_or(&self.spans[*b].start))
-                .then(
-                    self.spans[*a]
-                        .source
-                        .exec_counter
-                        .cmp(&self.spans[*b].source.exec_counter),
-                )
-                .then(self.spans[*a].id.cmp(&self.spans[*b].id))
+            order_times[*a].cmp(&order_times[*b]).then_with(|| {
+                let (a, b) = (&self.spans[*a], &self.spans[*b]);
+                (a.source.exec_counter, &a.id).cmp(&(b.source.exec_counter, &b.id))
+            })
         });
         for &index in &self.order {
             if self.roles[index] == (Role::Task { fallback: false }) {
