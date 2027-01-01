@@ -112,6 +112,12 @@ fn reject_google_provider_only_request(params: &GoogleParams) -> Result<(), Tran
                     TARGET,
                 ));
             }
+            if speech.text_normalization.is_some() {
+                return Err(unsupported_google_field(
+                    "generationConfig.speechConfig textNormalization",
+                    TARGET,
+                ));
+            }
         }
     }
     Ok(())
@@ -2773,6 +2779,179 @@ mod tests {
                 }]
             })),
             "mediaProcessing",
+        );
+    }
+
+    #[test]
+    fn test_google_document_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/report.pdf", "mimeType": "application/pdf"},
+                        "documentMetadata": {
+                            "startPage": 2,
+                            "endPage": 7,
+                            "contentLayers": ["PAGE_TEXT"]
+                        }
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "application/pdf", "data": "AAAA"},
+                            "documentMetadata": {"contentLayers": ["PAGE_IMAGE"]}
+                        }]
+                    }
+                }]
+            })),
+            "documentMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_spreadsheet_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/book.xlsx", "mimeType": "text/csv"},
+                        "spreadsheetMetadata": {
+                            "sheetIndex": 1,
+                            "visibleCells": "A1:D20",
+                            "contentLayers": ["DATA", "FORMULAS"]
+                        }
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "text/csv", "data": "AAAA"},
+                            "spreadsheetMetadata": {"contentLayers": ["VISUAL"]}
+                        }]
+                    }
+                }]
+            })),
+            "spreadsheetMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_audio_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/talk.mp3", "mimeType": "audio/mpeg"},
+                        "audioMetadata": {"startOffset": "5s", "endOffset": "65s"}
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "audio/mpeg", "data": "AAAA"},
+                            "audioMetadata": {"startOffset": "0s"}
+                        }]
+                    }
+                }]
+            })),
+            "audioMetadata",
+        );
+    }
+
+    #[test]
+    fn test_google_video_metadata_content_layers_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/clip.mp4", "mimeType": "video/mp4"},
+                        "videoMetadata": {"fps": 0.5, "contentLayers": ["FRAMES", "TRANSCRIPT"]}
+                    }]
+                }]
+            })),
+            Some(json!({
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": {"mimeType": "video/mp4", "data": "AAAA"},
+                            "videoMetadata": {"contentLayers": ["AUDIO"]}
+                        }]
+                    }
+                }]
+            })),
+            "videoMetadata",
+        );
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "fileData": {"fileUri": "gs://b/clip.mp4", "mimeType": "video/mp4"},
+                        "mediaResolution": {"level": "MEDIA_RESOLUTION_HIGH"}
+                    }]
+                }]
+            })),
+            None,
+            "mediaResolution",
+        );
+    }
+
+    #[test]
+    fn test_google_function_response_part_media_metadata_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "id": "call_0",
+                            "name": "lookup_invoice",
+                            "response": {"output": "ok"},
+                            "parts": [{
+                                "inlineData": {"mimeType": "video/mp4", "data": "AAAA"},
+                                "mediaResolution": {"level": "MEDIA_RESOLUTION_LOW"},
+                                "videoMetadata": {"contentLayers": ["AUDIO"]},
+                                "documentMetadata": {"startPage": 1}
+                            }]
+                        }
+                    }]
+                }]
+            })),
+            None,
+            "functionResponse.parts",
+        );
+    }
+
+    #[test]
+    fn test_google_speech_text_normalization_native_passthrough() {
+        assert_google_provider_only_passthrough(
+            Some(json!({
+                "contents": [{"role": "user", "parts": [{"text": "Read 1 Jan aloud"}]}],
+                "generationConfig": {
+                    "speechConfig": {"languageCode": "en-US", "textNormalization": "DISABLED"}
+                }
+            })),
+            None,
+            "textNormalization",
         );
     }
 
