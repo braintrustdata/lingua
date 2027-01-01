@@ -1298,11 +1298,15 @@ impl TrajectoryStream {
     }
 
     fn advance(&mut self, index: usize, events: &mut Vec<TrajectoryEvent>) -> Result<()> {
-        let span = &self.spans[index];
-        let owner = &self.owners[&index];
-        let key = ScopeKey::new(span, owner);
+        let key = ScopeKey::new(&self.spans[index], &self.owners[&index]);
         let scope = self.scope(&key);
         let mut state = self.states.remove(&key).unwrap_or_default();
+        // Only the first request of a scope shows the conversation before it.
+        if !state.request_found || self.include_input_tool_results {
+            self.spans[index].load_history();
+        }
+        let span = &self.spans[index];
+        let owner = &self.owners[&index];
         let previous_candidate = state.candidate.map(|(index, _)| index);
         if self.resumed.contains(&index)
             && let Some(target) = state.returning_turn(owner.turn.as_deref(), span.start)
@@ -1375,6 +1379,7 @@ impl TrajectoryStream {
             state.id = Some(span.id.clone());
             state.request_found = observation.conversation.has_request();
             state.missing_input = span.input.is_empty()
+                && span.shared.is_none()
                 && span.opaque_input.is_empty()
                 && matches!(span.output.first(), Some(Message::Assistant { .. }));
             state.request_model = span.source.model.clone();
@@ -1473,6 +1478,7 @@ impl TrajectoryStream {
         let span = &mut self.spans[index];
         if candidate == Some(index) {
             span.input = Vec::new();
+            span.shared = None;
             span.interruption_offsets = Vec::new();
             span.tool_result = None;
             if !span.standalone_request {
@@ -1492,6 +1498,7 @@ impl TrajectoryStream {
         if let Some(warning) = self.voice.warnings.remove(&index) {
             self.spans[index].warnings.push(warning);
         }
+        self.spans[index].load_history();
         let span = &self.spans[index];
         if loaded && !span.voice.errors.is_empty() {
             self.failures

@@ -361,11 +361,60 @@ pub fn import_role_message_from_value(data: &impl ImportValue) -> Vec<Message> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryRole {
+    Instruction,
+    User,
+    Assistant,
+    Tool,
+}
+
+/// A request message with what a trajectory checks in every request that repeats it.
+pub(crate) struct HistoryMessage {
+    pub message: std::sync::Arc<Message>,
+    pub role: HistoryRole,
+    pub context: bool,
+    pub interruption: bool,
+    /// Identifies the message in later requests. Context has none.
+    pub key: Option<u64>,
+}
+
+impl HistoryMessage {
+    pub fn new(message: Message, context: bool, interruption: bool) -> Self {
+        let role = match &message {
+            Message::User { .. } => HistoryRole::User,
+            Message::Assistant { .. } => HistoryRole::Assistant,
+            Message::Tool { .. } => HistoryRole::Tool,
+            Message::System { .. }
+            | Message::Developer { .. }
+            | Message::AdditionalTools { .. } => HistoryRole::Instruction,
+        };
+        Self {
+            key: (!context && role != HistoryRole::Instruction)
+                .then(|| crate::processing::message_dedup_hash(&message)),
+            role,
+            context,
+            interruption,
+            message: std::sync::Arc::new(message),
+        }
+    }
+
+    pub fn is_context(&self) -> bool {
+        self.key.is_none()
+    }
+}
+
+/// Holds imported items that requests refer to by ID, so that a request does not need its own
+/// copy of the conversation before it.
+pub trait SharedHistory: Send + Sync {
+    fn item(&self, id: u32) -> &HistoryItem;
+}
+
 pub struct HistoryItem {
     index: Option<usize>,
     role: bool,
     native_opaque: bool,
-    pub(crate) messages: Vec<(std::sync::Arc<Message>, bool, bool, u64)>,
+    pub(crate) messages: Vec<HistoryMessage>,
     pub(crate) opaque: Vec<OpaqueItem>,
     pub(crate) warnings: Vec<String>,
     pub(crate) errors: Vec<String>,
@@ -422,8 +471,7 @@ impl HistoryItem {
         .map(|msg| {
             let context = span::is_context(&msg);
             let interruption = span::is_interruption(&msg);
-            let key = crate::processing::message_dedup_hash(&msg);
-            (std::sync::Arc::new(msg), context, interruption, key)
+            HistoryMessage::new(msg, context, interruption)
         })
         .collect();
         Self {
