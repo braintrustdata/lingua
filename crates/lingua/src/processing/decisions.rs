@@ -368,6 +368,30 @@ mod tests {
         );
     }
 
+    // A model-less body is legal now that System One accepts the model out of
+    // band, and same-format routing must forward the caller's bytes verbatim
+    // rather than re-serializing them with an invented model.
+    #[cfg(feature = "typesafe")]
+    #[test]
+    fn passes_through_model_less_typesafe_requests_byte_for_byte() {
+        let body = Bytes::from_static(
+            br#"{"state":"x","questions":{"q":{"type":"noul","instructions":"?"}}}"#,
+        );
+        let passthrough = transform_decision_request(
+            body.clone(),
+            ProviderFormat::TypeSafe,
+            ProviderFormat::TypeSafe,
+        )
+        .unwrap();
+        assert_eq!(passthrough.payload, body);
+        assert!(matches!(
+            passthrough.response_context,
+            DecisionResponseContext::PassThrough {
+                format: ProviderFormat::TypeSafe
+            }
+        ));
+    }
+
     #[test]
     fn validates_openai_answers_against_every_question() {
         use crate::serde_json::json;

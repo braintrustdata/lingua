@@ -146,6 +146,35 @@ fn choice_criteria_keep_caller_order() {
     );
 }
 
+// The System One body no longer requires `model`; callers may supply it in the
+// `?model=` query string instead, which never reaches Lingua.
+#[test]
+fn native_validation_accepts_requests_without_a_model() {
+    let payload = json!({
+        "state": "Export fails in Safari.",
+        "questions": {"q": {"type": "noul", "instructions": "Is this a bug report?"}}
+    });
+    TypeSafeAdapter.validate_request(payload.clone()).unwrap();
+    let questions = TypeSafeAdapter.request_questions(payload).unwrap();
+    assert_eq!(questions.questions[0].name.as_deref(), Some("q"));
+    assert!(questions.skipped.is_empty());
+}
+
+#[test]
+fn system_one_requests_may_omit_the_model() {
+    let body = r#"{"questions":{"q":{"type":"noul","instructions":"?"}},"state":"s"}"#;
+    let request: SystemOneRequest = serde_json::from_str(body).unwrap();
+    assert_eq!(request.model, None);
+    // An absent model serializes as an absent key, never as `"model":null`.
+    assert_eq!(serde_json::to_string(&request).unwrap(), body);
+
+    let present: SystemOneRequest = serde_json::from_str(
+        r#"{"model":"jev-latest","questions":{"q":{"type":"noul","instructions":"?"}},"state":"s"}"#,
+    )
+    .unwrap();
+    assert_eq!(present.model.as_deref(), Some("jev-latest"));
+}
+
 fn to_universal(request: Value) -> Result<UniversalDecisionRequest, ConvertError> {
     let request: DecisionRequest =
         serde_json::from_value(request).expect("decision request parses");

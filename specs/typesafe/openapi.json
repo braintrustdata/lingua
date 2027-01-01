@@ -835,7 +835,6 @@
           }
         },
         "required": [
-          "model",
           "state",
           "questions"
         ],
@@ -1071,6 +1070,14 @@
               "enum": [
                 "true"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Name or alias of the model to use. Supply it here or in the request body. If supplied in both places, the values must match exactly.",
+            "in": "query",
+            "name": "model",
+            "schema": {
               "type": "string"
             }
           }
