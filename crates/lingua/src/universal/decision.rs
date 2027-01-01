@@ -19,6 +19,10 @@ pub struct UniversalDecisionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
+    /// Scheduling hint for decision models that support priority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority: Option<DecisionPriority>,
     /// The content every question refers to.
     pub input: DecisionInput,
     /// Questions to answer; answers come back in the same order.
@@ -26,6 +30,14 @@ pub struct UniversalDecisionRequest {
     #[serde(default, skip_serializing_if = "DecisionParams::is_empty")]
     #[ts(as = "Option<_>", optional)]
     pub params: DecisionParams,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum DecisionPriority {
+    Batch,
+    Realtime,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]

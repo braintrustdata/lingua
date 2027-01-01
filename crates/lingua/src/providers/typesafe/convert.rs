@@ -270,6 +270,7 @@ impl TryFromLLM<UniversalDecisionRequest> for SystemOneRequest {
 
         Ok(SystemOneRequest {
             assets: assets.values,
+            priority: request.priority.filter(|_| !model.starts_with("jev-")),
             model,
             questions,
             state,
@@ -595,6 +596,7 @@ impl TryFromLLM<SystemOneRequest> for UniversalDecisionRequest {
         }
         Ok(Self {
             model: Some(request.model),
+            priority: request.priority,
             input,
             questions,
             params: Default::default(),

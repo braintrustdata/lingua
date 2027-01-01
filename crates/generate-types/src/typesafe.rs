@@ -34,7 +34,12 @@ pub fn generate() -> Result<(), Box<dyn std::error::Error>> {
         .with_derive("PartialEq".to_string())
         .with_struct_builder(false)
         .with_map_type("::indexmap::IndexMap")
-        .with_replacement(ENTRY, "super::TypeSafeEntry", std::iter::empty());
+        .with_replacement(ENTRY, "super::TypeSafeEntry", std::iter::empty())
+        .with_replacement(
+            "DecisionPriority",
+            "crate::universal::DecisionPriority",
+            std::iter::empty(),
+        );
     let mut space = typify::TypeSpace::new(&settings);
     space.add_root_schema(schema)?;
     let code = prettyplease::unparse(&syn::parse2(space.to_stream())?);
@@ -65,6 +70,20 @@ fn root_schema(spec: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         collect_refs(schema, &mut pending);
         definitions.insert(name.to_string(), schema.clone());
     }
+
+    definitions.insert(
+        "DecisionPriority".into(),
+        serde_json::json!({"type": "string"}),
+    );
+    definitions
+        .get_mut("SystemOneRequest")
+        .and_then(|schema| schema.get_mut("properties"))
+        .and_then(Value::as_object_mut)
+        .ok_or("TypeSafe SystemOneRequest has no properties")?
+        .insert(
+            "priority".into(),
+            serde_json::json!({"$ref": "#/definitions/DecisionPriority"}),
+        );
 
     // The System One body is shared by vendors that omit confidence and may
     // decline any question. Model those response extensions in canonical types.

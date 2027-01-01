@@ -244,6 +244,7 @@ fn request_to_universal(
     }
     Ok(UniversalDecisionRequest {
         model: Some(request.model),
+        priority: None,
         input: DecisionInput::Content(content),
         questions,
         params: Default::default(),

@@ -26,8 +26,9 @@ pub mod transform;
 // Re-export main types for convenience
 pub use decision::{
     DecisionAnswer, DecisionChoice, DecisionChoiceProbability, DecisionInput,
-    DecisionLevelProbability, DecisionQuestion, DecisionQuestionKind, DecisionResult,
-    DecisionScoreLevel, DecisionValue, UniversalDecisionRequest, UniversalDecisionResponse,
+    DecisionLevelProbability, DecisionPriority, DecisionQuestion, DecisionQuestionKind,
+    DecisionResult, DecisionScoreLevel, DecisionValue, UniversalDecisionRequest,
+    UniversalDecisionResponse,
 };
 pub use defaults::*;
 pub use message::*;
