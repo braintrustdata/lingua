@@ -37,9 +37,41 @@ fn collect(collector: &mut TrajectoryCollector, events: Vec<TrajectoryEvent>) {
     }
 }
 
+/// Prepares a span like a caller that keeps the messages of its requests in one place.
+fn prepare_shared(mut source: Span) -> PreparedSpan {
+    let whole = source.clone();
+    let input = source.input.take().unwrap_or_default();
+    let items: Vec<_> = (input.as_array().into_iter().flatten())
+        .enumerate()
+        .map(|(index, item)| HistoryItem::prepare(item, index))
+        .collect();
+    let ids: Vec<_> = (0..items.len() as u32).collect();
+    let history: Arc<dyn SharedHistory> = Arc::new(items);
+    PreparedSpan::from_history(import_span(source).unwrap(), &history, &ids, || &input)
+        .unwrap_or_else(|| PreparedSpan::new(import_span(whole).unwrap()))
+        .unwrap()
+}
+
 fn collect_stream(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
+    let result = collect_prepared(&sources, tools, |source| {
+        PreparedSpan::new(import_span(source).unwrap()).unwrap()
+    });
+    let shared = collect_prepared(&sources, tools, prepare_shared);
+    assert_eq!(
+        serde_json::to_value(shared).unwrap(),
+        serde_json::to_value(&result).unwrap()
+    );
+    result
+}
+
+fn collect_prepared(
+    sources: &[Span],
+    tools: bool,
+    prepare: impl Fn(Span) -> PreparedSpan,
+) -> Vec<Trajectory> {
     let spans = sources
-        .into_iter()
+        .iter()
+        .cloned()
         .map(import_span)
         .collect::<Result<Vec<_>>>()
         .unwrap();
@@ -58,8 +90,9 @@ fn collect_stream(sources: Vec<Span>, tools: bool) -> Vec<Trajectory> {
         stream = stream.with_input_tool_results();
     }
     let mut collector = TrajectoryCollector::default();
-    for span in spans.iter().rev() {
-        collect(&mut collector, stream.push(span.clone()).unwrap());
+    for source in sources.iter().rev() {
+        let events = stream.push_prepared(prepare(source.clone())).unwrap();
+        collect(&mut collector, events);
     }
     collect(&mut collector, stream.finish().unwrap());
     let mut preview = collector.view().unwrap();
